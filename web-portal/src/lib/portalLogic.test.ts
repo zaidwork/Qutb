@@ -22,6 +22,7 @@ import {
   suggestPortalEmail,
   buildWhatsAppPortalInviteUrl,
   expenseCategoryLabel,
+  filterTeamTasks,
   billingCycleLabel,
   calculateExpenseSummary,
   isSafePortalStoragePath,
@@ -498,5 +499,27 @@ describe('Agency OS Web Portal Logic', () => {
     assert.equal(team[0].isCustomRole, true);
     assert.equal(team[1].roleLabel, 'مصمم');
     assert.equal(team[1].isCustomRole, false);
+  });
+
+  it('filters team tasks across all/open/pending/in_progress/under_review/blocked/overdue/completed modes and search query', () => {
+    const sample = [
+      { id: 't1', title: 'تصميم شعار', description: 'هوية كاملة', status: 1, deadline: '2026-12-10' },
+      { id: 't2', title: 'برمجة واجهة', description: 'React UI', status: 2, deadline: '2026-11-28' },
+      { id: 't3', title: 'مراجعة نهائية', description: 'عميل بانتظار الاعتماد', status: 3, deadline: '2026-12-05' },
+      { id: 't4', title: 'مهمة معلقة', description: 'نقص بيانات', status: 5, deadline: '2026-11-25' },
+      { id: 't5', title: 'تسليم قديم', description: 'أرشيف', status: 4, deadline: '2026-11-20' },
+    ];
+    const now = new Date('2026-12-01T12:00:00Z');
+
+    assert.equal(filterTeamTasks(sample, 'all', '', now).length, 5);
+    assert.deepEqual(filterTeamTasks(sample, 'open', '', now).map((t) => t.id), ['t1', 't2', 't3']);
+    assert.deepEqual(filterTeamTasks(sample, 'pending', '', now).map((t) => t.id), ['t1']);
+    assert.deepEqual(filterTeamTasks(sample, 'in_progress', '', now).map((t) => t.id), ['t2']);
+    assert.deepEqual(filterTeamTasks(sample, 'under_review', '', now).map((t) => t.id), ['t3']);
+    assert.deepEqual(filterTeamTasks(sample, 'blocked', '', now).map((t) => t.id), ['t4']);
+    assert.deepEqual(filterTeamTasks(sample, 'completed', '', now).map((t) => t.id), ['t5']);
+    assert.deepEqual(filterTeamTasks(sample, 'overdue', '', now).map((t) => t.id), ['t2', 't4']);
+    assert.deepEqual(filterTeamTasks(sample, 'all', 'react', now).map((t) => t.id), ['t2']);
+    assert.deepEqual(filterTeamTasks(sample, 'overdue', 'معلقة', now).map((t) => t.id), ['t4']);
   });
 });

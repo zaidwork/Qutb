@@ -48,7 +48,12 @@ import {
   suggestPortalEmail,
 } from '../lib/portalLogic';
 import { ChatCenter } from './ChatCenter';
-import { AdminOperationsSection, settleCheckToPaymentSupabase } from './AdminOperationsSection';
+import {
+  AdminOperationsSection,
+  revertCheckStatusSupabase,
+  settleCheckToPaymentSupabase,
+  updateCheckDetailsSupabase,
+} from './AdminOperationsSection';
 import type {
   AdvanceRequestRow,
   AgencyCustomExtensionRow,
@@ -86,6 +91,18 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
   const [directorySearch, setDirectorySearch] = useState('');
   const [debouncedDirectorySearch, setDebouncedDirectorySearch] = useState('');
   const [settlingCheckId, setSettlingCheckId] = useState<string | null>(null);
+  const [checkFilter, setCheckFilter] = useState<'all' | 1 | 2 | 3 | 4>('all');
+  const [editingCheck, setEditingCheck] = useState<BankCheckRow | null>(null);
+  const [editChkNum, setEditChkNum] = useState('');
+  const [editChkBank, setEditChkBank] = useState('');
+  const [editChkBranch, setEditChkBranch] = useState('');
+  const [editChkDrawer, setEditChkDrawer] = useState('');
+  const [editChkAmount, setEditChkAmount] = useState('');
+  const [editChkDueDate, setEditChkDueDate] = useState('');
+  const [editChkStatus, setEditChkStatus] = useState<1 | 2 | 3 | 4>(1);
+  const [editChkContractId, setEditChkContractId] = useState('');
+  const [editChkNotes, setEditChkNotes] = useState('');
+  const [editChkBusy, setEditChkBusy] = useState(false);
   const [reviewingAdvanceId, setReviewingAdvanceId] = useState<string | null>(null);
   const [accountActionBusy, setAccountActionBusy] = useState(false);
 
@@ -1089,51 +1106,124 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
                 );
               })}
             </div>
-            {checks.length > 0 && (
-              <>
-                <h4 style={{ margin: '18px 0 10px 0' }}>الشيكات المستحقة ({checks.length})</h4>
-                <div className="table-wrap">
-                  <table className="glass-table">
-                    <thead><tr><th>الرقم</th><th>القيمة</th><th>التاريخ</th><th>الحالة</th><th>إجراء</th></tr></thead>
-                    <tbody>
-                      {checks.map((ch) => (
-                        <tr key={ch.id}>
-                          <td className="font-mono dir-ltr">#{ch.check_number}</td>
-                          <td className="font-mono dir-ltr" style={{ fontWeight: 700 }}>{formatIls(ch.amount)}</td>
-                          <td className="font-mono dir-ltr">{safeDateSlice(ch.due_date)}</td>
-                          <td><span className={`badge ${ch.status === 3 ? 'badge-green' : ch.status === 4 ? 'badge-red' : 'badge-amber'}`}>{checkStatusLabel(ch.status)}</span></td>
-                          <td>
-                            {ch.status !== 3 ? (
-                              <button
-                                type="button"
-                                className="btn-primary"
-                                disabled={settlingCheckId === ch.id}
-                                style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 30 }}
-                                onClick={async () => {
-                                  if (settlingCheckId) return;
-                                  setSettlingCheckId(ch.id);
-                                  try {
-                                    const res = await settleCheckToPaymentSupabase(ch, payments, contracts);
-                                    onNotify(res.msg, res.ok ? 'success' : 'error');
-                                    await loadAll();
-                                  } finally {
-                                    setSettlingCheckId(null);
-                                  }
-                                }}
-                              >
-                                {settlingCheckId === ch.id ? 'جاري القيد...' : 'تحصيل وإيداع دفعة'}
-                              </button>
-                            ) : (
-                              <span className="badge badge-green">مقيد كدفعة</span>
-                            )}
-                          </td>
-                        </tr>
+            {checks.length > 0 && (() => {
+              const filteredChecks = checkFilter === 'all' ? checks : checks.filter((ch) => ch.status === checkFilter);
+              return (
+                <>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, margin: '18px 0 10px 0' }}>
+                    <h4 style={{ margin: 0 }}>الشيكات المستحقة ({filteredChecks.length} / {checks.length})</h4>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {([
+                        { id: 'all', label: `الكل (${checks.length})` },
+                        { id: 1, label: `في الخزنة (${checks.filter((c) => c.status === 1).length})` },
+                        { id: 2, label: `مودع (${checks.filter((c) => c.status === 2).length})` },
+                        { id: 3, label: `محصّل (${checks.filter((c) => c.status === 3).length})` },
+                        { id: 4, label: `مرتجع (${checks.filter((c) => c.status === 4).length})` },
+                      ] as const).map((f) => (
+                        <button
+                          key={String(f.id)}
+                          type="button"
+                          className={checkFilter === f.id ? 'btn-primary' : 'btn-secondary'}
+                          style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 28 }}
+                          onClick={() => setCheckFilter(f.id)}
+                        >
+                          {f.label}
+                        </button>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
+                    </div>
+                  </div>
+                  <div className="table-wrap">
+                    <table className="glass-table">
+                      <thead><tr><th>الرقم</th><th>القيمة</th><th>التاريخ</th><th>الحالة</th><th>إجراء</th></tr></thead>
+                      <tbody>
+                        {filteredChecks.length === 0 ? (
+                          <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)' }}>لا توجد شيكات ضمن هذه التصفية.</td></tr>
+                        ) : (
+                          filteredChecks.map((ch) => (
+                            <tr key={ch.id}>
+                              <td className="font-mono dir-ltr">#{ch.check_number}</td>
+                              <td className="font-mono dir-ltr" style={{ fontWeight: 700 }}>{formatIls(ch.amount)}</td>
+                              <td className="font-mono dir-ltr">{safeDateSlice(ch.due_date)}</td>
+                              <td><span className={`badge ${ch.status === 3 ? 'badge-green' : ch.status === 4 ? 'badge-red' : 'badge-amber'}`}>{checkStatusLabel(ch.status)}</span></td>
+                              <td>
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                                  {ch.status !== 3 ? (
+                                    <button
+                                      type="button"
+                                      className="btn-primary"
+                                      disabled={settlingCheckId === ch.id}
+                                      style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 30 }}
+                                      onClick={async () => {
+                                        if (settlingCheckId) return;
+                                        setSettlingCheckId(ch.id);
+                                        try {
+                                          const res = await settleCheckToPaymentSupabase(ch, payments, contracts);
+                                          onNotify(res.msg, res.ok ? 'success' : 'error');
+                                          await loadAll();
+                                        } finally {
+                                          setSettlingCheckId(null);
+                                        }
+                                      }}
+                                    >
+                                      {settlingCheckId === ch.id ? 'جاري القيد...' : 'تحصيل وإيداع دفعة'}
+                                    </button>
+                                  ) : (
+                                    <span className="badge badge-green">مقيد كدفعة</span>
+                                  )}
+
+                                  {ch.status !== 1 && (
+                                    <button
+                                      type="button"
+                                      className="btn-secondary"
+                                      disabled={settlingCheckId === ch.id}
+                                      style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 30 }}
+                                      onClick={async () => {
+                                        if (settlingCheckId) return;
+                                        setSettlingCheckId(ch.id);
+                                        try {
+                                          const res = await revertCheckStatusSupabase(ch, 1, payments, 'إرجاع للخزنة (غير مستلم بعد)');
+                                          onNotify(res.msg, res.ok ? 'success' : 'error');
+                                          await loadAll();
+                                        } finally {
+                                          setSettlingCheckId(null);
+                                        }
+                                      }}
+                                    >
+                                      إرجاع للخزنة
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    disabled={settlingCheckId === ch.id}
+                                    style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 30 }}
+                                    onClick={() => {
+                                      setEditingCheck(ch);
+                                      setEditChkNum(ch.check_number || '');
+                                      setEditChkBank(ch.bank_name || '');
+                                      setEditChkBranch(ch.branch_name || '');
+                                      setEditChkDrawer(ch.drawer_name || '');
+                                      setEditChkAmount(String(ch.amount || ''));
+                                      setEditChkDueDate(safeDateSlice(ch.due_date) || new Date().toISOString().slice(0, 10));
+                                      setEditChkStatus(([1, 2, 3, 4].includes(ch.status) ? ch.status : 1) as 1 | 2 | 3 | 4);
+                                      setEditChkContractId(ch.contract_id || '');
+                                      setEditChkNotes(ch.notes || '');
+                                    }}
+                                  >
+                                    تعديل
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1408,6 +1498,129 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 14 }}>
               <button type="button" className="btn-secondary" onClick={() => setResetTarget(null)}>إلغاء</button>
               <button type="submit" className="btn-primary">حفظ كلمة المرور الجديدة</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {editingCheck && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.55)', backdropFilter: 'blur(6px)', display: 'grid', placeItems: 'center', zIndex: 90, padding: 16 }}>
+          <form
+            className="glass-panel card-pad"
+            style={{ width: '100%', maxWidth: 480, display: 'flex', flexDirection: 'column', gap: 10, maxHeight: '90vh', overflowY: 'auto' }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (editChkBusy) return;
+              const amt = parsePositiveMoney(editChkAmount);
+              if (!amt) {
+                onNotify('يرجى إدخال قيمة شيك صالحة أكبر من صفر.', 'error');
+                return;
+              }
+              setEditChkBusy(true);
+              try {
+                const res = await updateCheckDetailsSupabase(
+                  editingCheck,
+                  {
+                    check_number: editChkNum,
+                    bank_name: editChkBank,
+                    branch_name: editChkBranch,
+                    drawer_name: editChkDrawer,
+                    amount: amt,
+                    due_date: editChkDueDate,
+                    status: editChkStatus,
+                    contract_id: editChkContractId || null,
+                    notes: editChkNotes,
+                  },
+                  payments,
+                  contracts
+                );
+                onNotify(res.msg, res.ok ? 'success' : 'error');
+                if (res.ok) {
+                  setEditingCheck(null);
+                  await loadAll();
+                }
+              } finally {
+                setEditChkBusy(false);
+              }
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0 }}>تعديل الشيك #{editingCheck.check_number}</h3>
+              <button type="button" className="btn-secondary" style={{ minHeight: 30, padding: '4px 10px' }} onClick={() => setEditingCheck(null)}>إغلاق</button>
+            </div>
+
+            {editingCheck.status === 3 && editChkStatus !== 3 && (
+              <div style={{ padding: '8px 10px', borderRadius: 10, background: 'rgba(245,158,11,0.14)', border: '1px solid rgba(245,158,11,0.35)', fontSize: 12.5, fontWeight: 700, color: '#92400e' }}>
+                تنبيه: إرجاع الشيك من "محصّل" سيعكس تلقائياً الدفعة المالية المؤكدة المرتبطة به لإبقاء كشف حساب العميل دقيقاً.
+              </div>
+            )}
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <label style={{ fontSize: 12 }}>
+                رقم الشيك *
+                <input className="apple-input font-mono dir-ltr" value={editChkNum} onChange={(e) => setEditChkNum(e.target.value)} required />
+              </label>
+              <label style={{ fontSize: 12 }}>
+                المبلغ (₪) *
+                <input className="apple-input font-mono dir-ltr" value={editChkAmount} onChange={(e) => setEditChkAmount(e.target.value)} required />
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <label style={{ fontSize: 12 }}>
+                اسم البنك *
+                <input className="apple-input" value={editChkBank} onChange={(e) => setEditChkBank(e.target.value)} required />
+              </label>
+              <label style={{ fontSize: 12 }}>
+                الفرع
+                <input className="apple-input" value={editChkBranch} onChange={(e) => setEditChkBranch(e.target.value)} />
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <label style={{ fontSize: 12 }}>
+                اسم الساحب
+                <input className="apple-input" value={editChkDrawer} onChange={(e) => setEditChkDrawer(e.target.value)} />
+              </label>
+              <label style={{ fontSize: 12 }}>
+                تاريخ الاستحقاق
+                <input type="date" className="apple-input font-mono dir-ltr" value={editChkDueDate} onChange={(e) => setEditChkDueDate(e.target.value)} />
+              </label>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <label style={{ fontSize: 12 }}>
+                حالة الشيك
+                <select className="apple-input" value={editChkStatus} onChange={(e) => setEditChkStatus(Number(e.target.value) as 1 | 2 | 3 | 4)}>
+                  <option value={1}>في الخزنة / غير مستلم بعد</option>
+                  <option value={2}>مودع في البنك</option>
+                  <option value={3}>تم التحصيل (محصّل)</option>
+                  <option value={4}>مرتجع (Bounced)</option>
+                </select>
+              </label>
+              <label style={{ fontSize: 12 }}>
+                العقد المرتبط (اختياري)
+                <select className="apple-input" value={editChkContractId} onChange={(e) => setEditChkContractId(e.target.value)}>
+                  <option value="">رصيد عام للعميل (توزيع تلقائي)</option>
+                  {contracts
+                    .filter((c) => c.client_id === editingCheck.client_id)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>{c.contract_number} - {c.title}</option>
+                    ))}
+                </select>
+              </label>
+            </div>
+
+            <label style={{ fontSize: 12 }}>
+              ملاحظات
+              <textarea className="apple-input" rows={2} value={editChkNotes} onChange={(e) => setEditChkNotes(e.target.value)} />
+            </label>
+
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 6 }}>
+              <button type="button" className="btn-secondary" onClick={() => setEditingCheck(null)}>إلغاء</button>
+              <button type="submit" className="btn-primary" disabled={editChkBusy}>
+                {editChkBusy ? 'جاري الحفظ...' : 'حفظ تعديلات الشيك'}
+              </button>
             </div>
           </form>
         </div>

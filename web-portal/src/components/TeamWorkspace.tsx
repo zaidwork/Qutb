@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react';
-import { Briefcase, MessageCircle, Wallet, Upload, Play, Square, LayoutGrid, List, Palette } from 'lucide-react';
+import { Briefcase, MessageCircle, Wallet, Upload, Play, Square, LayoutGrid, List, Palette, Search } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   calculateMemberMonthlyPayroll,
   computeElapsedHoursDelta,
   createCoalescedRefresher,
+  filterTeamTasks,
   formatIls,
   parsePositiveMoney,
   roleTypeLabel,
@@ -12,6 +13,7 @@ import {
   sanitizePortalFileName,
   subscribeOnlineVisibility,
   taskStatusLabel,
+  type TaskFilterMode,
   validatePortalUploadFile,
 } from '../lib/portalLogic';
 import { ChatCenter } from './ChatCenter';
@@ -37,6 +39,8 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
   const [advances, setAdvances] = useState<AdvanceRequestRow[]>([]);
   const [brandKits, setBrandKits] = useState<ClientBrandKitRow[]>([]);
   const [viewMode, setViewMode] = useState<'list' | 'board'>('list');
+  const [taskFilter, setTaskFilter] = useState<TaskFilterMode>('all');
+  const [taskSearch, setTaskSearch] = useState('');
 
   const [reqAmount, setReqAmount] = useState('');
   const [reqReason, setReqReason] = useState('');
@@ -215,6 +219,7 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
   const totalPayouts = payroll.monthAdvances;
   const salary = payroll.monthlySalary;
   const netRemaining = payroll.netRemaining;
+  const filteredTasks = filterTeamTasks(tasks, taskFilter, taskSearch);
 
   return (
     <div>
@@ -237,15 +242,53 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
 
       {tab === 'tasks' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div className="glass-panel" style={{ padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
-            <strong style={{ fontSize: 14 }}>مهامي الحالية ({tasks.length})</strong>
-            <div className="segmented-apple">
-              <button type="button" className={viewMode === 'list' ? 'active' : ''} onClick={() => setViewMode('list')}>
-                <List size={13} style={{ verticalAlign: 'middle' }} /> قائمة
-              </button>
-              <button type="button" className={viewMode === 'board' ? 'active' : ''} onClick={() => setViewMode('board')}>
-                <LayoutGrid size={13} style={{ verticalAlign: 'middle' }} /> كانبان
-              </button>
+          <div className="glass-panel" style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+              <strong style={{ fontSize: 14 }}>
+                مهامي الحالية ({filteredTasks.length} / {tasks.length})
+              </strong>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                <div style={{ position: 'relative', minWidth: 190 }}>
+                  <Search size={13} style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', opacity: 0.6 }} />
+                  <input
+                    className="apple-input"
+                    style={{ paddingInlineStart: 30, minHeight: 32, fontSize: 12.5 }}
+                    placeholder="بحث في المهام..."
+                    value={taskSearch}
+                    onChange={(e) => setTaskSearch(e.target.value)}
+                  />
+                </div>
+                <div className="segmented-apple">
+                  <button type="button" className={viewMode === 'list' ? 'active' : ''} onClick={() => setViewMode('list')}>
+                    <List size={13} style={{ verticalAlign: 'middle' }} /> قائمة
+                  </button>
+                  <button type="button" className={viewMode === 'board' ? 'active' : ''} onClick={() => setViewMode('board')}>
+                    <LayoutGrid size={13} style={{ verticalAlign: 'middle' }} /> كانبان
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {([
+                { id: 'all', label: 'كل المهام' },
+                { id: 'open', label: 'الجاهزة / المفتوحة' },
+                { id: 'pending', label: 'قيد الانتظار' },
+                { id: 'in_progress', label: 'جاري العمل' },
+                { id: 'under_review', label: 'قيد المراجعة' },
+                { id: 'blocked', label: 'معلّقة' },
+                { id: 'overdue', label: 'متأخرة' },
+                { id: 'completed', label: 'المنتهية' },
+              ] as const).map((pill) => (
+                <button
+                  key={pill.id}
+                  type="button"
+                  className={taskFilter === pill.id ? 'btn-primary' : 'btn-secondary'}
+                  style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 28 }}
+                  onClick={() => setTaskFilter(pill.id)}
+                >
+                  {pill.label}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -271,15 +314,31 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
             <div className="glass-panel card-pad" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
               لا توجد مهام مسندة إليك حالياً.
             </div>
+          ) : filteredTasks.length === 0 ? (
+            <div className="glass-panel card-pad" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+              <span>لا توجد مهام تطابق التصفية الحالية.</span>{' '}
+              <button
+                type="button"
+                className="btn-secondary"
+                style={{ marginInlineStart: 8, padding: '4px 10px', fontSize: 12, minHeight: 28 }}
+                onClick={() => {
+                  setTaskFilter('all');
+                  setTaskSearch('');
+                }}
+              >
+                إعادة ضبط
+              </button>
+            </div>
           ) : viewMode === 'board' ? (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
               {[
                 { status: 1, title: 'قيد الانتظار' },
                 { status: 2, title: 'جاري العمل' },
                 { status: 3, title: 'قيد المراجعة' },
+                { status: 5, title: 'معلّقة' },
                 { status: 4, title: 'مكتملة' },
               ].map((col) => {
-                const colTasks = tasks.filter((t) => t.status === col.status);
+                const colTasks = filteredTasks.filter((t) => t.status === col.status);
                 return (
                   <div key={col.status} className="glass-panel card-pad" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontWeight: 800, fontSize: 13.5 }}>
@@ -308,7 +367,7 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
               })}
             </div>
           ) : (
-            tasks.map((task) => (
+            filteredTasks.map((task) => (
               <div key={task.id} className="glass-panel card-pad">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
                   <div>

@@ -121,6 +121,9 @@
             <button class="btn btn-sm @(SelectedFilterMode == "debt" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetFilterMode("debt"))">
                 عليهم مستحقات (@ClientsWithDebtCount)
             </button>
+            <button class="btn btn-sm @(SelectedFilterMode == "credit" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetFilterMode("credit"))">
+                لهم رصيد دائن (@ClientsWithCreditCount)
+            </button>
             <button class="btn btn-sm @(SelectedFilterMode == "settled" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetFilterMode("settled"))">
                 مسددين بالكامل (@Clients.Count(c => _ledger.GetClient(c.Id).OutstandingDebt <= 0m))
             </button>
@@ -307,6 +310,29 @@
         </div>
         <button class="btn btn-secondary btn-sm" @onclick="OpenNewPaymentModal">+ سند قبض جديد</button>
     </div>
+    <div class="filter-toolbar" style="border-bottom: 1px solid rgba(226,232,240,0.65);">
+        <div class="filter-segments">
+            <button class="btn btn-sm @(PaymentStatusFilter == "all" ? "btn-primary" : "btn-secondary")" @onclick="@(() => PaymentStatusFilter = "all")">
+                كل السندات (@Payments.Count)
+            </button>
+            <button class="btn btn-sm @(PaymentStatusFilter == "confirmed" ? "btn-primary" : "btn-secondary")" @onclick="@(() => PaymentStatusFilter = "confirmed")">
+                المؤكدة (@Payments.Count(p => p.IsConfirmed))
+            </button>
+            <button class="btn btn-sm @(PaymentStatusFilter == "reversed" ? "btn-primary" : "btn-secondary")" @onclick="@(() => PaymentStatusFilter = "reversed")">
+                الملغاة / المرتجعة (@Payments.Count(p => !p.IsConfirmed))
+            </button>
+        </div>
+        <div class="apple-toolbar-search" style="min-width: 190px;">
+            <span class="search-svg">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            </span>
+            <input type="text" placeholder="بحث بالعميل، المرجع، البيان..." @bind="PaymentSearch" @bind:event="oninput" />
+            @if (!string.IsNullOrEmpty(PaymentSearch))
+            {
+                <button type="button" class="clear-btn" @onclick="@(() => PaymentSearch = string.Empty)">✕</button>
+            }
+        </div>
+    </div>
     <div class="data-table-container">
         <table class="data-table">
             <thead>
@@ -322,15 +348,15 @@
                 </tr>
             </thead>
             <tbody>
-                @if (Payments.Count == 0)
+                @if (FilteredPayments.Count == 0)
                 {
                     <tr>
                         <td colspan="8" style="text-align: center; padding: 30px; color: var(--text-muted);">
-                            لا توجد سندات قبض مسجلة حتى الآن
+                            لا توجد سندات قبض مطابقة للتصفية الحالية
                         </td>
                     </tr>
                 }
-                @foreach (var payment in Payments)
+                @foreach (var payment in FilteredPayments)
                 {
                     <tr>
                         <td><span class="dir-ltr font-mono" style="font-size: 12px;">@payment.PaymentDate.ToString("yyyy/MM/dd")</span></td>
@@ -742,11 +768,14 @@
     private Client NewClient = new();
     private PaymentRecord NewPayment = new();
 
-    private string SelectedFilterMode = "all"; // all, debt, settled
+    private string SelectedFilterMode = "all"; // all, debt, credit, settled
     private string SearchText = "";
+    private string PaymentStatusFilter = "all"; // all, confirmed, reversed
+    private string PaymentSearch = "";
 
     private AgencyLedgerSnapshot _ledger = FinancialLedgerService.Compute([], [], []);
     private int ClientsWithDebtCount => Clients.Count(c => _ledger.GetClient(c.Id).OutstandingDebt > 0m);
+    private int ClientsWithCreditCount => Clients.Count(c => _ledger.GetClient(c.Id).AdvanceCredit > 0m);
     private decimal TotalDealsAmount => _ledger.TotalAgreedDeals;
     private decimal TotalCollectedAmount => _ledger.TotalConfirmedPaid;
     private decimal TotalOutstandingDebt => _ledger.TotalOutstandingDebt;
@@ -770,6 +799,10 @@
             {
                 list = list.Where(c => _ledger.GetClient(c.Id).OutstandingDebt > 0m);
             }
+            else if (SelectedFilterMode == "credit")
+            {
+                list = list.Where(c => _ledger.GetClient(c.Id).AdvanceCredit > 0m);
+            }
             else if (SelectedFilterMode == "settled")
             {
                 list = list.Where(c => _ledger.GetClient(c.Id).OutstandingDebt <= 0m);
@@ -786,6 +819,26 @@
                 );
             }
 
+            return list.ToList();
+        }
+    }
+
+    private List<PaymentRecord> FilteredPayments
+    {
+        get
+        {
+            IEnumerable<PaymentRecord> list = Payments;
+            if (PaymentStatusFilter == "confirmed") list = list.Where(p => p.IsConfirmed);
+            else if (PaymentStatusFilter == "reversed") list = list.Where(p => !p.IsConfirmed);
+
+            if (!string.IsNullOrWhiteSpace(PaymentSearch))
+            {
+                var q = PaymentSearch.Trim().ToLower();
+                list = list.Where(p =>
+                    (p.Client?.FullName != null && p.Client.FullName.ToLower().Contains(q)) ||
+                    (p.ReferenceNumber != null && p.ReferenceNumber.ToLower().Contains(q)) ||
+                    (p.Notes != null && p.Notes.ToLower().Contains(q)));
+            }
             return list.ToList();
         }
     }
@@ -830,13 +883,12 @@
                 .Where(p => p.IsConfirmed)
                 .ToListAsync();
 
-            TotalPaymentsCount = allConfirmedPays.Count;
+            TotalPaymentsCount = await Db.PaymentRecords.AsNoTracking().CountAsync();
             _ledger = FinancialLedgerService.Compute(Clients, Contracts, allConfirmedPays);
 
             Payments = await Db.PaymentRecords
                 .Include(p => p.Client)
                 .Include(p => p.Contract)
-                .Where(p => p.IsConfirmed)
                 .OrderByDescending(p => p.PaymentDate)
                 .Take(PaymentsDisplayLimit)
                 .ToListAsync();

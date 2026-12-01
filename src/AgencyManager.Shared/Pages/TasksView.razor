@@ -131,27 +131,52 @@
     {
         <div class="filter-toolbar">
             <div class="filter-segments">
-                <button class="btn btn-sm @(SelectedStatusFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(null))">
-                    الكل (@Tasks.Count)
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "all" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("all"))">
+                    كل المهام (@Tasks.Count)
                 </button>
-                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.InProgress ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.InProgress))">
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "open" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("open"))">
+                    المفتوحة / الجاهزة (@OpenTasksCount)
+                </button>
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "pending" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("pending"))">
+                    قيد الانتظار (@PendingCount)
+                </button>
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "in_progress" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("in_progress"))">
                     جاري العمل (@InProgressCount)
                 </button>
-                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.UnderReview ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.UnderReview))">
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "under_review" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("under_review"))">
                     قيد المراجعة (@UnderReviewCount)
                 </button>
-                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.Pending ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.Pending))">
-                    قيد الانتظار (@Tasks.Count(t => t.Status == TaskItemStatus.Pending))
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "blocked" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("blocked"))">
+                    معلّقة (@BlockedCount)
                 </button>
-                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.Completed ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.Completed))">
-                    مكتملة (@CompletedCount)
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "overdue" ? "btn-primary" : "btn-secondary")" style="@(SelectedTaskFilterMode != "overdue" && OverdueCount > 0 ? "color: var(--status-danger); border-color: rgba(225, 29, 72, 0.3);" : "")" @onclick="@(() => SetTaskFilterMode("overdue"))">
+                    متأخرة (@OverdueCount)
+                </button>
+                <button class="btn btn-sm @(SelectedTaskFilterMode == "completed" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetTaskFilterMode("completed"))">
+                    المنتهية / المكتملة (@CompletedCount)
                 </button>
             </div>
 
-            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <select class="form-control" style="width: 135px; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-pill);" value="@(SelectedPriorityFilter?.ToString() ?? "")" @onchange="OnPriorityFilterChanged">
+                    <option value="">كل الأولويات</option>
+                    <option value="@TaskPriority.Urgent">عاجلة جداً</option>
+                    <option value="@TaskPriority.High">عالية</option>
+                    <option value="@TaskPriority.Medium">متوسطة</option>
+                    <option value="@TaskPriority.Low">منخفضة</option>
+                </select>
+
+                <select class="form-control" style="width: 165px; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-pill);" value="@(SelectedContractFilter?.ToString() ?? "")" @onchange="OnContractFilterChanged">
+                    <option value="">جميع المشاريع والعقود</option>
+                    @foreach (var ctr in TaskContractsForFilter)
+                    {
+                        <option value="@ctr.Id">@ctr.Title</option>
+                    }
+                </select>
+
                 @if (State.IsAdmin)
                 {
-                    <select class="form-control" style="width: 165px; padding: 6px 12px; font-size: 12px; border-radius: var(--radius-pill);" @bind="SelectedMemberFilter">
+                    <select class="form-control" style="width: 155px; padding: 6px 10px; font-size: 12px; border-radius: var(--radius-pill);" @bind="SelectedMemberFilter">
                         <option value="">جميع أعضاء الفريق</option>
                         @foreach (var member in TeamMembers)
                         {
@@ -160,16 +185,21 @@
                     </select>
                 }
 
-                <div class="apple-toolbar-search" style="min-width: 200px;">
+                <div class="apple-toolbar-search" style="min-width: 185px;">
                     <span class="search-svg">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
                     </span>
-                    <input type="text" placeholder="بحث في المهام..." data-zaid-search="tasks" @bind="SearchQuery" @bind:event="oninput" />
+                    <input type="text" placeholder="بحث في المهام أو العقود..." data-zaid-search="tasks" @bind="SearchQuery" @bind:event="oninput" />
                     @if (!string.IsNullOrEmpty(SearchQuery))
                     {
                         <button type="button" class="clear-btn" @onclick="@(() => SearchQuery = string.Empty)">✕</button>
                     }
                 </div>
+
+                @if (HasActiveTaskFilters)
+                {
+                    <button type="button" class="btn btn-ghost btn-sm" style="color: var(--primary-blue);" @onclick="ResetTaskFilters">مسح الفلاتر</button>
+                }
             </div>
         </div>
 
@@ -1045,7 +1075,9 @@
     private List<TaskItem> Tasks = new();
     private List<TeamMember> TeamMembers = new();
     private Guid? SelectedMemberFilter;
-    private TaskItemStatus? SelectedStatusFilter;
+    private string SelectedTaskFilterMode = "all"; // all, open, pending, in_progress, under_review, blocked, overdue, completed
+    private TaskPriority? SelectedPriorityFilter;
+    private Guid? SelectedContractFilter;
     private string SearchQuery = "";
     private string ActiveTab = "tasks"; // tasks, team
     private bool IsBoardView = false;
@@ -1082,10 +1114,28 @@
         (TaskItemStatus.Completed, "مكتملة", "green")
     };
 
+    private int OpenTasksCount => Tasks.Count(t => t.Status != TaskItemStatus.Completed);
+    private int PendingCount => Tasks.Count(t => t.Status == TaskItemStatus.Pending);
     private int InProgressCount => Tasks.Count(t => t.Status == TaskItemStatus.InProgress);
     private int UnderReviewCount => Tasks.Count(t => t.Status == TaskItemStatus.UnderReview);
+    private int BlockedCount => Tasks.Count(t => t.Status == TaskItemStatus.Blocked);
+    private int OverdueCount => Tasks.Count(t => t.Status != TaskItemStatus.Completed && t.Deadline.Date < DateTime.Today);
     private int CompletedCount => Tasks.Count(t => t.Status == TaskItemStatus.Completed);
     private decimal TotalActualHoursSpent => Math.Round(Tasks.Sum(t => t.ActualHoursSpent), 1);
+
+    private List<Contract> TaskContractsForFilter => Tasks
+        .Where(t => t.Contract != null)
+        .Select(t => t.Contract!)
+        .DistinctBy(c => c.Id)
+        .OrderBy(c => c.Title)
+        .ToList();
+
+    private bool HasActiveTaskFilters =>
+        SelectedTaskFilterMode != "all" ||
+        SelectedPriorityFilter.HasValue ||
+        SelectedContractFilter.HasValue ||
+        (SelectedMemberFilter.HasValue && SelectedMemberFilter.Value != Guid.Empty) ||
+        !string.IsNullOrWhiteSpace(SearchQuery);
 
     private List<CustomRoleDefinition> AllRoles = new();
     private string SelectedRoleFilterKey = string.Empty;
@@ -1225,9 +1275,26 @@
                 list = list.Where(t => t.AssignedToUserId == SelectedMemberFilter.Value);
             }
 
-            if (SelectedStatusFilter.HasValue)
+            list = SelectedTaskFilterMode switch
             {
-                list = list.Where(t => t.Status == SelectedStatusFilter.Value);
+                "open" => list.Where(t => t.Status != TaskItemStatus.Completed),
+                "pending" => list.Where(t => t.Status == TaskItemStatus.Pending),
+                "in_progress" => list.Where(t => t.Status == TaskItemStatus.InProgress),
+                "under_review" => list.Where(t => t.Status == TaskItemStatus.UnderReview),
+                "blocked" => list.Where(t => t.Status == TaskItemStatus.Blocked),
+                "overdue" => list.Where(t => t.Status != TaskItemStatus.Completed && t.Deadline.Date < DateTime.Today),
+                "completed" => list.Where(t => t.Status == TaskItemStatus.Completed),
+                _ => list
+            };
+
+            if (SelectedPriorityFilter.HasValue)
+            {
+                list = list.Where(t => t.Priority == SelectedPriorityFilter.Value);
+            }
+
+            if (SelectedContractFilter.HasValue && SelectedContractFilter.Value != Guid.Empty)
+            {
+                list = list.Where(t => t.ContractId == SelectedContractFilter.Value);
             }
 
             if (!string.IsNullOrWhiteSpace(SearchQuery))
@@ -1236,6 +1303,7 @@
                 list = list.Where(t =>
                     (t.Title != null && t.Title.ToLower().Contains(q)) ||
                     (t.Description != null && t.Description.ToLower().Contains(q)) ||
+                    (t.Contract != null && t.Contract.Title != null && t.Contract.Title.ToLower().Contains(q)) ||
                     (t.AssignedToUser != null && t.AssignedToUser.FullName.ToLower().Contains(q))
                 );
             }
@@ -1244,7 +1312,36 @@
         }
     }
 
-    private void FilterByStatus(TaskItemStatus? status) => SelectedStatusFilter = status;
+    private void SetTaskFilterMode(string mode) => SelectedTaskFilterMode = mode;
+
+    private void FilterByStatus(TaskItemStatus? status) => SelectedTaskFilterMode = status switch
+    {
+        TaskItemStatus.Pending => "pending",
+        TaskItemStatus.InProgress => "in_progress",
+        TaskItemStatus.UnderReview => "under_review",
+        TaskItemStatus.Blocked => "blocked",
+        TaskItemStatus.Completed => "completed",
+        _ => "all"
+    };
+
+    private void OnPriorityFilterChanged(ChangeEventArgs e)
+    {
+        SelectedPriorityFilter = Enum.TryParse<TaskPriority>(e.Value?.ToString(), out var pri) ? pri : null;
+    }
+
+    private void OnContractFilterChanged(ChangeEventArgs e)
+    {
+        SelectedContractFilter = Guid.TryParse(e.Value?.ToString(), out var cid) ? cid : null;
+    }
+
+    private void ResetTaskFilters()
+    {
+        SelectedTaskFilterMode = "all";
+        SelectedPriorityFilter = null;
+        SelectedContractFilter = null;
+        SelectedMemberFilter = null;
+        SearchQuery = string.Empty;
+    }
 
     private string GetMemberGradient(string? name)
     {

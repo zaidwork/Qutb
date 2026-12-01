@@ -258,6 +258,71 @@ public static class AgencyOperationsHelper
     }
 
     /// <summary>
+    /// تحديث كافة بيانات الشيك ومزامنة حالته وأثره المحاسبي مع سجل المقبوضات بأمان.
+    /// يُرجع عدد الدفعات المؤكدة التي تم عكسها عند إعادة الشيك لغير محصّل.
+    /// </summary>
+    public static int UpdateCheckWithSync(
+        AppDbContext db,
+        BankCheck target,
+        BankCheck updatedValues,
+        CheckStatus desiredStatus,
+        string? statusReason = null)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(updatedValues);
+
+        target.ClientId = updatedValues.ClientId;
+        target.ContractId = updatedValues.ContractId;
+        target.CheckNumber = (updatedValues.CheckNumber ?? string.Empty).Trim();
+        target.BankName = (updatedValues.BankName ?? string.Empty).Trim();
+        target.BranchName = (updatedValues.BranchName ?? string.Empty).Trim();
+        target.DrawerName = (updatedValues.DrawerName ?? string.Empty).Trim();
+        target.Amount = updatedValues.Amount;
+        target.ReceivedDate = updatedValues.ReceivedDate;
+        target.DueDate = updatedValues.DueDate;
+        target.Notes = (updatedValues.Notes ?? string.Empty).Trim();
+        target.ContractId = ResolveValidCheckContractId(db, target);
+
+        int reversed = 0;
+        if (desiredStatus == CheckStatus.Cleared)
+        {
+            if (target.Status != CheckStatus.Cleared)
+            {
+                ClearCheckToPayment(db, target);
+            }
+            var linkedPays = db.PaymentRecords.Local.Where(p => p.BankCheckId == target.Id).ToList();
+            if (linkedPays.Count == 0)
+            {
+                linkedPays = db.PaymentRecords.Where(p => p.BankCheckId == target.Id).ToList();
+            }
+            foreach (var pay in linkedPays.Where(p => p.IsConfirmed))
+            {
+                pay.ClientId = target.ClientId;
+                pay.ContractId = target.ContractId;
+                pay.Amount = target.Amount;
+                pay.ReferenceNumber = $"شيك {target.CheckNumber} - {target.BankName}";
+            }
+        }
+        else if (target.Status == CheckStatus.Cleared)
+        {
+            reversed = ReverseCheckPayment(db, target, desiredStatus, statusReason);
+        }
+        else
+        {
+            target.Status = desiredStatus;
+            if (!string.IsNullOrWhiteSpace(statusReason))
+            {
+                var tag = desiredStatus == CheckStatus.Bounced ? "مرتجع" : "تعديل حالة";
+                target.Notes = string.IsNullOrWhiteSpace(target.Notes)
+                    ? $"{tag}: {statusReason.Trim()}"
+                    : $"{target.Notes} | {tag}: {statusReason.Trim()}";
+            }
+        }
+        return reversed;
+    }
+
+    /// <summary>
     /// عكس أثر شيك مرتجع على سجل المقبوضات إن كان قد سُوّي كدفعة سابقة حتى لا يظهر سداد وهمي.
     /// </summary>
     public static int BounceCheckWithReversal(AppDbContext db, BankCheck check, string? reason = null) =>

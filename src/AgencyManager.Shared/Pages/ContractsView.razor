@@ -215,7 +215,8 @@
                     </div>
 
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid rgba(226,232,240,0.6);" @onclick:stopPropagation="true">
-                        <div style="display: flex; gap: 6px;">
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenEditContractModal(contract))">تعديل</button>
                             <button class="btn btn-secondary btn-xs" @onclick="@(() => PrintContract(contract))">طباعة</button>
                             <button class="btn btn-secondary btn-xs" @onclick="@(() => DecomposeContract(contract))">تفكيك المهام</button>
                         </div>
@@ -301,6 +302,7 @@
                             <td>
                                 <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenContractDetail(contract))">تفاصيل</button>
+                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenEditContractModal(contract))">تعديل</button>
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => ExportContractPdf(contract))">PDF</button>
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => PrintContract(contract))">طباعة</button>
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => DecomposeContract(contract))">تفكيك</button>
@@ -369,6 +371,7 @@
                 </div>
 
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="btn btn-secondary btn-sm" @onclick="@(() => OpenEditContractModal(SelectedContract))">تعديل العقد</button>
                     <button class="btn btn-secondary btn-sm" @onclick="@(() => CopyTrackingLink(SelectedContract))">نسخ رابط التتبع</button>
                     @if (SelectedContract.IsRetainer)
                     {
@@ -441,12 +444,31 @@
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
                     </div>
                     <div>
-                        <h3 style="margin: 0;">نموذج عقد عمل رسمي جديد</h3>
+                        <h3 style="margin: 0;">@(EditingContractId.HasValue ? $"تعديل العقد: {NewContract.ContractNumber}" : "نموذج عقد عمل رسمي جديد")</h3>
                         <p class="modal-subtitle">أدخل البنود ليتم احتساب القيمة الإجمالية وتجهيزها للتفكيك والطباعة</p>
                     </div>
                 </div>
                 <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModal">✕</button>
             </div>
+
+            @if (EditingContractId.HasValue)
+            {
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>رقم العقد</label>
+                        <input class="form-control font-mono dir-ltr" @bind="NewContract.ContractNumber" />
+                    </div>
+                    <div class="form-group">
+                        <label>حالة العقد</label>
+                        <select class="form-control" @bind="NewContract.Status">
+                            <option value="@ContractStatus.Draft">مسودة</option>
+                            <option value="@ContractStatus.Active">نشط (قيد التنفيذ)</option>
+                            <option value="@ContractStatus.Completed">مكتمل ومسلم</option>
+                            <option value="@ContractStatus.Cancelled">ملغي</option>
+                        </select>
+                    </div>
+                </div>
+            }
 
             <div class="form-row">
                 <div class="form-group">
@@ -529,7 +551,7 @@
 
             <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModal">إلغاء</button>
-                <button class="btn btn-primary" data-zaid-submit="save-contract" disabled="@IsBusy" @onclick="SaveContract">حفظ وتوليد العقد الرسمي</button>
+                <button class="btn btn-primary" data-zaid-submit="save-contract" disabled="@IsBusy" @onclick="SaveContract">@(EditingContractId.HasValue ? "حفظ تعديلات العقد" : "حفظ وتوليد العقد الرسمي")</button>
             </div>
         </div>
     </div>
@@ -581,7 +603,11 @@
                     <input class="form-control" @bind="NewLead.Scope" placeholder="مثال: يشمل 3 جولات تعديل مجانية ومدة تنفيذ 14 يوم عمل" />
                 </div>
                 <div style="display:flex; gap:8px; justify-content:flex-end;">
-                    <button class="btn btn-primary btn-sm" data-zaid-submit="save-lead" disabled="@IsBusy" @onclick="SaveLeadProposal">+ إضافة عرض سعر</button>
+                    @if (EditingLeadId.HasValue)
+                    {
+                        <button class="btn btn-secondary btn-sm" @onclick="ResetLeadDraft">إلغاء التعديل</button>
+                    }
+                    <button class="btn btn-primary btn-sm" data-zaid-submit="save-lead" disabled="@IsBusy" @onclick="SaveLeadProposal">@(EditingLeadId.HasValue ? "حفظ تعديلات العرض" : "+ إضافة عرض سعر")</button>
                 </div>
             </div>
 
@@ -597,6 +623,7 @@
                             <button class="btn btn-secondary btn-xs" @onclick="@(() => ExportLeadQuotePdf(ld))">عرض سعر PDF</button>
                             @if (ld.Status != "converted")
                             {
+                                <button class="btn btn-ghost btn-xs" @onclick="@(() => OpenEditLead(ld))">تعديل</button>
                                 <button class="btn btn-primary btn-xs" disabled="@IsBusy" @onclick="@(() => ConvertLead(ld))">تحويل لعقد وعميل</button>
                             }
                             else
@@ -633,6 +660,8 @@
     private Contract NewContract = new();
     private List<ContractItem> NewContractItems = new();
     private Contract? SelectedContract;
+    private Guid? EditingContractId;
+    private Guid? EditingLeadId;
     private Guid? ConfirmDeleteContractId;
     private bool IsBusy = false;
     private bool _isLoading = false;
@@ -766,6 +795,7 @@
 
     private void OpenNewContractModal()
     {
+        EditingContractId = null;
         var prefix = string.IsNullOrWhiteSpace(State.Preferences.InvoicePrefix) ? "CNT-2026-" : State.Preferences.InvoicePrefix;
         var nextSeq = Contracts.Count + 1;
         while (Contracts.Any(c => string.Equals(c.ContractNumber, $"{prefix}{nextSeq:D3}", StringComparison.OrdinalIgnoreCase)))
@@ -791,10 +821,55 @@
         ShowModal = true;
     }
 
+    private void OpenEditContractModal(Contract contract)
+    {
+        EditingContractId = contract.Id;
+        ShowDetailModal = false;
+        SelectedContract = null;
+        NewContract = new Contract
+        {
+            Id = contract.Id,
+            ClientId = contract.ClientId,
+            ContractNumber = contract.ContractNumber,
+            Title = contract.Title,
+            StartDate = contract.StartDate,
+            DeliveryDeadline = contract.DeliveryDeadline,
+            Status = contract.Status,
+            IsRetainer = contract.IsRetainer,
+            BillingDay = contract.BillingDay,
+            NextBillingDate = contract.NextBillingDate,
+            TermsAndConditions = contract.TermsAndConditions
+        };
+
+        NewContractItems = contract.Items.Select(i => new ContractItem
+        {
+            Id = i.Id,
+            ContractId = i.ContractId,
+            Title = i.Title,
+            Price = i.Price,
+            TargetRole = i.TargetRole,
+            CustomRoleKey = i.CustomRoleKey,
+            CustomRoleTitle = i.CustomRoleTitle,
+            EstimatedHours = i.EstimatedHours,
+            IsConvertedToTask = i.IsConvertedToTask
+        }).ToList();
+        if (NewContractItems.Count == 0)
+        {
+            NewContractItems.Add(new ContractItem { Title = "بند التنفيذ", Price = Math.Max(100m, contract.TotalAmount), TargetRole = RoleType.Developer, EstimatedHours = 10 });
+        }
+
+        EditContractCustomValues = ContractCustomValues.TryGetValue(contract.Id, out var vals)
+            ? new Dictionary<string, string>(vals, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        ShowModal = true;
+    }
+
     private void AddItemRow()
     {
         NewContractItems.Add(new ContractItem
         {
+            Id = Guid.Empty,
             Title = "بند إضافي",
             Price = 1000,
             TargetRole = RoleType.Developer,
@@ -817,7 +892,44 @@
         ShowDetailModal = false;
         ShowLeadsModal = false;
         SelectedContract = null;
+        EditingContractId = null;
+        EditingLeadId = null;
         ConfirmDeleteContractId = null;
+    }
+
+    private void OpenEditLead(LeadProposal lead)
+    {
+        EditingLeadId = lead.Id;
+        NewLead = new LeadProposal
+        {
+            Id = lead.Id,
+            FullName = lead.FullName,
+            CompanyName = lead.CompanyName,
+            Phone = lead.Phone,
+            ProjectTitle = lead.ProjectTitle,
+            ProposedAmount = lead.ProposedAmount,
+            QuoteValidityDays = lead.QuoteValidityDays,
+            Scope = lead.Scope,
+            Status = lead.Status,
+            QuoteItemsJson = lead.QuoteItemsJson
+        };
+        NewLeadQuoteItems.Clear();
+        if (!string.IsNullOrWhiteSpace(lead.QuoteItemsJson))
+        {
+            try
+            {
+                var parsed = System.Text.Json.JsonSerializer.Deserialize<List<QuoteLineDraft>>(lead.QuoteItemsJson);
+                if (parsed != null) NewLeadQuoteItems.AddRange(parsed);
+            }
+            catch { }
+        }
+    }
+
+    private void ResetLeadDraft()
+    {
+        EditingLeadId = null;
+        NewLead = new LeadProposal();
+        NewLeadQuoteItems.Clear();
     }
 
     private async Task SaveLeadProposal()
@@ -833,21 +945,46 @@
         IsBusy = true;
         try
         {
-            NewLead.ProposedAmount = effectiveAmount;
-            NewLead.QuoteValidityDays = Math.Clamp(NewLead.QuoteValidityDays <= 0 ? 14 : NewLead.QuoteValidityDays, 1, 180);
+            var validity = Math.Clamp(NewLead.QuoteValidityDays <= 0 ? 14 : NewLead.QuoteValidityDays, 1, 180);
             var cleanLines = NewLeadQuoteItems
                 .Where(q => !string.IsNullOrWhiteSpace(q.Title) && q.Amount > 0m)
                 .ToList();
-            NewLead.QuoteItemsJson = cleanLines.Count > 0
+            var itemsJson = cleanLines.Count > 0
                 ? System.Text.Json.JsonSerializer.Serialize(cleanLines)
                 : string.Empty;
 
-            Db.LeadProposals.Add(NewLead);
-            await Db.SaveChangesAsync();
-            NewLead = new LeadProposal();
-            NewLeadQuoteItems.Clear();
-            await LoadContractsAsync();
-            State.ShowNotification("تم حفظ عرض السعر بنجاح");
+            if (EditingLeadId.HasValue)
+            {
+                var existing = await Db.LeadProposals.FirstOrDefaultAsync(l => l.Id == EditingLeadId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على عرض السعر لتعديله", "warning");
+                    return;
+                }
+                existing.FullName = NewLead.FullName.Trim();
+                existing.CompanyName = NewLead.CompanyName;
+                existing.Phone = NewLead.Phone;
+                existing.ProjectTitle = NewLead.ProjectTitle.Trim();
+                existing.ProposedAmount = effectiveAmount;
+                existing.QuoteValidityDays = validity;
+                existing.Scope = NewLead.Scope;
+                existing.QuoteItemsJson = itemsJson;
+                await Db.SaveChangesAsync();
+                ResetLeadDraft();
+                await LoadContractsAsync();
+                State.ShowNotification("تم تعديل عرض السعر بنجاح");
+            }
+            else
+            {
+                NewLead.ProposedAmount = effectiveAmount;
+                NewLead.QuoteValidityDays = validity;
+                NewLead.QuoteItemsJson = itemsJson;
+                Db.LeadProposals.Add(NewLead);
+                await Db.SaveChangesAsync();
+                ResetLeadDraft();
+                await LoadContractsAsync();
+                State.ShowNotification("تم حفظ عرض السعر بنجاح");
+            }
         }
         finally { IsBusy = false; }
     }
@@ -960,6 +1097,73 @@
         IsBusy = true;
         try
         {
+            if (EditingContractId.HasValue)
+            {
+                var existing = await Db.Contracts
+                    .Include(c => c.Items)
+                    .FirstOrDefaultAsync(c => c.Id == EditingContractId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على العقد لتعديله", "warning");
+                    return;
+                }
+
+                existing.ClientId = NewContract.ClientId;
+                existing.ContractNumber = string.IsNullOrWhiteSpace(NewContract.ContractNumber) ? existing.ContractNumber : NewContract.ContractNumber.Trim();
+                existing.Title = NewContract.Title.Trim();
+                existing.StartDate = NewContract.StartDate;
+                existing.DeliveryDeadline = NewContract.DeliveryDeadline;
+                existing.Status = NewContract.Status;
+                existing.IsRetainer = NewContract.IsRetainer;
+                existing.BillingDay = Math.Clamp(NewContract.BillingDay, 1, 28);
+                existing.TermsAndConditions = NewContract.TermsAndConditions;
+                if (existing.IsRetainer && !existing.NextBillingDate.HasValue)
+                {
+                    var start = existing.StartDate;
+                    existing.NextBillingDate = new DateTime(start.Year, start.Month, Math.Min(existing.BillingDay, DateTime.DaysInMonth(start.Year, start.Month))).AddMonths(1);
+                }
+                existing.TotalAmount = NewContractItems.Sum(i => i.Price);
+
+                var keepIds = NewContractItems.Where(i => i.Id != Guid.Empty).Select(i => i.Id).ToHashSet();
+                foreach (var oldItem in existing.Items.Where(i => !keepIds.Contains(i.Id)).ToList())
+                {
+                    Db.ContractItems.Remove(oldItem);
+                }
+                foreach (var draft in NewContractItems)
+                {
+                    var match = draft.Id != Guid.Empty ? existing.Items.FirstOrDefault(i => i.Id == draft.Id) : null;
+                    if (match != null)
+                    {
+                        match.Title = draft.Title;
+                        match.Price = draft.Price;
+                        match.TargetRole = draft.TargetRole;
+                        match.CustomRoleKey = draft.CustomRoleKey;
+                        match.CustomRoleTitle = draft.CustomRoleTitle;
+                        match.EstimatedHours = draft.EstimatedHours;
+                    }
+                    else
+                    {
+                        existing.Items.Add(new ContractItem
+                        {
+                            ContractId = existing.Id,
+                            Title = draft.Title,
+                            Price = draft.Price,
+                            TargetRole = draft.TargetRole,
+                            CustomRoleKey = draft.CustomRoleKey,
+                            CustomRoleTitle = draft.CustomRoleTitle,
+                            EstimatedHours = draft.EstimatedHours
+                        });
+                    }
+                }
+
+                await Db.SaveChangesAsync();
+                if (ContractCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("contract", existing.Id, EditContractCustomValues);
+                CloseModal();
+                await LoadContractsAsync();
+                State.ShowNotification($"تم تعديل العقد رقم {existing.ContractNumber} بنجاح");
+                return;
+            }
+
             NewContract.TotalAmount = NewContractItems.Sum(i => i.Price);
             if (NewContract.IsRetainer && !NewContract.NextBillingDate.HasValue)
             {

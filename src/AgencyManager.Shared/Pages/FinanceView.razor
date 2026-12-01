@@ -134,13 +134,22 @@
     {
         <div class="filter-toolbar">
             <div class="filter-segments">
-                <button class="btn btn-sm @(SubCycleFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = null)">
+                <button class="btn btn-sm @(SubStatusFilter == "all" && SubCycleFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => { SubCycleFilter = null; SubStatusFilter = "all"; })">
                     الكل (@Subscriptions.Count)
                 </button>
-                <button class="btn btn-sm @(SubCycleFilter == BillingCycle.Monthly ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = BillingCycle.Monthly)">
+                <button class="btn btn-sm @(SubStatusFilter == "active" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubStatusFilter = SubStatusFilter == "active" ? "all" : "active")">
+                    نشطة (@Subscriptions.Count(s => s.IsActive))
+                </button>
+                <button class="btn btn-sm @(SubStatusFilter == "urgent" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubStatusFilter = SubStatusFilter == "urgent" ? "all" : "urgent")">
+                    تستحق قريباً (@UrgentRenewalsCount)
+                </button>
+                <button class="btn btn-sm @(SubStatusFilter == "inactive" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubStatusFilter = SubStatusFilter == "inactive" ? "all" : "inactive")">
+                    متوقفة (@Subscriptions.Count(s => !s.IsActive))
+                </button>
+                <button class="btn btn-sm @(SubCycleFilter == BillingCycle.Monthly ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = SubCycleFilter == BillingCycle.Monthly ? null : BillingCycle.Monthly)">
                     شهري (@Subscriptions.Count(s => s.Cycle == BillingCycle.Monthly))
                 </button>
-                <button class="btn btn-sm @(SubCycleFilter == BillingCycle.Yearly ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = BillingCycle.Yearly)">
+                <button class="btn btn-sm @(SubCycleFilter == BillingCycle.Yearly ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = SubCycleFilter == BillingCycle.Yearly ? null : BillingCycle.Yearly)">
                     سنوي (@Subscriptions.Count(s => s.Cycle == BillingCycle.Yearly))
                 </button>
             </div>
@@ -221,6 +230,7 @@
                                 <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => RenewSubscriptionCycle(sub))" title="تسجيل سداد وتقديم موعد التجديد للدورة القادمة">
                                     تجديد الدورة
                                 </button>
+                                <button type="button" class="btn btn-ghost btn-xs" @onclick="@(() => OpenEditSubModal(sub))">تعديل</button>
                                 @if (ConfirmDeleteSubId == sub.Id)
                                 {
                                     <button type="button" class="btn btn-danger btn-xs" @onclick="@(() => DeleteSub(sub))">تأكيد الحذف</button>
@@ -283,6 +293,7 @@
                                 <td>
                                     <div style="display: flex; gap: 6px;">
                                         <button type="button" class="btn btn-secondary btn-xs" disabled="@IsBusy" @onclick="@(() => RenewSubscriptionCycle(sub))">تجديد</button>
+                                        <button type="button" class="btn btn-ghost btn-xs" @onclick="@(() => OpenEditSubModal(sub))">تعديل</button>
                                         @if (ConfirmDeleteSubId == sub.Id)
                                         {
                                             <button type="button" class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteSub(sub))">تأكيد الحذف</button>
@@ -391,6 +402,12 @@
                 <button class="btn btn-sm @(ExpenseCategoryFilter == ExpenseCategory.OfficeAndEquipment ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = ExpenseCategory.OfficeAndEquipment)">
                     معدات ومكتب (@Expenses.Count(e => e.Category == ExpenseCategory.OfficeAndEquipment))
                 </button>
+                <button class="btn btn-sm @(ExpenseCategoryFilter == ExpenseCategory.Marketing ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = ExpenseCategory.Marketing)">
+                    تسويق (@Expenses.Count(e => e.Category == ExpenseCategory.Marketing))
+                </button>
+                <button class="btn btn-sm @(ExpenseCategoryFilter == ExpenseCategory.Other ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = ExpenseCategory.Other)">
+                    أخرى (@Expenses.Count(e => e.Category == ExpenseCategory.Other))
+                </button>
             </div>
 
             <div class="apple-toolbar-search">
@@ -443,14 +460,18 @@
                             <td><span class="badge badge-gray">@exp.PaymentMethod.ToArabic()</span></td>
                             <td><strong class="font-mono dir-ltr" style="color: var(--status-danger);">@CurrencyHelper.FormatIls(exp.Amount)</strong></td>
                             <td>
-                                @if (ConfirmDeleteExpenseId == exp.Id)
-                                {
-                                    <button type="button" class="btn btn-danger btn-xs" @onclick="@(() => DeleteExpense(exp))">تأكيد</button>
-                                }
-                                else
-                                {
-                                    <button type="button" class="btn btn-danger-ghost btn-xs" title="حذف القيد" @onclick="@(() => ConfirmDeleteExpenseId = exp.Id)">حذف</button>
-                                }
+                                <div style="display:flex; gap:4px; align-items:center;">
+                                    <button type="button" class="btn btn-ghost btn-xs" @onclick="@(() => OpenEditExpenseModal(exp))">تعديل</button>
+                                    @if (ConfirmDeleteExpenseId == exp.Id)
+                                    {
+                                        <button type="button" class="btn btn-danger btn-xs" @onclick="@(() => DeleteExpense(exp))">تأكيد</button>
+                                        <button type="button" class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteExpenseId = null)">✕</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn btn-danger-ghost btn-xs" title="حذف القيد" @onclick="@(() => ConfirmDeleteExpenseId = exp.Id)">حذف</button>
+                                    }
+                                </div>
                             </td>
                         </tr>
                     }
@@ -471,7 +492,7 @@
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
                     </div>
                     <div>
-                        <h3 style="margin: 0;">تتبع اشتراك أداة أو خدمة جديدة</h3>
+                        <h3 style="margin: 0;">@(EditingSubId.HasValue ? $"تعديل اشتراك: {NewSub.ServiceName}" : "تتبع اشتراك أداة أو خدمة جديدة")</h3>
                         <p class="modal-subtitle">تنبيهات ذكية قبل موعد السحب التلقائي لتجنب انقطاع الخدمات</p>
                     </div>
                 </div>
@@ -519,9 +540,19 @@
                 <input class="form-control" placeholder="الغرض من الاشتراك أو القسم المستخدم..." @bind="NewSub.Notes" />
             </div>
 
+            @if (EditingSubId.HasValue)
+            {
+                <div class="form-group">
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer;">
+                        <input type="checkbox" @bind="NewSub.IsActive" />
+                        <span>اشتراك نشط ويُحتسب ضمن المصروفات الشهرية</span>
+                    </label>
+                </div>
+            }
+
             <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModals">إلغاء</button>
-                <button class="btn btn-primary" data-zaid-submit="save-sub" @onclick="SaveSub">حفظ وتفعيل التنبيه</button>
+                <button class="btn btn-primary" data-zaid-submit="save-sub" @onclick="SaveSub">@(EditingSubId.HasValue ? "حفظ تعديلات الاشتراك" : "حفظ وتفعيل التنبيه")</button>
             </div>
         </div>
     </div>
@@ -538,7 +569,7 @@
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
                     </div>
                     <div>
-                        <h3 style="margin: 0;">تسجيل سلفة أو مصروف تشغيلي</h3>
+                        <h3 style="margin: 0;">@(EditingExpenseId.HasValue ? "تعديل قيد مصروف أو سلفة" : "تسجيل سلفة أو مصروف تشغيلي")</h3>
                         <p class="modal-subtitle">قيد فوري للسلف والمعدات والمصاريف التشغيلية للوكالة</p>
                     </div>
                 </div>
@@ -602,7 +633,7 @@
 
             <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModals">إلغاء</button>
-                <button class="btn btn-primary" data-zaid-submit="save-expense" @onclick="SaveExpense">تأكيد وقيد المصروف</button>
+                <button class="btn btn-primary" data-zaid-submit="save-expense" @onclick="SaveExpense">@(EditingExpenseId.HasValue ? "حفظ تعديلات المصروف" : "تأكيد وقيد المصروف")</button>
             </div>
         </div>
     </div>
@@ -678,10 +709,13 @@
     private string ActiveTab = "subscriptions";
     private bool SubGridView = true;
     private BillingCycle? SubCycleFilter;
+    private string SubStatusFilter = "all"; // all, active, inactive, urgent
     private string SubSearch = "";
     private ExpenseCategory? ExpenseCategoryFilter;
     private string ExpenseSearch = "";
 
+    private Guid? EditingSubId;
+    private Guid? EditingExpenseId;
     private Guid? ConfirmDeleteSubId;
     private Guid? ConfirmDeleteExpenseId;
     private bool IsBusy = false;
@@ -703,6 +737,13 @@
     private List<SubscriptionItem> FilteredSubscriptions => Subscriptions
         .Where(s => !State.IsZaidEntityHidden(s.Id))
         .Where(s => SubCycleFilter == null || s.Cycle == SubCycleFilter)
+        .Where(s => SubStatusFilter switch
+        {
+            "active" => s.IsActive,
+            "inactive" => !s.IsActive,
+            "urgent" => s.IsActive && s.DaysUntilRenewal <= s.AlertDaysBefore,
+            _ => true
+        })
         .Where(s => string.IsNullOrWhiteSpace(SubSearch) ||
             s.ServiceName.Contains(SubSearch, StringComparison.OrdinalIgnoreCase) ||
             s.PaymentCardOrMethod.Contains(SubSearch, StringComparison.OrdinalIgnoreCase) ||
@@ -742,6 +783,7 @@
 
     private void OpenNewSubModal()
     {
+        EditingSubId = null;
         NewSub = new SubscriptionItem
         {
             NextRenewalDate = DateTime.Now.AddDays(30),
@@ -753,8 +795,28 @@
         ShowSubModal = true;
     }
 
+    private void OpenEditSubModal(SubscriptionItem sub)
+    {
+        EditingSubId = sub.Id;
+        NewSub = new SubscriptionItem
+        {
+            Id = sub.Id,
+            ServiceName = sub.ServiceName,
+            Cost = sub.Cost,
+            Cycle = sub.Cycle,
+            NextRenewalDate = sub.NextRenewalDate,
+            PaymentCardOrMethod = sub.PaymentCardOrMethod,
+            AlertDaysBefore = sub.AlertDaysBefore,
+            AutoRenew = sub.AutoRenew,
+            IsActive = sub.IsActive,
+            Notes = sub.Notes
+        };
+        ShowSubModal = true;
+    }
+
     private void OpenNewExpenseModal()
     {
+        EditingExpenseId = null;
         NewExpense = new CompanyExpense
         {
             ExpenseDate = DateTime.Now,
@@ -765,8 +827,26 @@
         ShowExpenseModal = true;
     }
 
+    private void OpenEditExpenseModal(CompanyExpense exp)
+    {
+        EditingExpenseId = exp.Id;
+        NewExpense = new CompanyExpense
+        {
+            Id = exp.Id,
+            Title = exp.Title,
+            Amount = exp.Amount,
+            Category = exp.Category,
+            TeamMemberId = exp.TeamMemberId,
+            PaymentMethod = exp.PaymentMethod,
+            ExpenseDate = exp.ExpenseDate,
+            ReceiptReferenceOrNote = exp.ReceiptReferenceOrNote
+        };
+        ShowExpenseModal = true;
+    }
+
     private void OpenExpenseForMember(TeamMember member)
     {
+        EditingExpenseId = null;
         NewExpense = new CompanyExpense
         {
             ExpenseDate = DateTime.Now,
@@ -782,6 +862,8 @@
     {
         ShowSubModal = false;
         ShowExpenseModal = false;
+        EditingSubId = null;
+        EditingExpenseId = null;
         ConfirmDeleteSubId = null;
         ConfirmDeleteExpenseId = null;
     }
@@ -798,11 +880,35 @@
         IsBusy = true;
         try
         {
-            Db.SubscriptionItems.Add(NewSub);
-            await Db.SaveChangesAsync();
-            CloseModals();
-            await LoadDataAsync();
-            State.ShowNotification($"تم إضافة اشتراك {NewSub.ServiceName} وتفعيل التنبيهات بنجاح");
+            if (EditingSubId.HasValue)
+            {
+                var existing = await Db.SubscriptionItems.FirstOrDefaultAsync(s => s.Id == EditingSubId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على الاشتراك لتعديله", "warning");
+                    return;
+                }
+                existing.ServiceName = NewSub.ServiceName.Trim();
+                existing.Cost = NewSub.Cost;
+                existing.Cycle = NewSub.Cycle;
+                existing.NextRenewalDate = NewSub.NextRenewalDate;
+                existing.PaymentCardOrMethod = NewSub.PaymentCardOrMethod;
+                existing.AlertDaysBefore = Math.Clamp(NewSub.AlertDaysBefore, 1, 90);
+                existing.IsActive = NewSub.IsActive;
+                existing.Notes = NewSub.Notes;
+                await Db.SaveChangesAsync();
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم تعديل اشتراك {existing.ServiceName} بنجاح");
+            }
+            else
+            {
+                Db.SubscriptionItems.Add(NewSub);
+                await Db.SaveChangesAsync();
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم إضافة اشتراك {NewSub.ServiceName} وتفعيل التنبيهات بنجاح");
+            }
         }
         finally { IsBusy = false; }
     }
@@ -881,11 +987,34 @@
         IsBusy = true;
         try
         {
-            Db.CompanyExpenses.Add(NewExpense);
-            await Db.SaveChangesAsync();
-            CloseModals();
-            await LoadDataAsync();
-            State.ShowNotification($"تم قيد المصروف بمبلغ {CurrencyHelper.FormatIls(NewExpense.Amount)} بنجاح");
+            if (EditingExpenseId.HasValue)
+            {
+                var existing = await Db.CompanyExpenses.FirstOrDefaultAsync(e => e.Id == EditingExpenseId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على قيد المصروف لتعديله", "warning");
+                    return;
+                }
+                existing.Title = NewExpense.Title.Trim();
+                existing.Amount = NewExpense.Amount;
+                existing.Category = NewExpense.Category;
+                existing.TeamMemberId = NewExpense.TeamMemberId;
+                existing.PaymentMethod = NewExpense.PaymentMethod;
+                existing.ExpenseDate = NewExpense.ExpenseDate;
+                existing.ReceiptReferenceOrNote = NewExpense.ReceiptReferenceOrNote;
+                await Db.SaveChangesAsync();
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم تعديل المصروف بمبلغ {CurrencyHelper.FormatIls(existing.Amount)} بنجاح");
+            }
+            else
+            {
+                Db.CompanyExpenses.Add(NewExpense);
+                await Db.SaveChangesAsync();
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم قيد المصروف بمبلغ {CurrencyHelper.FormatIls(NewExpense.Amount)} بنجاح");
+            }
         }
         finally { IsBusy = false; }
     }

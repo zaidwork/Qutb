@@ -609,3 +609,160 @@ export async function settleCheckToPaymentSupabase(
       : `تم تحصيل الشيك #${check.check_number} وقيد الدفعة بنجاح.`,
   };
 }
+
+export async function revertCheckStatusSupabase(
+  check: BankCheckRow,
+  targetStatus: 1 | 2 | 4,
+  existingPayments: PaymentRecordRow[],
+  reason?: string
+): Promise<{ ok: boolean; msg: string; reversedCount: number }> {
+  const nowIso = new Date().toISOString();
+  const statusLabelAr = targetStatus === 1 ? 'غير مستلم / في الخزنة' : targetStatus === 2 ? 'مودع في البنك' : 'مرتجع';
+  const updatedNotes = reason?.trim()
+    ? `${check.notes ? `${check.notes}\n` : ''}[تغيير حالة الشيك إلى ${statusLabelAr}]: ${reason.trim()}`
+    : check.notes;
+
+  const { error: chkErr } = await supabase
+    .from('bank_checks')
+    .update({ status: targetStatus, notes: updatedNotes, updated_at: nowIso })
+    .eq('id', check.id);
+  if (chkErr) {
+    return { ok: false, msg: chkErr.message, reversedCount: 0 };
+  }
+
+  const confirmedLinked = existingPayments.filter((p) => p.bank_check_id === check.id && p.is_confirmed);
+  let reversedCount = 0;
+  for (const pay of confirmedLinked) {
+    const revNote = `${pay.notes ? `${pay.notes} | ` : ''}عكس قيد تلقائي بعد إرجاع الشيك إلى (${statusLabelAr})`;
+    const { error: payErr } = await supabase
+      .from('payment_records')
+      .update({ is_confirmed: false, notes: revNote, updated_at: nowIso })
+      .eq('id', pay.id);
+    if (payErr) {
+      return { ok: false, msg: `تم تحديث الشيك لكن تعذر عكس إحدى الدفعات: ${payErr.message}`, reversedCount };
+    }
+    reversedCount += 1;
+  }
+
+  const revHint = reversedCount > 0 ? ` وعكس ${reversedCount} دفعة مؤكدة مرتبطة به` : '';
+  return {
+    ok: true,
+    msg: `تم إرجاع الشيك #${check.check_number} إلى حالة (${statusLabelAr})${revHint}.`,
+    reversedCount,
+  };
+}
+
+export async function updateCheckDetailsSupabase(
+  check: BankCheckRow,
+  updated: {
+    check_number: string;
+    bank_name: string;
+    branch_name: string;
+    drawer_name: string;
+    amount: number;
+    due_date: string;
+    status: 1 | 2 | 3 | 4;
+    contract_id: string | null;
+    notes: string;
+  },
+  existingPayments: PaymentRecordRow[],
+  allContracts?: ContractRow[]
+): Promise<{ ok: boolean; msg: string }> {
+  const num = updated.check_number.trim();
+  const bank = updated.bank_name.trim();
+  if (!num) return { ok: false, msg: 'يرجى إدخال رقم الشيك.' };
+  if (!bank) return { ok: false, msg: 'يرجى إدخال اسم البنك.' };
+  if (!Number.isFinite(updated.amount) || updated.amount <= 0) {
+    return { ok: false, msg: 'يرجى إدخال قيمة صحيحة أكبر من صفر.' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const validContractId =
+    updated.contract_id && (!allContracts || allContracts.some((c) => c.id === updated.contract_id && c.client_id === check.client_id))
+      ? updated.contract_id
+      : null;
+
+  if (updated.status === 3) {
+    const { error: metaErr } = await supabase
+      .from('bank_checks')
+      .update({
+        check_number: num,
+        bank_name: bank,
+        branch_name: updated.branch_name.trim(),
+        drawer_name: updated.drawer_name.trim(),
+        amount: updated.amount,
+        due_date: updated.due_date || check.due_date,
+        contract_id: validContractId,
+        notes: updated.notes.trim(),
+        updated_at: nowIso,
+      })
+      .eq('id', check.id);
+    if (metaErr) return { ok: false, msg: metaErr.message };
+
+    const refreshedCheck: BankCheckRow = {
+      ...check,
+      check_number: num,
+      bank_name: bank,
+      branch_name: updated.branch_name.trim(),
+      drawer_name: updated.drawer_name.trim(),
+      amount: updated.amount,
+      due_date: updated.due_date || check.due_date,
+      contract_id: validContractId,
+      notes: updated.notes.trim(),
+    };
+
+    const existingConfirmed = existingPayments.find((p) => p.bank_check_id === check.id && p.is_confirmed);
+    if (check.status === 3 && existingConfirmed) {
+      await supabase
+        .from('payment_records')
+        .update({
+          amount: updated.amount,
+          contract_id: validContractId,
+          reference_number: `شيك ${num} - ${bank}`,
+          updated_at: nowIso,
+        })
+        .eq('id', existingConfirmed.id);
+      return { ok: true, msg: `تم تحديث بيانات الشيك #${num} ومزامنة الدفعة بنجاح.` };
+    }
+
+    return settleCheckToPaymentSupabase(refreshedCheck, existingPayments, allContracts);
+  }
+
+  const { error: updErr } = await supabase
+    .from('bank_checks')
+    .update({
+      check_number: num,
+      bank_name: bank,
+      branch_name: updated.branch_name.trim(),
+      drawer_name: updated.drawer_name.trim(),
+      amount: updated.amount,
+      due_date: updated.due_date || check.due_date,
+      status: updated.status,
+      contract_id: validContractId,
+      notes: updated.notes.trim(),
+      updated_at: nowIso,
+    })
+    .eq('id', check.id);
+  if (updErr) return { ok: false, msg: updErr.message };
+
+  const confirmedLinked = existingPayments.filter((p) => p.bank_check_id === check.id && p.is_confirmed);
+  let reversedCount = 0;
+  for (const pay of confirmedLinked) {
+    await supabase
+      .from('payment_records')
+      .update({
+        is_confirmed: false,
+        notes: `${pay.notes ? `${pay.notes} | ` : ''}عكس قيد تلقائي بعد تعديل حالة الشيك`,
+        updated_at: nowIso,
+      })
+      .eq('id', pay.id);
+    reversedCount += 1;
+  }
+
+  return {
+    ok: true,
+    msg: reversedCount > 0
+      ? `تم تحديث الشيك #${num} وعكس ${reversedCount} دفعة مؤكدة.`
+      : `تم تحديث بيانات الشيك #${num} بنجاح.`,
+  };
+}

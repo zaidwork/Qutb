@@ -948,3 +948,51 @@ export function buildPrintableMonthlyReportHtml(input: {
 </body>
 </html>`;
 }
+
+export type TaskFilterMode =
+  | 'all'
+  | 'open'
+  | 'pending'
+  | 'in_progress'
+  | 'under_review'
+  | 'blocked'
+  | 'overdue'
+  | 'completed';
+
+export function filterTeamTasks<
+  T extends {
+    title?: string | null;
+    description?: string | null;
+    status: number;
+    deadline?: string | null;
+  },
+>(tasks: T[], mode: TaskFilterMode, search = '', nowDate: Date = new Date()): T[] {
+  const q = search.trim().toLowerCase();
+  const todayYmd = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(
+    nowDate.getDate()
+  ).padStart(2, '0')}`;
+
+  return tasks.filter((t) => {
+    if (mode === 'open') {
+      if (t.status !== 1 && t.status !== 2 && t.status !== 3) return false;
+    } else if (mode === 'pending') {
+      if (t.status !== 1) return false;
+    } else if (mode === 'in_progress') {
+      if (t.status !== 2) return false;
+    } else if (mode === 'under_review') {
+      if (t.status !== 3) return false;
+    } else if (mode === 'blocked') {
+      if (t.status !== 5) return false;
+    } else if (mode === 'completed') {
+      if (t.status !== 4) return false;
+    } else if (mode === 'overdue') {
+      const deadlineYmd = (t.deadline ?? '').slice(0, 10);
+      if (t.status === 4 || deadlineYmd.length !== 10 || deadlineYmd >= todayYmd) return false;
+    }
+
+    if (!q) return true;
+    const title = (t.title ?? '').toLowerCase();
+    const desc = (t.description ?? '').toLowerCase();
+    return title.includes(q) || desc.includes(q);
+  });
+}

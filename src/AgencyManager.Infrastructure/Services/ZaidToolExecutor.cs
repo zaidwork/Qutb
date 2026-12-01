@@ -44,7 +44,12 @@ public static class ZaidToolCatalog
         {
             return true;
         }
-        if (fn is "manage_check" && action is "clear" or "bounce" or "delete") return true;
+        if (fn is "manage_check" &&
+            (action is "clear" or "bounce" or "delete" or "revert" or "in_vault" or "return_to_vault" or "un_clear" or "set_status" ||
+             (action == "update" && !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "status")))))
+        {
+            return true;
+        }
         if (fn is "manage_contract" or "update_contract_status")
         {
             if (action == "delete") return true;
@@ -264,20 +269,25 @@ public static class ZaidToolCatalog
             estimated_hours = Prop("number", "الساعات المتوقعة"),
             deliverable_link = Prop("string", "رابط التسليم")
         }, ["action"]),
-        Fn("manage_check", "إدارة الشيكات (قيد، تعديل، إيداع للتحصيل، أو صرف/إرجاع/حذف مع بطاقة تأكيد).", new
+        Fn("manage_check", "إدارة الشيكات (قيد، تعديل كامل البيانات، إيداع للتحصيل، إرجاع أي شيك مصروف/مرتجع إلى الخزنة أو الإيداع عبر revert/in_vault/set_status، أو صرف/إرجاع/حذف مع بطاقة تأكيد).", new
         {
-            action = Prop("string", "add, update, deposit, clear, bounce, delete"),
+            action = Prop("string", "add, update, deposit, clear, bounce, revert, in_vault, return_to_vault, set_status, delete"),
             check_id = Prop("string", "معرف الشيك"),
-            check_number = Prop("string", "رقم الشيك"),
+            check_number = Prop("string", "رقم الشيك للبحث أو التعيين"),
+            new_check_number = Prop("string", "رقم الشيك الجديد عند التعديل"),
             client_id = Prop("string", "معرف العميل"),
             client_name = Prop("string", "اسم العميل"),
+            contract_id = Prop("string", "معرف العقد المرتبط"),
+            contract_title = Prop("string", "عنوان العقد المرتبط"),
             bank_name = Prop("string", "اسم البنك"),
-            drawer_name = Prop("string", "صاحب الشيك"),
+            drawer_name = Prop("string", "صاحب الشيك / الساحب"),
             branch_name = Prop("string", "الفرع"),
             amount = Prop("number", "المبلغ"),
             due_days = Prop("integer", "أيام الاستحقاق"),
             due_date = Prop("string", "yyyy-MM-dd"),
-            notes = Prop("string", "ملاحظات أو سبب إرجاع")
+            received_date = Prop("string", "تاريخ الاستلام yyyy-MM-dd"),
+            status = Prop("string", "InVault (في الخزنة/غير مستلم), Deposited (مودع بالبنك), Cleared (مصروف/مستلم), Bounced (مرتجع)"),
+            notes = Prop("string", "ملاحظات أو سبب التعديل/الإرجاع")
         }, ["action"]),
         Fn("manage_payment", "إدارة سندات القبض والدفعات.", new
         {
@@ -662,6 +672,21 @@ public class ZaidToolExecutor
             if (chk == null) return Fail("لم أجد الشيك المطلوب.");
             title = $"تسجيل شيك مرتجع #{chk.CheckNumber}";
             summary = $"تحديث الشيك ({chk.BankName} - {CurrencyHelper.FormatIls(chk.Amount)}) إلى شيك مرتجع.";
+        }
+        else if (fn == "manage_check" &&
+                 (action is "revert" or "in_vault" or "return_to_vault" or "un_clear" or "set_status" ||
+                  (action == "update" && !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "status")))))
+        {
+            var chk = await ResolveCheckAsync(args);
+            if (chk == null) return Fail("لم أجد الشيك المطلوب.");
+            var targetStatus = action is "in_vault" or "return_to_vault" or "un_clear"
+                ? CheckStatus.InVault
+                : ParseCheckStatusOrDefault(args, CheckStatus.InVault);
+            title = $"تعديل/إرجاع حالة الشيك #{chk.CheckNumber} إلى «{targetStatus.ToArabic()}»";
+            summary = chk.Status == CheckStatus.Cleared && targetStatus != CheckStatus.Cleared
+                ? $"سيتم إرجاع الشيك ({chk.BankName} - {CurrencyHelper.FormatIls(chk.Amount)}) من مصروف إلى {targetStatus.ToArabic()} وعكس الدفعة المرتبطة تلقائياً."
+                : $"سيتم تغيير حالة الشيك ({chk.BankName} - {CurrencyHelper.FormatIls(chk.Amount)}) إلى {targetStatus.ToArabic()}.";
+            danger = "warning";
         }
         else if ((fn is "update_contract_status" || fn == "manage_contract") && action is "update_status" or "")
         {
@@ -1758,7 +1783,8 @@ public class ZaidToolExecutor
     private async Task<ZaidToolExecutionResult> ManageCheckAsync(JsonElement args, bool confirmed)
     {
         var action = ZaidJsonHelper.GetStr(args, "action").ToLowerInvariant();
-        if (action is "clear" or "bounce" or "delete" && !confirmed)
+        if ((action is "clear" or "bounce" or "delete" or "revert" or "in_vault" or "return_to_vault" or "un_clear" or "set_status" ||
+             (action == "update" && !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "status")))) && !confirmed)
             return await BuildConfirmationResultAsync("manage_check", args);
 
         if (action == "delete") return await DeleteCheckAsync(args);
@@ -1776,6 +1802,7 @@ public class ZaidToolExecutor
 
             var dueStr = ZaidJsonHelper.GetStr(args, "due_date");
             var due = ZaidJsonHelper.TryParseFlexibleDate(dueStr, out var d) ? d : DateTime.Now.AddDays(Math.Max(0, ZaidJsonHelper.GetInt(args, 30, "due_days")));
+            var rec = ZaidJsonHelper.TryParseFlexibleDate(ZaidJsonHelper.GetStr(args, "received_date"), out var rd) ? rd : DateTime.Now;
             var linkedCtr = await ResolveContractForClientAsync(args, client.Id);
             var chk = new BankCheck
             {
@@ -1786,6 +1813,7 @@ public class ZaidToolExecutor
                 BranchName = ZaidJsonHelper.GetStr(args, "branch_name"),
                 DrawerName = string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "drawer_name")) ? client.FullName : ZaidJsonHelper.GetStr(args, "drawer_name"),
                 Amount = amount,
+                ReceivedDate = rec,
                 DueDate = due,
                 Notes = ZaidJsonHelper.GetStr(args, "notes")
             };
@@ -1820,26 +1848,119 @@ public class ZaidToolExecutor
             await _db.SaveChangesAsync();
             return Ok($"تم إيداع الشيك #{existing.CheckNumber} بالبنك للتحصيل.", new ZaidVisualStep("Checks", null, null, [], "إيداع شيك ✅", existing.CheckNumber, SearchSelector: "[data-zaid-search='checks']", SearchText: existing.CheckNumber));
         }
+
+        if (action is "revert" or "in_vault" or "return_to_vault" or "un_clear" or "set_status")
+        {
+            var targetStatus = action is "in_vault" or "return_to_vault" or "un_clear"
+                ? CheckStatus.InVault
+                : ParseCheckStatusOrDefault(args, CheckStatus.InVault);
+
+            if (targetStatus == CheckStatus.Cleared)
+            {
+                var payment = AgencyOperationsHelper.ClearCheckToPayment(_db, existing);
+                await _db.SaveChangesAsync();
+                return Ok(
+                    payment != null
+                        ? $"تم تحصيل الشيك #{existing.CheckNumber} وتقييد دفعة {CurrencyHelper.FormatIls(existing.Amount)}."
+                        : $"الشيك #{existing.CheckNumber} محصّل ومقيد مسبقاً.",
+                    new ZaidVisualStep("Checks", null, null, [], "تحصيل شيك ✅", existing.CheckNumber, SearchSelector: "[data-zaid-search='checks']", SearchText: existing.CheckNumber));
+            }
+            if (targetStatus == CheckStatus.Bounced)
+            {
+                return await BounceCheckAsync(args);
+            }
+
+            var reason = ZaidJsonHelper.GetStr(args, "notes", "reason");
+            var reversed = existing.Status == CheckStatus.Cleared
+                ? AgencyOperationsHelper.ReverseCheckPayment(_db, existing, targetStatus, string.IsNullOrWhiteSpace(reason) ? "إرجاع لحالة غير مستلم" : reason)
+                : AgencyOperationsHelper.UpdateCheckWithSync(_db, existing, existing, targetStatus, reason);
+            await _db.SaveChangesAsync();
+            var revNote = reversed > 0 ? $" وتم عكس {reversed} دفعة مرتبطة تلقائياً لاستعادة الرصيد الصحيح." : "";
+            return Ok(
+                $"تم إرجاع الشيك #{existing.CheckNumber} إلى «{targetStatus.ToArabic()}».{revNote}",
+                new ZaidVisualStep("Checks", null, null, [], "تحديث حالة شيك ✅", existing.CheckNumber, SearchSelector: "[data-zaid-search='checks']", SearchText: existing.CheckNumber),
+                new { check_id = existing.Id, status = targetStatus.ToString(), reversed_payments = reversed });
+        }
+
         if (action == "update")
         {
-            ApplyIfNotEmpty(ZaidJsonHelper.GetStr(args, "bank_name"), v => existing.BankName = v);
-            ApplyIfNotEmpty(ZaidJsonHelper.GetStr(args, "notes"), v => existing.Notes = v);
-            var amt = ZaidJsonHelper.GetDecimal(args, "amount");
-            if (amt > 0)
+            var clientOverride = !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "client_id", "client_name"))
+                ? await ResolveClientAsync(args)
+                : null;
+            var targetClientId = clientOverride?.Id ?? existing.ClientId;
+
+            Guid? targetContractId = existing.ContractId;
+            if (!string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "contract_id", "contract_title", "contract_number")))
             {
-                existing.Amount = amt;
-                if (existing.Status == CheckStatus.Cleared)
-                {
-                    var linkedPay = await _db.PaymentRecords.FirstOrDefaultAsync(p => p.BankCheckId == existing.Id && p.IsConfirmed);
-                    if (linkedPay != null) linkedPay.Amount = amt;
-                }
+                var ctr = await ResolveContractForClientAsync(args, targetClientId);
+                targetContractId = ctr?.Id;
             }
-            if (ZaidJsonHelper.TryParseFlexibleDate(ZaidJsonHelper.GetStr(args, "due_date"), out var nd)) existing.DueDate = nd;
+
+            var updated = new BankCheck
+            {
+                ClientId = targetClientId,
+                ContractId = targetContractId,
+                CheckNumber = string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "new_check_number"))
+                    ? existing.CheckNumber
+                    : ZaidJsonHelper.GetStr(args, "new_check_number"),
+                BankName = string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "bank_name"))
+                    ? existing.BankName
+                    : ZaidJsonHelper.GetStr(args, "bank_name"),
+                BranchName = string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "branch_name"))
+                    ? existing.BranchName
+                    : ZaidJsonHelper.GetStr(args, "branch_name"),
+                DrawerName = string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "drawer_name"))
+                    ? existing.DrawerName
+                    : ZaidJsonHelper.GetStr(args, "drawer_name"),
+                Amount = ZaidJsonHelper.GetDecimal(args, "amount") > 0m
+                    ? ZaidJsonHelper.GetDecimal(args, "amount")
+                    : existing.Amount,
+                ReceivedDate = ZaidJsonHelper.TryParseFlexibleDate(ZaidJsonHelper.GetStr(args, "received_date"), out var nrd)
+                    ? nrd
+                    : existing.ReceivedDate,
+                DueDate = ZaidJsonHelper.TryParseFlexibleDate(ZaidJsonHelper.GetStr(args, "due_date"), out var nd)
+                    ? nd
+                    : existing.DueDate,
+                Notes = string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "notes"))
+                    ? existing.Notes
+                    : ZaidJsonHelper.GetStr(args, "notes")
+            };
+
+            var statusRaw = ZaidJsonHelper.GetStr(args, "status");
+            var desiredStatus = !string.IsNullOrWhiteSpace(statusRaw)
+                ? ParseCheckStatusOrDefault(args, existing.Status)
+                : existing.Status;
+
+            var reversed = AgencyOperationsHelper.UpdateCheckWithSync(_db, existing, updated, desiredStatus);
             await _db.SaveChangesAsync();
-            return Ok($"تم تعديل الشيك #{existing.CheckNumber}.", new ZaidVisualStep("Checks", null, null, [], "تعديل شيك ✅", existing.CheckNumber, SearchSelector: "[data-zaid-search='checks']", SearchText: existing.CheckNumber));
+            var statusSuffix = !string.IsNullOrWhiteSpace(statusRaw) ? $" ({desiredStatus.ToArabic()})" : "";
+            var revSuffix = reversed > 0 ? $" مع عكس {reversed} دفعة مرتبطة" : "";
+            return Ok(
+                $"تم تعديل الشيك #{existing.CheckNumber}{statusSuffix}{revSuffix}.",
+                new ZaidVisualStep("Checks", null, null, [], "تعديل شيك ✅", existing.CheckNumber, SearchSelector: "[data-zaid-search='checks']", SearchText: existing.CheckNumber),
+                new { check_id = existing.Id, status = existing.Status.ToString(), reversed_payments = reversed });
         }
 
         return Fail($"إجراء شيك غير معروف: {action}");
+    }
+
+    private static CheckStatus ParseCheckStatusOrDefault(JsonElement args, CheckStatus fallback)
+    {
+        var raw = ZaidJsonHelper.GetStr(args, "status", "target_status").Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        if (Enum.TryParse<CheckStatus>(raw, ignoreCase: true, out var direct)) return direct;
+        var norm = ZaidPersonaHelper.NormalizeArabic(raw);
+        if (norm.Contains("خزنه") || norm.Contains("غير مستلم") || norm.Contains("غير مصروف") ||
+            norm.Contains("مش مستلم") || norm.Contains("لم يصرف") || norm.Contains("انتظار") ||
+            raw is "in_vault" or "invault" or "vault" or "uncollected" or "pending")
+            return CheckStatus.InVault;
+        if (norm.Contains("مودع") || norm.Contains("ايداع") || raw is "deposited" or "deposit")
+            return CheckStatus.Deposited;
+        if (norm.Contains("مصروف") || norm.Contains("مستلم") || norm.Contains("محصل") || raw is "cleared" or "clear" or "collected")
+            return CheckStatus.Cleared;
+        if (norm.Contains("مرتجع") || norm.Contains("راجع") || norm.Contains("مرفوض") || raw is "bounced" or "bounce" or "returned")
+            return CheckStatus.Bounced;
+        return fallback;
     }
 
     private async Task<ZaidToolExecutionResult> ManagePaymentAsync(JsonElement args, bool confirmed)
