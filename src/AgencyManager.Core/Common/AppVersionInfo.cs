@@ -10,7 +10,7 @@ public static class AppVersionInfo
     public const string ProductName = "Qutb / Vivid Pulse";
     public const string DefaultGitHubOwner = "zaidwork";
     public const string DefaultGitHubRepo = "Qutb";
-    public const string CurrentFallbackVersion = "3.0.0";
+    public const string CurrentFallbackVersion = "3.0.1";
 
     public static string GetCurrentVersion()
     {
