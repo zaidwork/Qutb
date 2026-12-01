@@ -8,69 +8,129 @@
 @inject IJSRuntime JS
 @implements IAsyncDisposable
 
-<div class="animate-fade-in">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px;">
-        <div>
-            <h2 style="margin: 0; font-size: 20px; font-weight: 800; color: var(--text-primary);">مركز الملفات والمستندات الرسمية</h2>
-            <div style="font-size: 12.5px; color: var(--text-muted); margin-top: 2px;">
-                أرشيف موحد ومؤمّن لجميع العقود والفواتير وكشوف الحسابات وعروض الأسعار الصادرة من النظام
+<!-- 1. بطاقات إحصائيات مركز الملفات بنمط Apple Liquid Glass -->
+<div class="kpi-grid">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => SelectedCategory = "all")">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي الملفات المحفوظة</div>
+            <div class="kpi-value blue">@AllDocuments.Count</div>
+            <div class="kpi-subtext">
+                <span>أرشيف النظام الداخلي المؤمّن</span>
             </div>
         </div>
-        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => SelectedCategory = "Contract")">
+        <div class="kpi-info">
+            <div class="kpi-label">العقود الرسمية الصادرة</div>
+            <div class="kpi-value blue">@AllDocuments.Count(d => d.Category == "Contract")</div>
+            <div class="kpi-subtext">
+                <span>العربية / العبرية / ثنائي اللغة</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => SelectedCategory = "Invoice")">
+        <div class="kpi-info">
+            <div class="kpi-label">المستندات المالية والعروض</div>
+            <div class="kpi-value green">@AllDocuments.Count(d => d.Category is "Invoice" or "Statement" or "Quote" or "Digest")</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--status-success); font-weight: 700;">فواتير، كشوفات، عروض وتقارير</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge green">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+                <line x1="2" y1="10" x2="22" y2="10"></line>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-info">
+            <div class="kpi-label">المساحة المستخدمة للأرشيف</div>
+            <div class="kpi-value yellow font-mono dir-ltr">@FormatFileSize(AllDocuments.Sum(d => d.FileSizeBytes))</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--accent-yellow-dark); font-weight: 700;">محفوظة ذرّياً على القرص</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge yellow">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+            </svg>
+        </div>
+    </div>
+</div>
+
+<!-- 2. بطاقة مركز الملفات والتصفية والبحث -->
+<div class="content-card">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 12px;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <div class="modal-icon-squircle" style="width: 34px; height: 34px; border-radius: 10px;">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                </svg>
+            </div>
+            <div>
+                <h3 style="margin: 0;">مركز الملفات والمستندات الرسمية</h3>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                    أرشيف موحد ومؤمّن لجميع العقود والفواتير وكشوف الحسابات وعروض الأسعار الصادرة من النظام
+                </p>
+            </div>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             @if (FileShell.IsNativeShellSupported)
             {
-                <button type="button" class="apple-btn-pill secondary" @onclick="OpenArchiveFolder">
+                <button type="button" class="apple-btn-pill" style="background: rgba(255,255,255,0.85); border: 1px solid rgba(226,232,240,0.9);" @onclick="OpenArchiveFolder">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
                     <span>فتح مجلد الأرشيف على الجهاز</span>
                 </button>
             }
             <button type="button" class="apple-btn-pill primary" @onclick="@(() => State.SetTab("Contracts"))">
-                <span>+ إصدار عقد جديد</span>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>إصدار عقد جديد</span>
             </button>
         </div>
     </div>
 
-    <!-- بطاقات الإحصائيات -->
-    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px;">
-        <div class="kpi-card">
-            <div class="kpi-label">إجمالي الملفات المحفوظة</div>
-            <div class="kpi-value font-mono dir-ltr">@AllDocuments.Count</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">العقود الرسمية</div>
-            <div class="kpi-value font-mono dir-ltr" style="color: var(--primary-blue);">@AllDocuments.Count(d => d.Category == "Contract")</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">المستندات المالية والعروض</div>
-            <div class="kpi-value font-mono dir-ltr" style="color: var(--status-success);">@AllDocuments.Count(d => d.Category is "Invoice" or "Statement" or "Quote" or "Digest")</div>
-        </div>
-        <div class="kpi-card">
-            <div class="kpi-label">المساحة المستخدمة</div>
-            <div class="kpi-value font-mono dir-ltr">@FormatFileSize(AllDocuments.Sum(d => d.FileSizeBytes))</div>
-        </div>
-    </div>
-
-    <!-- شريط التصنيف والبحث -->
-    <div class="apple-toolbar" style="margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
-        <div class="apple-segmented-control" style="flex-wrap: wrap;">
-            <button class="seg-btn @(SelectedCategory == "all" ? "active" : "")" @onclick="@(() => SelectedCategory = "all")">الكل (@AllDocuments.Count)</button>
-            <button class="seg-btn @(SelectedCategory == "Contract" ? "active" : "")" @onclick="@(() => SelectedCategory = "Contract")">العقود (@AllDocuments.Count(d => d.Category == "Contract"))</button>
-            <button class="seg-btn @(SelectedCategory == "Invoice" ? "active" : "")" @onclick="@(() => SelectedCategory = "Invoice")">الفواتير (@AllDocuments.Count(d => d.Category == "Invoice"))</button>
-            <button class="seg-btn @(SelectedCategory == "Statement" ? "active" : "")" @onclick="@(() => SelectedCategory = "Statement")">كشوف الحساب (@AllDocuments.Count(d => d.Category == "Statement"))</button>
-            <button class="seg-btn @(SelectedCategory == "Quote" ? "active" : "")" @onclick="@(() => SelectedCategory = "Quote")">عروض الأسعار (@AllDocuments.Count(d => d.Category == "Quote"))</button>
-            <button class="seg-btn @(SelectedCategory == "Digest" ? "active" : "")" @onclick="@(() => SelectedCategory = "Digest")">التقارير (@AllDocuments.Count(d => d.Category == "Digest"))</button>
-            <button class="seg-btn @(SelectedCategory == "Portal" ? "active" : "")" @onclick="@(() => SelectedCategory = "Portal")">بوابات (@AllDocuments.Count(d => d.Category == "Portal"))</button>
+    <!-- شريط التصنيف والبحث الزجاجي -->
+    <div class="filter-toolbar">
+        <div class="filter-segments">
+            <button type="button" class="btn btn-sm @(SelectedCategory == "all" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "all")">الكل (@AllDocuments.Count)</button>
+            <button type="button" class="btn btn-sm @(SelectedCategory == "Contract" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "Contract")">العقود (@AllDocuments.Count(d => d.Category == "Contract"))</button>
+            <button type="button" class="btn btn-sm @(SelectedCategory == "Invoice" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "Invoice")">الفواتير (@AllDocuments.Count(d => d.Category == "Invoice"))</button>
+            <button type="button" class="btn btn-sm @(SelectedCategory == "Statement" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "Statement")">كشوف الحساب (@AllDocuments.Count(d => d.Category == "Statement"))</button>
+            <button type="button" class="btn btn-sm @(SelectedCategory == "Quote" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "Quote")">عروض الأسعار (@AllDocuments.Count(d => d.Category == "Quote"))</button>
+            <button type="button" class="btn btn-sm @(SelectedCategory == "Digest" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "Digest")">التقارير (@AllDocuments.Count(d => d.Category == "Digest"))</button>
+            <button type="button" class="btn btn-sm @(SelectedCategory == "Portal" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SelectedCategory = "Portal")">بوابات (@AllDocuments.Count(d => d.Category == "Portal"))</button>
         </div>
 
         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-            <select class="form-control" style="width: 170px; min-height: 36px; font-size: 12.5px;" @bind="SelectedLanguageFilter">
+            <select class="form-control" style="width: 175px; padding: 6px 10px; font-size: 12.5px; border-radius: 10px;" @bind="SelectedLanguageFilter">
                 <option value="all">كل اللغات</option>
                 <option value="ar">العربية فقط</option>
                 <option value="he">العبرية (עברית)</option>
                 <option value="ar-he">ثنائي اللغة (عربي + عبري)</option>
             </select>
 
-            <div class="apple-toolbar-search" style="min-width: 240px;">
+            <div class="apple-toolbar-search">
                 <span class="search-svg">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
                 </span>
@@ -85,21 +145,23 @@
 
     @if (FilteredDocuments.Count == 0)
     {
-        <div class="apple-empty-state" style="background: rgba(255,255,255,0.65);">
-            <div class="apple-empty-icon">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+        <div style="padding: 36px 20px;">
+            <div class="apple-empty-state" style="box-shadow: none; background: rgba(255,255,255,0.45);">
+                <div class="apple-empty-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                </div>
+                <h4>لا توجد مستندات مطابقة حالياً</h4>
+                <p>كل عقد أو فاتورة أو كشف حساب تصدّره من النظام سيُحفظ تلقائياً هنا للمعاينة والطباعة الفورية.</p>
+                @if (SelectedCategory != "all" || SelectedLanguageFilter != "all" || !string.IsNullOrWhiteSpace(SearchQuery))
+                {
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="ResetFilters">إعادة ضبط الفلاتر</button>
+                }
             </div>
-            <h4>لا توجد مستندات مطابقة حالياً</h4>
-            <p>كل عقد أو فاتورة أو كشف حساب تصدّره من النظام سيُحفظ تلقائياً هنا للمعاينة والطباعة الفورية.</p>
-            @if (SelectedCategory != "all" || SelectedLanguageFilter != "all" || !string.IsNullOrWhiteSpace(SearchQuery))
-            {
-                <button type="button" class="apple-btn-pill secondary" @onclick="ResetFilters">إعادة ضبط الفلاتر</button>
-            }
         </div>
     }
     else
     {
-        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px;">
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 16px; padding: 18px 20px;">
             @foreach (var doc in FilteredDocuments)
             {
                 <div class="apple-project-card" style="background: rgba(255,255,255,0.82); cursor: default;">

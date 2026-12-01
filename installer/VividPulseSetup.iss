@@ -1,5 +1,5 @@
 #define MyAppName "Vivid Pulse"
-#define MyAppVersion "2.4.0"
+#define MyAppVersion "3.0.0"
 #define MyAppPublisher "Vivid Pulse — Brand. Strategy. Digital."
 #define MyAppURL "https://vivid-pulsee.netlify.app"
 #define MyAppExeName "AgencyManager.Desktop.exe"
@@ -21,7 +21,7 @@ PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 InfoBeforeFile=README_INSTALL.txt
 OutputDir=..\release
-OutputBaseFilename=VividPulse-Setup-v2.4.0
+OutputBaseFilename=VividPulse-Setup-v3.0.0
 SetupIconFile=..\src\AgencyManager.Desktop\Assets\vivid-pulse.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 WizardStyle=modern
@@ -40,7 +40,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\release\desktop-win64\*"; DestDir: "{app}"; Excludes: "*.pdb,agency_system.db*,backups\*,*.WebView2\*,logs\*"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\release\desktop-win64\*"; DestDir: "{app}"; Excludes: "*.pdb,agency_system.db*,backups\*,Documents\*,*.WebView2\*,logs\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\logs"
