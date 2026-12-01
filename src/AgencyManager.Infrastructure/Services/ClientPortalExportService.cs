@@ -16,6 +16,9 @@ public class AgencyDocumentInfo
     public string InvoicePrefix { get; set; } = "AG-2026-";
     public decimal VatRatePercent { get; set; } = 16m;
     public string CurrencySymbol { get; set; } = "₪";
+    public string ProgramName { get; set; } = "Qutb Enterprise OS";
+    public byte[]? PlatformLogoBytes { get; set; }
+    public byte[]? AppLogoBytes { get; set; }
 }
 
 /// <summary>

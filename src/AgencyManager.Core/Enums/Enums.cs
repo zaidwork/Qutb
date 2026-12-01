@@ -20,6 +20,16 @@ public static class RoleTypeExtensions
         RoleType.ProjectManager => "مدير مشاريع",
         _ => "عضو فريق"
     };
+
+    public static string ToHebrew(this RoleType role) => role switch
+    {
+        RoleType.Admin => "מנהל מערכת",
+        RoleType.Developer => "מפתח תוכנה",
+        RoleType.Designer => "מעצב גרפי / UI",
+        RoleType.VideoEditor => "עורך וידאו",
+        RoleType.ProjectManager => "מנהל פרויקטים",
+        _ => "איש צוות"
+    };
 }
 
 public enum TaskItemStatus
@@ -81,6 +91,15 @@ public static class ContractStatusExtensions
         ContractStatus.Completed => "مكتمل ومسلم",
         ContractStatus.Cancelled => "ملغي",
         _ => "غير محدد"
+    };
+
+    public static string ToHebrew(this ContractStatus status) => status switch
+    {
+        ContractStatus.Draft => "טיוטה",
+        ContractStatus.Active => "פעיל (בביצוע)",
+        ContractStatus.Completed => "הושלם ונמסר",
+        ContractStatus.Cancelled => "בוטל",
+        _ => "לא מוגדר"
     };
 }
 
@@ -184,5 +203,59 @@ public static class CheckStatusExtensions
         CheckStatus.Bounced => "شيك مرتجع",
         _ => "غير محدد"
     };
+}
+
+public enum DocumentLanguage
+{
+    Arabic = 1,
+    Hebrew = 2,
+    BilingualArHe = 3
+}
+
+public static class DocumentLanguageExtensions
+{
+    public static string ToCode(this DocumentLanguage lang) => lang switch
+    {
+        DocumentLanguage.Hebrew => "he",
+        DocumentLanguage.BilingualArHe => "ar-he",
+        _ => "ar"
+    };
+
+    public static string ToArabicLabel(this DocumentLanguage lang) => lang switch
+    {
+        DocumentLanguage.Hebrew => "العبرية (עברית)",
+        DocumentLanguage.BilingualArHe => "ثنائي اللغة (عربي + عبري)",
+        _ => "العربية"
+    };
+
+    public static string ToHebrewLabel(this DocumentLanguage lang) => lang switch
+    {
+        DocumentLanguage.Hebrew => "עברית",
+        DocumentLanguage.BilingualArHe => "דו-לשוני (ערבית + עברית)",
+        _ => "ערבית"
+    };
+
+    public static DocumentLanguage ParseDocumentLanguage(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return DocumentLanguage.Arabic;
+        var norm = raw.Trim().ToLowerInvariant();
+        if (norm is "ar-he" or "he-ar" or "bilingual" or "both" or "dual" or "ar_he" ||
+            norm.Contains("ثنائي", StringComparison.Ordinal) ||
+            norm.Contains("مشترك", StringComparison.Ordinal) ||
+            norm.Contains("بيلغتين", StringComparison.Ordinal) ||
+            norm.Contains("بلغتين", StringComparison.Ordinal) ||
+            norm.Contains("דו-לשוני", StringComparison.Ordinal) ||
+            (norm.Contains("عرب", StringComparison.Ordinal) && norm.Contains("عبر", StringComparison.Ordinal)))
+        {
+            return DocumentLanguage.BilingualArHe;
+        }
+        if (norm is "he" or "heb" or "hebrew" or "ivrit" ||
+            norm.Contains("عبر", StringComparison.Ordinal) ||
+            norm.Contains("עבר", StringComparison.Ordinal))
+        {
+            return DocumentLanguage.Hebrew;
+        }
+        return DocumentLanguage.Arabic;
+    }
 }
 

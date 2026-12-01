@@ -45,6 +45,7 @@ public static class DbInitializer
                 Services.AgencyOperationsHelper.EnsureLocalOperationsSchema(openConn);
                 Services.ZaidAiService.EnsureLocalZaidSchema(openConn);
                 Services.AgencyDynamicExtensionService.EnsureDynamicSchema(openConn);
+                Services.DocumentArchiveService.EnsureLocalArchiveSchema(openConn);
                 EnsureSecurityAndIndexSchema(openConn);
             }
             finally

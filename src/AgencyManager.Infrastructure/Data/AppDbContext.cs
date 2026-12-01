@@ -27,6 +27,7 @@ public class AppDbContext : DbContext
     public DbSet<AgencyCustomExtension> AgencyCustomExtensions => Set<AgencyCustomExtension>();
     public DbSet<EntityCustomValue> EntityCustomValues => Set<EntityCustomValue>();
     public DbSet<AgencyExtensionRevision> AgencyExtensionRevisions => Set<AgencyExtensionRevision>();
+    public DbSet<ArchivedDocument> ArchivedDocuments => Set<ArchivedDocument>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -152,5 +153,11 @@ public class AppDbContext : DbContext
 
         modelBuilder.Entity<SecurityAuditLog>()
             .HasIndex(l => l.TimestampUtc);
+
+        modelBuilder.Entity<ArchivedDocument>()
+            .HasIndex(d => d.CreatedAtUtc);
+
+        modelBuilder.Entity<ArchivedDocument>()
+            .HasIndex(d => new { d.Category, d.CreatedAtUtc });
     }
 }

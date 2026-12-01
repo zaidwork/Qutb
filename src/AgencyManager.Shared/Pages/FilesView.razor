@@ -1,0 +1,396 @@
+@using AgencyManager.Core.Entities
+@using AgencyManager.Core.Interfaces
+@using AgencyManager.Infrastructure.Services
+@inject DocumentArchiveService ArchiveSvc
+@inject DocumentArchiveNotifier ArchiveNotifier
+@inject IFileShellService FileShell
+@inject AppState State
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="animate-fade-in">
+    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 12px;">
+        <div>
+            <h2 style="margin: 0; font-size: 20px; font-weight: 800; color: var(--text-primary);">مركز الملفات والمستندات الرسمية</h2>
+            <div style="font-size: 12.5px; color: var(--text-muted); margin-top: 2px;">
+                أرشيف موحد ومؤمّن لجميع العقود والفواتير وكشوف الحسابات وعروض الأسعار الصادرة من النظام
+            </div>
+        </div>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            @if (FileShell.IsNativeShellSupported)
+            {
+                <button type="button" class="apple-btn-pill secondary" @onclick="OpenArchiveFolder">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+                    <span>فتح مجلد الأرشيف على الجهاز</span>
+                </button>
+            }
+            <button type="button" class="apple-btn-pill primary" @onclick="@(() => State.SetTab("Contracts"))">
+                <span>+ إصدار عقد جديد</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- بطاقات الإحصائيات -->
+    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px;">
+        <div class="kpi-card">
+            <div class="kpi-label">إجمالي الملفات المحفوظة</div>
+            <div class="kpi-value font-mono dir-ltr">@AllDocuments.Count</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">العقود الرسمية</div>
+            <div class="kpi-value font-mono dir-ltr" style="color: var(--primary-blue);">@AllDocuments.Count(d => d.Category == "Contract")</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">المستندات المالية والعروض</div>
+            <div class="kpi-value font-mono dir-ltr" style="color: var(--status-success);">@AllDocuments.Count(d => d.Category is "Invoice" or "Statement" or "Quote" or "Digest")</div>
+        </div>
+        <div class="kpi-card">
+            <div class="kpi-label">المساحة المستخدمة</div>
+            <div class="kpi-value font-mono dir-ltr">@FormatFileSize(AllDocuments.Sum(d => d.FileSizeBytes))</div>
+        </div>
+    </div>
+
+    <!-- شريط التصنيف والبحث -->
+    <div class="apple-toolbar" style="margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
+        <div class="apple-segmented-control" style="flex-wrap: wrap;">
+            <button class="seg-btn @(SelectedCategory == "all" ? "active" : "")" @onclick="@(() => SelectedCategory = "all")">الكل (@AllDocuments.Count)</button>
+            <button class="seg-btn @(SelectedCategory == "Contract" ? "active" : "")" @onclick="@(() => SelectedCategory = "Contract")">العقود (@AllDocuments.Count(d => d.Category == "Contract"))</button>
+            <button class="seg-btn @(SelectedCategory == "Invoice" ? "active" : "")" @onclick="@(() => SelectedCategory = "Invoice")">الفواتير (@AllDocuments.Count(d => d.Category == "Invoice"))</button>
+            <button class="seg-btn @(SelectedCategory == "Statement" ? "active" : "")" @onclick="@(() => SelectedCategory = "Statement")">كشوف الحساب (@AllDocuments.Count(d => d.Category == "Statement"))</button>
+            <button class="seg-btn @(SelectedCategory == "Quote" ? "active" : "")" @onclick="@(() => SelectedCategory = "Quote")">عروض الأسعار (@AllDocuments.Count(d => d.Category == "Quote"))</button>
+            <button class="seg-btn @(SelectedCategory == "Digest" ? "active" : "")" @onclick="@(() => SelectedCategory = "Digest")">التقارير (@AllDocuments.Count(d => d.Category == "Digest"))</button>
+            <button class="seg-btn @(SelectedCategory == "Portal" ? "active" : "")" @onclick="@(() => SelectedCategory = "Portal")">بوابات (@AllDocuments.Count(d => d.Category == "Portal"))</button>
+        </div>
+
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <select class="form-control" style="width: 170px; min-height: 36px; font-size: 12.5px;" @bind="SelectedLanguageFilter">
+                <option value="all">كل اللغات</option>
+                <option value="ar">العربية فقط</option>
+                <option value="he">العبرية (עברית)</option>
+                <option value="ar-he">ثنائي اللغة (عربي + عبري)</option>
+            </select>
+
+            <div class="apple-toolbar-search" style="min-width: 240px;">
+                <span class="search-svg">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                </span>
+                <input type="text" placeholder="بحث بالاسم، العميل، أو الرقم المرجعي..." @bind="SearchQuery" @bind:event="oninput" />
+                @if (!string.IsNullOrEmpty(SearchQuery))
+                {
+                    <button type="button" class="clear-btn" @onclick="@(() => SearchQuery = string.Empty)">✕</button>
+                }
+            </div>
+        </div>
+    </div>
+
+    @if (FilteredDocuments.Count == 0)
+    {
+        <div class="apple-empty-state" style="background: rgba(255,255,255,0.65);">
+            <div class="apple-empty-icon">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+            </div>
+            <h4>لا توجد مستندات مطابقة حالياً</h4>
+            <p>كل عقد أو فاتورة أو كشف حساب تصدّره من النظام سيُحفظ تلقائياً هنا للمعاينة والطباعة الفورية.</p>
+            @if (SelectedCategory != "all" || SelectedLanguageFilter != "all" || !string.IsNullOrWhiteSpace(SearchQuery))
+            {
+                <button type="button" class="apple-btn-pill secondary" @onclick="ResetFilters">إعادة ضبط الفلاتر</button>
+            }
+        </div>
+    }
+    else
+    {
+        <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px;">
+            @foreach (var doc in FilteredDocuments)
+            {
+                <div class="apple-project-card" style="background: rgba(255,255,255,0.82); cursor: default;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px;">
+                        <div style="min-width: 0;">
+                            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px;">
+                                <span class="badge @GetCategoryBadgeClass(doc.Category)" style="font-size: 10.5px;">@GetCategoryLabel(doc.Category)</span>
+                                <span class="badge badge-blue" style="font-size: 10.5px;">@GetLanguageBadgeLabel(doc.LanguageCode)</span>
+                                @if (!string.IsNullOrWhiteSpace(doc.ReferenceCode))
+                                {
+                                    <span class="badge font-mono dir-ltr" style="font-size: 10.5px; background: #F1F5F9; color: #334155;">@doc.ReferenceCode</span>
+                                }
+                            </div>
+                            <h4 style="margin: 0 0 4px; font-size: 14.5px; font-weight: 800; color: var(--text-primary); word-break: break-word;">@doc.Title</h4>
+                            <div style="font-size: 12px; color: var(--text-muted);">
+                                @(string.IsNullOrWhiteSpace(doc.ClientName) ? doc.FileName : doc.ClientName)
+                            </div>
+                        </div>
+                        <span class="font-mono dir-ltr" style="font-size: 11px; color: var(--text-muted); white-space: nowrap;">
+                            @FormatFileSize(doc.FileSizeBytes)
+                        </span>
+                    </div>
+
+                    <div style="font-size: 11px; color: var(--text-muted); display: flex; justify-content: space-between; margin: 8px 0 10px; padding-top: 8px; border-top: 1px solid rgba(226,232,240,0.6);">
+                        <span class="font-mono dir-ltr">@doc.CreatedAtUtc.ToLocalTime().ToString("yyyy/MM/dd HH:mm")</span>
+                        @if (!string.IsNullOrWhiteSpace(doc.CreatedByUser))
+                        {
+                            <span>بواسطة: @doc.CreatedByUser</span>
+                        }
+                    </div>
+
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                        <button type="button" class="btn btn-primary btn-xs" @onclick="@(() => OpenPreviewModalAsync(doc))">معاينة داخل البرنامج</button>
+                        @if (FileShell.IsNativeShellSupported)
+                        {
+                            <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => OpenNativeFile(doc))">فتح</button>
+                            <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => RevealInFolder(doc))">بالمجلد</button>
+                        }
+                        <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => PrintDocumentAsync(doc))">طباعة</button>
+                        <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => ExportCopyAsync(doc))">تصدير نسخة</button>
+                        @if (State.IsAdmin)
+                        {
+                            @if (ConfirmDeleteId == doc.Id)
+                            {
+                                <button type="button" class="btn btn-danger-ghost btn-xs" @onclick="@(() => DeleteDocumentAsync(doc))">تأكيد الحذف</button>
+                                <button type="button" class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteId = null)">تراجع</button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn btn-danger-ghost btn-xs" @onclick="@(() => ConfirmDeleteId = doc.Id)">حذف</button>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@if (PreviewDocument != null)
+{
+    <div class="modal-overlay" @onclick="ClosePreviewModalAsync">
+        <div class="modal-content" style="max-width: 1020px; width: 95vw; height: 90vh; display: flex; flex-direction: column; padding: 16px;" @onclick:stopPropagation="true">
+            <div class="modal-header" style="margin-bottom: 10px;">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0; font-size: 16px;">@PreviewDocument.Title</h3>
+                        <p class="modal-subtitle">
+                            <span class="font-mono dir-ltr">@PreviewDocument.FileName</span> • @GetLanguageBadgeLabel(PreviewDocument.LanguageCode) • @FormatFileSize(PreviewDocument.FileSizeBytes)
+                        </p>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                    @if (FileShell.IsNativeShellSupported)
+                    {
+                        <button type="button" class="btn btn-secondary btn-sm" @onclick="@(() => OpenNativeFile(PreviewDocument))">فتح بتطبيق النظام</button>
+                    }
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="@(() => PrintDocumentAsync(PreviewDocument))">طباعة</button>
+                    <button type="button" class="btn btn-primary btn-sm" @onclick="@(() => ExportCopyAsync(PreviewDocument))">حفظ نسخة خارجية</button>
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="ClosePreviewModalAsync">✕ إغلاق</button>
+                </div>
+            </div>
+
+            <div style="flex: 1; min-height: 0; border-radius: 14px; overflow: hidden; border: 1px solid #CBD5E1; background: #1E293B;">
+                @if (!string.IsNullOrEmpty(PreviewBlobUrl))
+                {
+                    <iframe src="@PreviewBlobUrl" title="@PreviewDocument.Title" style="width: 100%; height: 100%; border: 0; background: #fff;"></iframe>
+                }
+                else
+                {
+                    <div style="height: 100%; display: grid; place-items: center; color: #E2E8F0; text-align: center; padding: 24px;">
+                        <div>
+                            <p style="margin-bottom: 10px;">تعذر تحميل المعاينة المدمجة أو أن الملف غير موجود على القرص.</p>
+                            <button type="button" class="btn btn-primary btn-sm" @onclick="ClosePreviewModalAsync">إغلاق</button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<ArchivedDocument> AllDocuments = new();
+    private string SelectedCategory = "all";
+    private string SelectedLanguageFilter = "all";
+    private string SearchQuery = string.Empty;
+    private Guid? ConfirmDeleteId;
+
+    private ArchivedDocument? PreviewDocument;
+    private string PreviewBlobUrl = string.Empty;
+
+    private List<ArchivedDocument> FilteredDocuments => AllDocuments
+        .Where(d => SelectedCategory == "all" || d.Category.Equals(SelectedCategory, StringComparison.OrdinalIgnoreCase))
+        .Where(d => SelectedLanguageFilter == "all" || d.LanguageCode.Equals(SelectedLanguageFilter, StringComparison.OrdinalIgnoreCase))
+        .Where(d => string.IsNullOrWhiteSpace(SearchQuery) ||
+                    d.Title.Contains(SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    d.FileName.Contains(SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    d.ClientName.Contains(SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    d.ReferenceCode.Contains(SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        ArchiveNotifier.OnDocumentsChanged += HandleDocumentsChanged;
+        await LoadDocumentsAsync();
+
+        if (State.PendingPreviewDocumentId is Guid targetId)
+        {
+            State.PendingPreviewDocumentId = null;
+            var match = AllDocuments.FirstOrDefault(d => d.Id == targetId);
+            if (match != null)
+            {
+                await OpenPreviewModalAsync(match);
+            }
+        }
+    }
+
+    private void HandleDocumentsChanged() => _ = InvokeAsync(async () =>
+    {
+        await LoadDocumentsAsync();
+        StateHasChanged();
+    });
+
+    private async Task LoadDocumentsAsync()
+    {
+        AllDocuments = await ArchiveSvc.ListDocumentsAsync();
+    }
+
+    private void ResetFilters()
+    {
+        SelectedCategory = "all";
+        SelectedLanguageFilter = "all";
+        SearchQuery = string.Empty;
+    }
+
+    private async Task OpenPreviewModalAsync(ArchivedDocument doc)
+    {
+        await RevokePreviewBlobAsync();
+        var bytes = await ArchiveSvc.ReadDocumentBytesAsync(doc.Id);
+        if (bytes == null || bytes.Length == 0)
+        {
+            State.ShowNotification("تعذر قراءة الملف من الأرشيف.", "warning");
+            return;
+        }
+        var b64 = Convert.ToBase64String(bytes);
+        PreviewBlobUrl = await JS.InvokeAsync<string>("agencyInterop.createBlobUrlFromBase64", doc.MimeType, b64);
+        PreviewDocument = doc;
+    }
+
+    private async Task ClosePreviewModalAsync()
+    {
+        PreviewDocument = null;
+        await RevokePreviewBlobAsync();
+    }
+
+    private async Task RevokePreviewBlobAsync()
+    {
+        if (!string.IsNullOrEmpty(PreviewBlobUrl))
+        {
+            var url = PreviewBlobUrl;
+            PreviewBlobUrl = string.Empty;
+            try { await JS.InvokeVoidAsync("agencyInterop.revokeBlobUrl", url); } catch { }
+        }
+    }
+
+    private async Task PrintDocumentAsync(ArchivedDocument doc)
+    {
+        var bytes = await ArchiveSvc.ReadDocumentBytesAsync(doc.Id);
+        if (bytes == null || bytes.Length == 0)
+        {
+            State.ShowNotification("الملف غير متوفر للطباعة.", "warning");
+            return;
+        }
+        var b64 = Convert.ToBase64String(bytes);
+        await JS.InvokeVoidAsync("agencyInterop.printPdfFromBase64", doc.MimeType, b64);
+    }
+
+    private async Task ExportCopyAsync(ArchivedDocument doc)
+    {
+        var bytes = await ArchiveSvc.ReadDocumentBytesAsync(doc.Id);
+        if (bytes == null || bytes.Length == 0)
+        {
+            State.ShowNotification("الملف غير متوفر للتصدير.", "warning");
+            return;
+        }
+        var b64 = Convert.ToBase64String(bytes);
+        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", doc.FileName, doc.MimeType, b64);
+        State.ShowNotification($"تم تصدير نسخة من {doc.FileName}");
+    }
+
+    private void OpenNativeFile(ArchivedDocument doc)
+    {
+        var path = ArchiveSvc.GetSafePhysicalPath(doc);
+        if (path == null || !FileShell.OpenFile(path))
+        {
+            State.ShowNotification("تعذر فتح الملف بتطبيق النظام.", "warning");
+        }
+    }
+
+    private void RevealInFolder(ArchivedDocument doc)
+    {
+        var path = ArchiveSvc.GetSafePhysicalPath(doc);
+        if (path == null || !FileShell.RevealInFolder(path))
+        {
+            State.ShowNotification("تعذر عرض الملف في المجلد.", "warning");
+        }
+    }
+
+    private void OpenArchiveFolder()
+    {
+        if (!FileShell.OpenFolder(ArchiveSvc.ArchiveRootDirectory))
+        {
+            State.ShowNotification("تعذر فتح مجلد الأرشيف.", "warning");
+        }
+    }
+
+    private async Task DeleteDocumentAsync(ArchivedDocument doc)
+    {
+        ConfirmDeleteId = null;
+        if (PreviewDocument?.Id == doc.Id)
+        {
+            await ClosePreviewModalAsync();
+        }
+        var deleted = await ArchiveSvc.DeleteDocumentAsync(doc.Id);
+        if (deleted)
+        {
+            await LoadDocumentsAsync();
+            State.ShowNotification("تم حذف المستند من الأرشيف.");
+        }
+    }
+
+    private static string GetCategoryLabel(string category) => category switch
+    {
+        "Contract" => "عقد رسمي",
+        "Invoice" => "فاتورة ضريبية",
+        "Statement" => "كشف حساب",
+        "Quote" => "عرض سعر",
+        "Digest" => "تقرير شهري",
+        "Portal" => "بوابة عميل",
+        _ => "مستند"
+    };
+
+    private static string GetCategoryBadgeClass(string category) => category switch
+    {
+        "Contract" => "badge-blue",
+        "Invoice" => "badge-green",
+        "Quote" => "badge-yellow",
+        _ => "badge-blue"
+    };
+
+    private static string GetLanguageBadgeLabel(string code) => code?.ToLowerInvariant() switch
+    {
+        "he" => "עברית (HE)",
+        "ar-he" => "عربي + עברית",
+        _ => "العربية (AR)"
+    };
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:0.1} KB";
+        return $"{bytes / (1024.0 * 1024.0):0.2} MB";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        ArchiveNotifier.OnDocumentsChanged -= HandleDocumentsChanged;
+        await RevokePreviewBlobAsync();
+    }
+}

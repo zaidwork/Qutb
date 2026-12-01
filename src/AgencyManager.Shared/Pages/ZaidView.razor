@@ -4,6 +4,7 @@
 @inject ZaidAiService ZaidSvc
 @inject SupabaseCloudService CloudSvc
 @inject PdfReportService PdfSvc
+@inject DocumentArchiveService ArchiveSvc
 @inject AgencyDynamicExtensionService ExtSvc
 @inject DynamicExtensionNotifier ExtNotifier
 @inject IJSRuntime JS
@@ -847,7 +848,12 @@ else
                 await StreamReplyAsync(sid, stext);
                 foreach (var pdf in sfiles)
                 {
-                    try { await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", pdf.FileName, pdf.MimeType, pdf.Base64Data); } catch { }
+                    try
+                    {
+                        var saved = await ArchiveGeneratedFileAsync(pdf);
+                        if (saved != null) State.ShowNotification($"تم حفظ «{saved.Title}» في خانة الملفات بنجاح");
+                    }
+                    catch { }
                 }
             }
         }
@@ -1160,7 +1166,12 @@ else
 
             foreach (var pdf in result.GeneratedPdfs)
             {
-                try { await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", pdf.FileName, pdf.MimeType, pdf.Base64Data); } catch { }
+                try
+                {
+                    var saved = await ArchiveGeneratedFileAsync(pdf);
+                    if (saved != null) State.ShowNotification($"تم حفظ «{saved.Title}» في خانة الملفات بنجاح");
+                }
+                catch { }
             }
         }
         catch (Exception ex)
@@ -1346,6 +1357,29 @@ else
             RecentRevisions = await ExtSvc.GetRecentRevisionsAsync(20);
             StateHasChanged();
         });
+    }
+
+    private async Task<ArchivedDocument?> ArchiveGeneratedFileAsync(ZaidGeneratedPdf pdf)
+    {
+        var bytes = Convert.FromBase64String(pdf.Base64Data);
+        var category = pdf.FileName.StartsWith("Contract_", StringComparison.OrdinalIgnoreCase) ? "Contract"
+            : pdf.FileName.StartsWith("Invoice_", StringComparison.OrdinalIgnoreCase) ? "Invoice"
+            : pdf.FileName.StartsWith("Statement_", StringComparison.OrdinalIgnoreCase) ? "Statement"
+            : pdf.FileName.StartsWith("Digest_", StringComparison.OrdinalIgnoreCase) ? "Digest"
+            : pdf.FileName.StartsWith("Portal_", StringComparison.OrdinalIgnoreCase) ? "Portal"
+            : "Other";
+        var langCode = pdf.FileName.Contains("_ar-he", StringComparison.OrdinalIgnoreCase) ? "ar-he"
+            : pdf.FileName.Contains("_he", StringComparison.OrdinalIgnoreCase) ? "he"
+            : "ar";
+        return await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: Path.GetFileNameWithoutExtension(pdf.FileName),
+            FileName: pdf.FileName,
+            Bytes: bytes,
+            Category: category,
+            LanguageCode: langCode,
+            MimeType: pdf.MimeType,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName,
+            Notes: "صادر عبر المساعد التنفيذي زيد"));
     }
 
     public async ValueTask DisposeAsync()

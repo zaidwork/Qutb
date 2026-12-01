@@ -3,6 +3,7 @@
 @inject AppState State
 @inject ContractService ContractSvc
 @inject PdfReportService PdfSvc
+@inject DocumentArchiveService ArchiveSvc
 @inject SupabaseCloudService CloudSvc
 @inject AgencyDynamicExtensionService ExtSvc
 @inject DynamicExtensionNotifier ExtNotifier
@@ -217,6 +218,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid rgba(226,232,240,0.6);" @onclick:stopPropagation="true">
                         <div style="display: flex; gap: 6px; flex-wrap: wrap;">
                             <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenEditContractModal(contract))">تعديل</button>
+                            <button class="btn btn-primary btn-xs" @onclick="@(() => OpenContractExportModal(contract))">إصدار PDF</button>
                             <button class="btn btn-secondary btn-xs" @onclick="@(() => PrintContract(contract))">طباعة</button>
                             <button class="btn btn-secondary btn-xs" @onclick="@(() => DecomposeContract(contract))">تفكيك المهام</button>
                         </div>
@@ -303,7 +305,7 @@
                                 <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenContractDetail(contract))">تفاصيل</button>
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenEditContractModal(contract))">تعديل</button>
-                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => ExportContractPdf(contract))">PDF</button>
+                                    <button class="btn btn-primary btn-xs" @onclick="@(() => OpenContractExportModal(contract))">PDF</button>
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => PrintContract(contract))">طباعة</button>
                                     <button class="btn btn-secondary btn-xs" @onclick="@(() => DecomposeContract(contract))">تفكيك</button>
                                     <button class="btn btn-ghost btn-xs" @onclick="@(() => State.OpenClientPortal(contract.Id))">البوابة</button>
@@ -372,6 +374,7 @@
 
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                     <button class="btn btn-secondary btn-sm" @onclick="@(() => OpenEditContractModal(SelectedContract))">تعديل العقد</button>
+                    <button class="btn btn-primary btn-sm" @onclick="@(() => OpenContractExportModal(SelectedContract))">إصدار PDF (عربي / عبري)</button>
                     <button class="btn btn-secondary btn-sm" @onclick="@(() => CopyTrackingLink(SelectedContract))">نسخ رابط التتبع</button>
                     @if (SelectedContract.IsRetainer)
                     {
@@ -638,6 +641,74 @@
     </div>
 }
 
+@if (ShowContractExportModal && ExportTargetContract != null)
+{
+    <div class="modal-overlay" @onclick="@(() => ShowContractExportModal = false)">
+        <div class="modal-content" style="max-width: 560px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">إصدار عقد رسمي احترافي (PDF)</h3>
+                        <p class="modal-subtitle">
+                            <span class="font-mono dir-ltr">@ExportTargetContract.ContractNumber</span> • @ExportTargetContract.Title
+                        </p>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" @onclick="@(() => ShowContractExportModal = false)">✕</button>
+            </div>
+
+            <div class="apple-modal-section" style="margin-bottom: 12px;">
+                <div style="font-size: 12.5px; font-weight: 800; color: var(--text-primary); margin-bottom: 10px;">
+                    اختر لغة إصدار العقد (ممهور بشعار المنصة وشعار البرنامج):
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
+                    <button type="button"
+                            class="btn @(SelectedExportLanguage == DocumentLanguage.Arabic ? "btn-primary" : "btn-secondary")"
+                            style="display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; height: auto;"
+                            @onclick="@(() => SelectedExportLanguage = DocumentLanguage.Arabic)">
+                        <strong>العربية</strong>
+                        <span style="font-size: 11px; opacity: 0.85;">Arabic Official</span>
+                    </button>
+                    <button type="button"
+                            class="btn @(SelectedExportLanguage == DocumentLanguage.Hebrew ? "btn-primary" : "btn-secondary")"
+                            style="display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; height: auto;"
+                            @onclick="@(() => SelectedExportLanguage = DocumentLanguage.Hebrew)">
+                        <strong>עברית (العبرية)</strong>
+                        <span style="font-size: 11px; opacity: 0.85;">הסכם רשמי מלא</span>
+                    </button>
+                    <button type="button"
+                            class="btn @(SelectedExportLanguage == DocumentLanguage.BilingualArHe ? "btn-primary" : "btn-secondary")"
+                            style="display: flex; flex-direction: column; gap: 4px; padding: 12px 8px; height: auto;"
+                            @onclick="@(() => SelectedExportLanguage = DocumentLanguage.BilingualArHe)">
+                        <strong>ثنائي اللغة</strong>
+                        <span style="font-size: 11px; opacity: 0.85;">عربي + עברית معاً</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="apple-modal-section" style="margin-bottom: 14px; font-size: 12.5px; color: var(--text-secondary);">
+                <label style="display: flex; align-items: center; gap: 8px; margin: 0; cursor: pointer;">
+                    <input type="checkbox" @bind="OpenPreviewAfterExport" />
+                    <span>فتح العقد ومعاينته فوراً داخل خانة <strong>«الملفات»</strong> بالنظام</span>
+                </label>
+                <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 6px;">
+                    سيُحفظ العقد تلقائياً في أرشيف «الملفات» بالزاوية العلوية للوصول السريع والطباعة في أي وقت.
+                </div>
+            </div>
+
+            <div class="apple-modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="@(() => ShowContractExportModal = false)">إلغاء</button>
+                <button type="button" class="btn btn-primary" disabled="@IsBusy" @onclick="ExecuteExportContractPdfAsync">
+                    إصدار وحفظ في الملفات (@SelectedExportLanguage.ToArabicLabel())
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
 <style>
     .contracts-apple-grid {
         display: grid;
@@ -655,6 +726,10 @@
     private bool ShowModal = false;
     private bool ShowDetailModal = false;
     private bool ShowLeadsModal = false;
+    private bool ShowContractExportModal = false;
+    private Contract? ExportTargetContract;
+    private DocumentLanguage SelectedExportLanguage = DocumentLanguage.Arabic;
+    private bool OpenPreviewAfterExport = true;
     private bool IsGridView = false;
 
     private Contract NewContract = new();
@@ -1022,9 +1097,17 @@
             items,
             lead.QuoteValidityDays > 0 ? lead.QuoteValidityDays : 14,
             lead.Scope);
-        var b64 = Convert.ToBase64String(pdfBytes);
-        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Quote_{DateTime.Now:yyyyMMddHHmm}.pdf", "application/pdf", b64);
-        State.ShowNotification($"تم توليد وتنزيل عرض السعر PDF لـ {lead.FullName}");
+        var saved = await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: $"عرض سعر — {lead.ProjectTitle}",
+            FileName: $"Quote_{lead.FullName}_{DateTime.Now:yyyyMMddHHmm}.pdf",
+            Bytes: pdfBytes,
+            Category: "Quote",
+            LanguageCode: "ar",
+            ReferenceCode: $"QTE-{DateTime.Now:yyyyMMdd}",
+            ClientName: lead.FullName,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName));
+        State.ShowNotification($"تم حفظ عرض السعر لـ {lead.FullName} في خانة «الملفات» بنجاح");
+        State.OpenFilesHub(saved.Id);
     }
 
     private async Task ConvertLead(LeadProposal lead)
@@ -1244,12 +1327,66 @@
         State.ShowNotification("جاري إرسال العقد الرسمي إلى الطابعة");
     }
 
-    private async Task ExportContractPdf(Contract contract)
+    private void OpenContractExportModal(Contract contract)
     {
-        var pdfBytes = PdfSvc.GenerateContractPdf(State.BuildDocumentInfo(), contract);
-        var b64 = Convert.ToBase64String(pdfBytes);
-        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Contract_{contract.ContractNumber}.pdf", "application/pdf", b64);
-        State.ShowNotification($"تم تصدير العقد الرسمي {contract.ContractNumber} بصيغة PDF");
+        ExportTargetContract = contract;
+        ShowContractExportModal = true;
+    }
+
+    private async Task ExecuteExportContractPdfAsync()
+    {
+        if (ExportTargetContract == null || IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var saved = await ExportContractPdfCoreAsync(ExportTargetContract, SelectedExportLanguage);
+            ShowContractExportModal = false;
+            State.ShowNotification($"تم إصدار العقد {ExportTargetContract.ContractNumber} ({SelectedExportLanguage.ToArabicLabel()}) وحفظه في خانة «الملفات»");
+            if (OpenPreviewAfterExport && saved != null)
+            {
+                ShowDetailModal = false;
+                State.OpenFilesHub(saved.Id);
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task ExportContractPdf(Contract contract, DocumentLanguage language = DocumentLanguage.Arabic)
+    {
+        var saved = await ExportContractPdfCoreAsync(contract, language);
+        State.ShowNotification($"تم تصدير العقد الرسمي {contract.ContractNumber} وحفظه في خانة «الملفات»");
+        if (saved != null)
+        {
+            State.OpenFilesHub(saved.Id);
+        }
+    }
+
+    private async Task<ArchivedDocument?> ExportContractPdfCoreAsync(Contract contract, DocumentLanguage language)
+    {
+        var fullContract = await Db.Contracts
+            .Include(c => c.Client)
+            .Include(c => c.Items)
+            .Include(c => c.Payments)
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.Id == contract.Id) ?? contract;
+
+        var pdfBytes = PdfSvc.GenerateContractPdf(State.BuildDocumentInfo(), fullContract, language);
+        var langCode = language.ToCode();
+        return await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: $"عقد {fullContract.ContractNumber} — {fullContract.Title}",
+            FileName: $"Contract_{fullContract.ContractNumber}_{langCode}.pdf",
+            Bytes: pdfBytes,
+            Category: "Contract",
+            LanguageCode: langCode,
+            ReferenceCode: fullContract.ContractNumber,
+            ClientId: fullContract.ClientId,
+            ClientName: fullContract.Client?.FullName ?? string.Empty,
+            ContractId: fullContract.Id,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName,
+            Notes: language.ToArabicLabel()));
     }
 
     private async Task DecomposeContract(Contract contract)

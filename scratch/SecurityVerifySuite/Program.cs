@@ -362,6 +362,7 @@ SecurityVerifySuite.AuditHardeningTests.Run(Assert);
 SecurityVerifySuite.ZaidEvolutionTests.Run(Assert);
 SecurityVerifySuite.AutoUpdaterTests.Run(Assert);
 SecurityVerifySuite.OperationsAndFilterTests.Run(Assert);
+SecurityVerifySuite.ContractAndArchiveTests.Run(Assert);
 
 Console.WriteLine();
 Console.WriteLine($"SecurityVerifySuite Summary: {passed} Passed, {failed} Failed");

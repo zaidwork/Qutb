@@ -343,10 +343,11 @@ public static class ZaidToolCatalog
             approve = Prop("boolean", "موافقة أم رفض"),
             admin_note = Prop("string", "ملاحظة الإدارة")
         }, ["action"]),
-        Fn("export_document", "توليد تقارير PDF رسمية أو بوابة عميل HTML أو رابط واتساب.", new
+        Fn("export_document", "توليد تقارير وعقود PDF رسمية احترافية (العربية، العبرية، أو ثنائي اللغة) أو بوابة عميل HTML أو رابط واتساب.", new
         {
             report_type = Prop("string", "payment_invoice_pdf, contract_pdf, client_statement_pdf, monthly_digest_pdf, client_portal_html, whatsapp_link"),
             query = Prop("string", "اسم العميل أو رقم العقد أو المرجع"),
+            language = Prop("string", "ar (العربية), he (العبرية), bilingual (ثنائي اللغة عربي+عبري) — للعقود"),
             whatsapp_kind = Prop("string", "debt, payment, check_due, contract"),
             year = Prop("integer", "السنة للتقرير الشهري"),
             month = Prop("integer", "الشهر 1..12 للتقرير الشهري")
@@ -2322,9 +2323,11 @@ public class ZaidToolExecutor
                 return new ZaidToolExecutionResult(true, false, $"تم توليد بوابة العميل المستقلة HTML للعقد {contract.ContractNumber}.",
                     GeneratedPdf: new ZaidGeneratedPdf($"Portal_{contract.ContractNumber}.html", Convert.ToBase64String(Encoding.UTF8.GetBytes(html)), "text/html"));
             }
-            var cBytes = _pdfSvc.GenerateContractPdf(_agencyInfo, contract);
-            return new ZaidToolExecutionResult(true, false, $"تم توليد عقد PDF رقم {contract.ContractNumber}.",
-                GeneratedPdf: new ZaidGeneratedPdf($"Contract_{contract.ContractNumber}.pdf", Convert.ToBase64String(cBytes)));
+            var langRaw = ZaidJsonHelper.GetStr(args, "language", "lang");
+            var lang = DocumentLanguageExtensions.ParseDocumentLanguage(langRaw);
+            var cBytes = _pdfSvc.GenerateContractPdf(_agencyInfo, contract, lang);
+            return new ZaidToolExecutionResult(true, false, $"تم توليد عقد PDF رقم {contract.ContractNumber} ({lang.ToArabicLabel()}) وحفظه في خانة الملفات.",
+                GeneratedPdf: new ZaidGeneratedPdf($"Contract_{contract.ContractNumber}_{lang.ToCode()}.pdf", Convert.ToBase64String(cBytes)));
         }
         if (type is "payment_invoice" or "payment_invoice_pdf")
         {

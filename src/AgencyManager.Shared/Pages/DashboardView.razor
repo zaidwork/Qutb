@@ -3,6 +3,7 @@
 @inject AppState State
 @inject SupabaseCloudService CloudSvc
 @inject PdfReportService PdfSvc
+@inject DocumentArchiveService ArchiveSvc
 @inject AgencyDynamicExtensionService ExtSvc
 @inject DynamicExtensionNotifier ExtNotifier
 @inject IJSRuntime JS
@@ -948,9 +949,18 @@
             .ToList();
 
         var bytes = PdfSvc.GenerateMonthlyClientDigestPdf(State.BuildDocumentInfo(), client, yr, mo, monthTasks, monthPayments);
-        var b64 = Convert.ToBase64String(bytes);
-        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"VividPulse_Monthly_{yr}_{mo:00}_{client.FullName}.pdf", "application/pdf", b64);
-        State.ShowNotification($"تم توليد الملخص الشهري PDF للعميل {client.FullName} ({yr}/{mo:00})");
+        var saved = await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: $"التقرير الشهري ({yr:0000}/{mo:00}) — {client.FullName}",
+            FileName: $"VividPulse_Monthly_{yr}_{mo:00}_{client.FullName}.pdf",
+            Bytes: bytes,
+            Category: "Digest",
+            LanguageCode: "ar",
+            ReferenceCode: $"DIGEST-{yr:0000}{mo:00}",
+            ClientId: client.Id,
+            ClientName: client.FullName,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName));
+        State.ShowNotification($"تم حفظ الملخص الشهري لـ {client.FullName} في خانة «الملفات»");
+        State.OpenFilesHub(saved.Id);
     }
 
     private void BuildRealWaveChart(List<PaymentRecord> payments)

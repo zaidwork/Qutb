@@ -89,6 +89,9 @@ public partial class App : Application
         services.AddSingleton<IDesktopToastService, WpfDesktopToastService>();
         services.AddSingleton<IBiometricAuthService, WindowsHelloBiometricService>();
         services.AddSingleton<IAppShutdownService, WpfAppShutdownService>();
+        services.AddSingleton<IFileShellService, WpfFileShellService>();
+        services.AddSingleton<DocumentArchiveNotifier>();
+        services.AddScoped<DocumentArchiveService>();
         services.AddSingleton<GitHubAutoUpdateService>();
         services.AddScoped<AdminPinService>();
         services.AddScoped<ContractService>();

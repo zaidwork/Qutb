@@ -2,6 +2,7 @@
 @inject AppDbContext Db
 @inject AppState State
 @inject PdfReportService PdfSvc
+@inject DocumentArchiveService ArchiveSvc
 @inject AgencyDynamicExtensionService ExtSvc
 @inject DynamicExtensionNotifier ExtNotifier
 @inject IJSRuntime JS
@@ -1215,17 +1216,36 @@
     private async Task ExportInvoicePdf(PaymentRecord payment)
     {
         var pdfBytes = PdfSvc.GeneratePaymentInvoicePdf(State.BuildDocumentInfo(), payment);
-        var b64 = Convert.ToBase64String(pdfBytes);
-        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Invoice_{payment.PaymentDate:yyyyMMdd}.pdf", "application/pdf", b64);
-        State.ShowNotification("تم توليد وتنزيل الفاتورة الضريبية PDF بنجاح");
+        var saved = await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: $"فاتورة ضريبية / سند قبض — {payment.Client?.FullName ?? "عميل"}",
+            FileName: $"Invoice_{payment.PaymentDate:yyyyMMdd}_{payment.Id.ToString("N")[..4]}.pdf",
+            Bytes: pdfBytes,
+            Category: "Invoice",
+            LanguageCode: "ar",
+            ReferenceCode: payment.ReferenceNumber,
+            ClientId: payment.ClientId,
+            ClientName: payment.Client?.FullName ?? string.Empty,
+            ContractId: payment.ContractId,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName));
+        State.ShowNotification("تم حفظ الفاتورة الضريبية في خانة «الملفات» بنجاح");
+        State.OpenFilesHub(saved.Id);
     }
 
     private async Task ExportStatementPdf(Client client)
     {
         var pdfBytes = PdfSvc.GenerateClientStatementPdf(State.BuildDocumentInfo(), client);
-        var b64 = Convert.ToBase64String(pdfBytes);
-        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Statement_{DateTime.Now:yyyyMMdd}.pdf", "application/pdf", b64);
-        State.ShowNotification($"تم تصدير كشف حساب {client.FullName} بصيغة PDF");
+        var saved = await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: $"كشف حساب مالي — {client.FullName}",
+            FileName: $"Statement_{client.FullName}_{DateTime.Now:yyyyMMdd}.pdf",
+            Bytes: pdfBytes,
+            Category: "Statement",
+            LanguageCode: "ar",
+            ReferenceCode: $"STMT-{DateTime.Now:yyyyMMdd}",
+            ClientId: client.Id,
+            ClientName: client.FullName,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName));
+        State.ShowNotification($"تم حفظ كشف حساب {client.FullName} في خانة «الملفات» بنجاح");
+        State.OpenFilesHub(saved.Id);
     }
 
     private async Task SendOverdueWhatsApp(Client client)

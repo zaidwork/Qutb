@@ -2,6 +2,7 @@
 @inject AppDbContext Db
 @inject AppState State
 @inject ClientPortalExportService PortalExport
+@inject DocumentArchiveService ArchiveSvc
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -509,8 +510,20 @@ else
         if (CurrentContract == null) return;
         var fin = _ledger.GetContract(CurrentContract.Id);
         var html = PortalExport.GenerateStandaloneHtml(CurrentContract, State.BuildDocumentInfo(), fin.EffectivePaid, fin.RemainingBalance);
-        var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(html));
-        var ok = await JS.InvokeAsync<bool>("agencyInterop.downloadFileFromBytes", $"Portal_{CurrentContract.ContractNumber}.html", "text/html;charset=utf-8", b64);
-        State.ShowNotification(ok ? "تم تصدير تقرير بوابة العميل المستقل بنجاح" : "تعذر تنزيل الملف", ok ? "success" : "warning");
+        var bytes = System.Text.Encoding.UTF8.GetBytes(html);
+        var saved = await ArchiveSvc.SaveDocumentAsync(new SaveDocumentRequest(
+            Title: $"بوابة العميل — {CurrentContract.Title}",
+            FileName: $"Portal_{CurrentContract.ContractNumber}.html",
+            Bytes: bytes,
+            Category: "Portal",
+            LanguageCode: "ar",
+            MimeType: "text/html",
+            ReferenceCode: CurrentContract.ContractNumber,
+            ClientId: CurrentContract.ClientId,
+            ClientName: CurrentContract.Client?.FullName ?? string.Empty,
+            ContractId: CurrentContract.Id,
+            CreatedByUser: State.CurrentUser?.FullName ?? State.AdminGreetingName));
+        State.ShowNotification("تم حفظ تقرير بوابة العميل المستقل في خانة «الملفات» بنجاح");
+        State.OpenFilesHub(saved.Id);
     }
 }

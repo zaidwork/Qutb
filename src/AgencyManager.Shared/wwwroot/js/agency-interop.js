@@ -339,6 +339,60 @@ window.agencyInterop = {
         }
     },
 
+    createBlobUrlFromBase64: function (mimeType, base64Data) {
+        try {
+            var binaryString = atob(base64Data);
+            var len = binaryString.length;
+            var bytes = new Uint8Array(len);
+            for (var i = 0; i < len; i++) {
+                bytes[i] = binaryString.charCodeAt(i);
+            }
+            var blob = new Blob([bytes], { type: mimeType || 'application/pdf' });
+            return URL.createObjectURL(blob);
+        } catch (e) {
+            console.error('Blob preview failed:', e);
+            return '';
+        }
+    },
+
+    revokeBlobUrl: function (url) {
+        try {
+            if (url && typeof url === 'string' && url.indexOf('blob:') === 0) {
+                URL.revokeObjectURL(url);
+            }
+        } catch (e) { }
+    },
+
+    printPdfFromBase64: function (mimeType, base64Data) {
+        try {
+            var url = this.createBlobUrlFromBase64(mimeType || 'application/pdf', base64Data);
+            if (!url) return false;
+            var frame = document.createElement('iframe');
+            frame.style.position = 'fixed';
+            frame.style.right = '0';
+            frame.style.bottom = '0';
+            frame.style.width = '0';
+            frame.style.height = '0';
+            frame.style.border = '0';
+            frame.src = url;
+            frame.onload = function () {
+                try {
+                    frame.contentWindow.focus();
+                    frame.contentWindow.print();
+                } catch (err) { console.error(err); }
+                setTimeout(function () {
+                    try { document.body.removeChild(frame); } catch (e2) { }
+                    try { URL.revokeObjectURL(url); } catch (e3) { }
+                }, 45000);
+            };
+            document.body.appendChild(frame);
+            return true;
+        } catch (e) {
+            console.error('Print PDF failed:', e);
+            return false;
+        }
+    },
+
     setupIdleAutoLock: function (dotNetHelper, minutes) {
         this.removeIdleAutoLock();
         if (!dotNetHelper || !minutes || minutes <= 0) return;

@@ -14,7 +14,7 @@ public static class RbacAuthorizationService
 
         return role switch
         {
-            RoleType.ProjectManager => tabName is "Dashboard" or "Contracts" or "Clients" or "Tasks" or "ClientPortal" or "Settings",
+            RoleType.ProjectManager => tabName is "Dashboard" or "Contracts" or "Clients" or "Tasks" or "ClientPortal" or "Files" or "Settings",
             RoleType.Developer or RoleType.Designer or RoleType.VideoEditor =>
                 tabName is "Tasks" or "Settings",
             _ => tabName is "Tasks" or "Settings"

@@ -14,6 +14,9 @@
 @inject GitHubAutoUpdateService UpdateSvc
 @inject IAppShutdownService ShutdownSvc
 @inject IDesktopToastService ToastSvc
+@inject IFileShellService FileShell
+@inject DocumentArchiveService ArchiveSvc
+@inject DocumentArchiveNotifier ArchiveNotifier
 @inject IServiceScopeFactory ScopeFactory
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -52,7 +55,7 @@ else
             <div class="sidebar-mobile-backdrop" @onclick="@(() => ShowMobileSidebar = false)"></div>
         }
 
-        @if (ShowPeriodDropdown || ShowNotificationDropdown || ShowSpotlight)
+        @if (ShowPeriodDropdown || ShowNotificationDropdown || ShowSpotlight || ShowFilesDropdown)
         {
             <div class="apple-click-backdrop" @onclick="CloseAllPopovers"></div>
         }
@@ -465,6 +468,76 @@ else
                         </button>
                     }
 
+                    @if (State.CanAccessTab("Files"))
+                    {
+                        <div style="position: relative;">
+                            <button type="button"
+                                    class="apple-btn-pill @(State.CurrentTab == "Files" || ShowFilesDropdown ? "primary" : "secondary")"
+                                    data-nav="Files"
+                                    title="مركز الملفات والنسخ الرسمية المحفوظة"
+                                    @onclick="ToggleFilesDropdownAsync">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                                </svg>
+                                <span>الملفات</span>
+                                @if (ArchivedFilesCount > 0)
+                                {
+                                    <span class="badge badge-blue font-mono dir-ltr" style="font-size: 10px; padding: 1px 6px;">@ArchivedFilesCount</span>
+                                }
+                            </button>
+
+                            @if (ShowFilesDropdown)
+                            {
+                                <div class="apple-glass-dropdown notifications-menu animate-fade-in" style="min-width: 340px;">
+                                    <div class="dropdown-header">
+                                        <strong>الملفات والمستندات المحفوظة</strong>
+                                        <span class="badge badge-blue font-mono dir-ltr">@ArchivedFilesCount</span>
+                                    </div>
+
+                                    @if (RecentArchivedFiles.Count == 0)
+                                    {
+                                        <div style="padding: 18px 14px; text-align: center; font-size: 12.5px; color: var(--text-muted);">
+                                            لا توجد ملفات مصدرة بعد. سيتم حفظ كل عقد أو فاتورة أو كشف حساب هنا تلقائياً.
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var doc in RecentArchivedFiles)
+                                        {
+                                            <div class="notif-item" style="justify-content: space-between; gap: 8px; cursor: pointer;" @onclick="@(() => { ShowFilesDropdown = false; State.OpenFilesHub(doc.Id); })">
+                                                <div style="min-width: 0; flex: 1;">
+                                                    <div class="notif-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">@doc.Title</div>
+                                                    <div class="notif-sub">
+                                                        @(string.IsNullOrWhiteSpace(doc.ClientName) ? doc.FileName : doc.ClientName) • @doc.CreatedAtUtc.ToLocalTime().ToString("MM/dd HH:mm")
+                                                    </div>
+                                                </div>
+                                                <div style="display: flex; gap: 4px; flex-shrink: 0;" @onclick:stopPropagation="true">
+                                                    <button type="button" class="btn btn-primary btn-xs" @onclick="@(() => { ShowFilesDropdown = false; State.OpenFilesHub(doc.Id); })">معاينة</button>
+                                                    @if (FileShell.IsNativeShellSupported)
+                                                    {
+                                                        <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => OpenRecentFileNative(doc))">فتح</button>
+                                                    }
+                                                </div>
+                                            </div>
+                                        }
+                                    }
+
+                                    <div style="padding: 10px 12px; border-top: 1px solid rgba(226,232,240,0.7); display: flex; gap: 6px; justify-content: space-between;">
+                                        <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" @onclick="@(() => { ShowFilesDropdown = false; NavigateTo("Files"); })">
+                                            فتح مركز الملفات الكامل ←
+                                        </button>
+                                        @if (FileShell.IsNativeShellSupported)
+                                        {
+                                            <button type="button" class="btn btn-secondary btn-sm" title="فتح مجلد الملفات على الجهاز" @onclick="OpenArchiveFolderFromTopbar">
+                                                المجلد
+                                            </button>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    }
+
                     <!-- جرس الإشعارات التفاعلي الحي -->
                     <button class="apple-circle-btn" title="الإشعارات والتنبيهات" @onclick="ToggleNotifications">
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -583,6 +656,9 @@ else
                                         break;
                                     case "Settings":
                                         <SettingsView />
+                                        break;
+                                    case "Files":
+                                        <FilesView />
                                         break;
                                     case string customTab when customTab.StartsWith("CustomView:", StringComparison.Ordinal):
                                         <DynamicCustomViewPage ViewKey="@customTab[11..]" />
@@ -1126,6 +1202,9 @@ else
     private bool ShowPeriodDropdown = false;
     private bool ShowNotificationDropdown = false;
     private bool ShowSpotlight = false;
+    private bool ShowFilesDropdown = false;
+    private int ArchivedFilesCount = 0;
+    private List<ArchivedDocument> RecentArchivedFiles = new();
     private string SearchText = "";
 
     private DotNetObjectReference<MainLayout>? _dotNetRef;
@@ -1184,6 +1263,7 @@ else
         LockNotifier.LockRequested += OnSystemLockRequested;
         CloudSvc.OnCloudStateChanged += OnCloudStateChanged;
         ExtNotifier.OnExtensionsChanged += OnDynamicExtensionsChanged;
+        ArchiveNotifier.OnDocumentsChanged += OnArchiveDocumentsChanged;
         UpdateSvc.OnUpdateAvailable += OnGitHubUpdateDetected;
 
         if (!string.IsNullOrWhiteSpace(DbInitializer.LastAutoRecoveryNotice))
@@ -1491,6 +1571,7 @@ else
     {
         ShowPeriodDropdown = false;
         ShowNotificationDropdown = false;
+        ShowFilesDropdown = false;
         ShowSpotlight = true;
         await BuildSpotlightResultsAsync();
         await InvokeAsync(StateHasChanged);
@@ -1499,7 +1580,7 @@ else
     [JSInvokable]
     public async Task HandleEscapeShortcut()
     {
-        if (ShowSpotlight || ShowPeriodDropdown || ShowNotificationDropdown || ShowMobileSidebar)
+        if (ShowSpotlight || ShowPeriodDropdown || ShowNotificationDropdown || ShowFilesDropdown || ShowMobileSidebar)
         {
             CloseAllPopovers();
             ShowMobileSidebar = false;
@@ -1511,6 +1592,7 @@ else
     {
         ShowPeriodDropdown = false;
         ShowNotificationDropdown = false;
+        ShowFilesDropdown = false;
         ShowSpotlight = false;
     }
 
@@ -1539,10 +1621,63 @@ else
     {
         ShowNotificationDropdown = !ShowNotificationDropdown;
         ShowPeriodDropdown = false;
+        ShowFilesDropdown = false;
         ShowSpotlight = false;
         if (ShowNotificationDropdown)
         {
             await RefreshCountersAndAlerts();
+        }
+    }
+
+    private async Task ToggleFilesDropdownAsync()
+    {
+        ShowFilesDropdown = !ShowFilesDropdown;
+        ShowNotificationDropdown = false;
+        ShowPeriodDropdown = false;
+        ShowSpotlight = false;
+        if (ShowFilesDropdown)
+        {
+            await RefreshArchivedFilesPreviewAsync();
+        }
+    }
+
+    private void OnArchiveDocumentsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshArchivedFilesPreviewAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task RefreshArchivedFilesPreviewAsync()
+    {
+        try
+        {
+            if (_disposed || PinService.IsLocked) return;
+            var all = await ArchiveSvc.ListDocumentsAsync();
+            ArchivedFilesCount = all.Count;
+            RecentArchivedFiles = all.Take(6).ToList();
+        }
+        catch { }
+    }
+
+    private void OpenRecentFileNative(ArchivedDocument doc)
+    {
+        var path = ArchiveSvc.GetSafePhysicalPath(doc);
+        if (path == null || !FileShell.OpenFile(path))
+        {
+            State.ShowNotification("تعذر فتح الملف على الجهاز.", "warning");
+        }
+    }
+
+    private void OpenArchiveFolderFromTopbar()
+    {
+        ShowFilesDropdown = false;
+        if (!FileShell.OpenFolder(ArchiveSvc.ArchiveRootDirectory))
+        {
+            State.ShowNotification("تعذر فتح مجلد الملفات.", "warning");
         }
     }
 
@@ -1623,6 +1758,7 @@ else
             new() { Category = "Action", KindLabel = "إجراء سريع", Title = "تكليف مهمة عمل جديدة", Subtitle = "إسناد مهمة لعضو فريق", TargetTab = "Tasks", QuickAction = "NewTask", ColorClass = "blue" },
             new() { Category = "Nav", KindLabel = "قسم", Title = "خزنة البيانات المشفرة", Subtitle = "كلمات السر والسيرفرات AES-256-GCM", TargetTab = "Vault", ColorClass = "gray" },
             new() { Category = "Nav", KindLabel = "قسم", Title = "المالية والاشتراكات", Subtitle = "الأدوات والرواتب وسجل المصروفات", TargetTab = "Finance", ColorClass = "gray" },
+            new() { Category = "Nav", KindLabel = "أرشيف", Title = "الملفات والمستندات الرسمية", Subtitle = "العقود والفواتير وكشوف الحسابات المحفوظة", TargetTab = "Files", ColorClass = "blue" },
             new() { Category = "Action", KindLabel = "تحديثات", Title = "التحديثات الذرّية للنظام (GitHub — Qutb)", Subtitle = "فحص وتثبيت أحدث إصدارات النظام من مستودع GitHub", TargetTab = "Settings", QuickAction = "Updates", ColorClass = "green" }
         }.Where(r => State.CanAccessTab(r.TargetTab)).ToList();
     }
@@ -1867,6 +2003,7 @@ else
         }
 
         LiveAlerts = alerts;
+        await RefreshArchivedFilesPreviewAsync();
     }
 
     private void OnStateChanged()
@@ -1902,6 +2039,7 @@ else
             "Vault" => "خزنة البيانات المشفرة",
             "ClientPortal" => "بوابة العميل",
             "CloudAdmin" => "إدارة البوابة والحسابات السحابية",
+            "Files" => "الملفات وأرشيف المستندات",
             "Settings" => "الإعدادات",
             _ => "نظرة عامة"
         };
@@ -2087,6 +2225,7 @@ else
         LockNotifier.LockRequested -= OnSystemLockRequested;
         CloudSvc.OnCloudStateChanged -= OnCloudStateChanged;
         ExtNotifier.OnExtensionsChanged -= OnDynamicExtensionsChanged;
+        ArchiveNotifier.OnDocumentsChanged -= OnArchiveDocumentsChanged;
         UpdateSvc.OnUpdateAvailable -= OnGitHubUpdateDetected;
         _spotlightCts?.Cancel();
         _spotlightCts?.Dispose();

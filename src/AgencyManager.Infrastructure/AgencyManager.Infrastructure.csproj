@@ -10,6 +10,11 @@
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.13" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="..\AgencyManager.Shared\wwwroot\brand\vivid-pulse-full.png" LogicalName="AgencyManager.Infrastructure.Assets.vivid-pulse-full.png" />
+    <EmbeddedResource Include="..\AgencyManager.Shared\wwwroot\brand\vivid-pulse-mark.png" LogicalName="AgencyManager.Infrastructure.Assets.vivid-pulse-mark.png" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

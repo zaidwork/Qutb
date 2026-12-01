@@ -78,6 +78,7 @@ public class AppState : IDisposable
     public string SelectedPeriodLabel { get; private set; } = "كافة التعاقدات";
     public string? PendingQuickAction { get; private set; }
     public Guid? SelectedPortalContractId { get; set; }
+    public Guid? PendingPreviewDocumentId { get; set; }
 
     public string? ToastMessage { get; private set; }
     public string ToastType { get; private set; } = "success"; // success, warning, error, info
@@ -208,6 +209,18 @@ public class AppState : IDisposable
         }
         SelectedPortalContractId = contractId;
         CurrentTab = "ClientPortal";
+        NotifyStateChanged();
+    }
+
+    public void OpenFilesHub(Guid? previewDocumentId = null)
+    {
+        if (!CanAccessTab("Files"))
+        {
+            ShowNotification("غير مصرح لحسابك بالوصول إلى مركز الملفات.", "warning");
+            return;
+        }
+        PendingPreviewDocumentId = previewDocumentId;
+        CurrentTab = "Files";
         NotifyStateChanged();
     }
 
