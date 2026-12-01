@@ -1,184 +1,574 @@
 @inject AppDbContext Db
 @inject AppState State
 @inject ISecurityService Security
+@inject SecurityAuditService AuditSvc
 @inject IJSRuntime JS
 
-<div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                </svg>
-                <h3 style="margin: 0;">خزنة الحسابات والسيرفرات المشفرة</h3>
+<!-- 1. شريط إحصائيات أبل العائم لأمان وسلسلة المفاتيح (Apple Security Ribbon) -->
+<div class="kpi-grid" style="margin-bottom: 20px;">
+    <!-- 1. إجمالي الحسابات وسلسلة المفاتيح -->
+    <div class="kpi-card" @onclick="@(() => FilterCategory(null))" style="cursor: pointer;">
+        <div class="kpi-info">
+            <div class="kpi-label">سلسلة المفاتيح الكلية</div>
+            <div class="kpi-value blue">@Credentials.Count</div>
+            <div class="kpi-subtext">
+                <span class="live-dot-green" style="width: 6px; height: 6px; display: inline-block;"></span>
+                <span>مشفرة محلياً بـ AES-256</span>
             </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                تشفير آمن لكلمات المرور وسجلات الدخول بتقنية AES-256 مع إمكانية النسخ الفوري للحافظة
-            </p>
         </div>
-        <button class="btn btn-primary" @onclick="OpenNewCredentialModal">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
             </svg>
-            <span>إضافة حساب للخزنة</span>
-        </button>
-    </div>
-
-    <!-- تصفية الفئات بأزرار هادئة -->
-    <div class="filter-toolbar">
-        <div class="filter-segments">
-            <button class="btn btn-sm @(SelectedCategory == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterCategory(null))">
-                جميع الحسابات (@Credentials.Count)
-            </button>
-            <button class="btn btn-sm @(SelectedCategory == VaultCategory.ServerVPS ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterCategory(VaultCategory.ServerVPS))">
-                سيرفرات واستضافات (@Credentials.Count(c => c.Category == VaultCategory.ServerVPS))
-            </button>
-            <button class="btn btn-sm @(SelectedCategory == VaultCategory.Database ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterCategory(VaultCategory.Database))">
-                قواعد بيانات (@Credentials.Count(c => c.Category == VaultCategory.Database))
-            </button>
-            <button class="btn btn-sm @(SelectedCategory == VaultCategory.SocialMedia ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterCategory(VaultCategory.SocialMedia))">
-                سوشيال ميديا (@Credentials.Count(c => c.Category == VaultCategory.SocialMedia))
-            </button>
-            <button class="btn btn-sm @(SelectedCategory == VaultCategory.HostingAndDomain ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterCategory(VaultCategory.HostingAndDomain))">
-                دومينات ونطاقات (@Credentials.Count(c => c.Category == VaultCategory.HostingAndDomain))
-            </button>
         </div>
     </div>
 
-    <div class="data-table-container">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th style="min-width: 180px;">عنوان الحساب</th>
-                    <th style="width: 130px;">التصنيف</th>
-                    <th>الرابط / السيرفر (Host)</th>
-                    <th>اسم المستخدم / الإيميل</th>
-                    <th style="min-width: 200px;">كلمة المرور المشفرة</th>
-                    <th>العميل المرتبط</th>
-                    <th>ملاحظات الأمان</th>
-                    <th style="width: 60px;">إجراء</th>
-                </tr>
-            </thead>
-            <tbody>
+    <!-- 2. سيرفرات وخوادم السحابة -->
+    <div class="kpi-card" @onclick="@(() => FilterCategory(VaultCategory.ServerVPS))" style="cursor: pointer;">
+        <div class="kpi-info">
+            <div class="kpi-label">خوادم وسيرفرات VPS</div>
+            <div class="kpi-value" style="color: #8B5CF6;">@Credentials.Count(c => c.Category == VaultCategory.ServerVPS)</div>
+            <div class="kpi-subtext">
+                <span>Hetzner، AWS، لوحات cPanel</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge" style="background: rgba(139, 92, 246, 0.12); color: #8B5CF6;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                <line x1="6" y1="18" x2="6.01" y2="18"></line>
+            </svg>
+        </div>
+    </div>
+
+    <!-- 3. قواعد البيانات السحابية -->
+    <div class="kpi-card" @onclick="@(() => FilterCategory(VaultCategory.Database))" style="cursor: pointer;">
+        <div class="kpi-info">
+            <div class="kpi-label">قواعد البيانات السحابية</div>
+            <div class="kpi-value" style="color: #059669;">@Credentials.Count(c => c.Category == VaultCategory.Database)</div>
+            <div class="kpi-subtext">
+                <span>MySQL، PostgreSQL، Redis</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge" style="background: rgba(5, 150, 105, 0.12); color: #059669;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+            </svg>
+        </div>
+    </div>
+
+    <!-- 4. سوشيال ميديا ودومينات العملاء -->
+    <div class="kpi-card" @onclick="@(() => FilterCategory(VaultCategory.SocialMedia))" style="cursor: pointer;">
+        <div class="kpi-info">
+            <div class="kpi-label">سوشيال ودومينات العملاء</div>
+            <div class="kpi-value" style="color: #EA580C;">@Credentials.Count(c => c.Category == VaultCategory.SocialMedia || c.Category == VaultCategory.HostingAndDomain)</div>
+            <div class="kpi-subtext">
+                <span>منصات، نطاقات، وبوابات</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge" style="background: rgba(234, 88, 12, 0.12); color: #EA580C;">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="2" y1="12" x2="22" y2="12"></line>
+                <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+            </svg>
+        </div>
+    </div>
+</div>
+
+<!-- 2. واجهة أبل المنقسمة لكلمات السر والمفاتيح (Apple Passwords 2-Column Split View) -->
+<div class="apple-vault-workspace">
+    <!-- العمود الأيمن: شريط فئات أبل الزجاجي مع مولد كلمات السر -->
+    <aside class="vault-categories-pane">
+        <div class="pane-header">
+            <span class="pane-title">الفئات والتصنيفات</span>
+            <span class="pane-badge">@Credentials.Count</span>
+        </div>
+
+        <nav class="vault-cat-list">
+            <!-- 1. جميع الحسابات -->
+            <button class="vault-cat-item @(SelectedCategory == null ? "active" : "")" @onclick="@(() => FilterCategory(null))">
+                <div class="cat-item-right">
+                    <span class="cat-squircle-icon blue">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                        </svg>
+                    </span>
+                    <span class="cat-name">جميع السجلات</span>
+                </div>
+                <span class="cat-count">@Credentials.Count</span>
+            </button>
+
+            <!-- 2. سيرفرات واستضافات -->
+            <button class="vault-cat-item @(SelectedCategory == VaultCategory.ServerVPS ? "active" : "")" @onclick="@(() => FilterCategory(VaultCategory.ServerVPS))">
+                <div class="cat-item-right">
+                    <span class="cat-squircle-icon purple">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                            <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                            <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                        </svg>
+                    </span>
+                    <span class="cat-name">سيرفرات وخوادم VPS</span>
+                </div>
+                <span class="cat-count">@Credentials.Count(c => c.Category == VaultCategory.ServerVPS)</span>
+            </button>
+
+            <!-- 3. قواعد بيانات -->
+            <button class="vault-cat-item @(SelectedCategory == VaultCategory.Database ? "active" : "")" @onclick="@(() => FilterCategory(VaultCategory.Database))">
+                <div class="cat-item-right">
+                    <span class="cat-squircle-icon green">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                        </svg>
+                    </span>
+                    <span class="cat-name">قواعد بيانات</span>
+                </div>
+                <span class="cat-count">@Credentials.Count(c => c.Category == VaultCategory.Database)</span>
+            </button>
+
+            <!-- 4. سوشيال ميديا -->
+            <button class="vault-cat-item @(SelectedCategory == VaultCategory.SocialMedia ? "active" : "")" @onclick="@(() => FilterCategory(VaultCategory.SocialMedia))">
+                <div class="cat-item-right">
+                    <span class="cat-squircle-icon pink">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path>
+                        </svg>
+                    </span>
+                    <span class="cat-name">سوشيال ميديا</span>
+                </div>
+                <span class="cat-count">@Credentials.Count(c => c.Category == VaultCategory.SocialMedia)</span>
+            </button>
+
+            <!-- 5. دومينات ونطاقات -->
+            <button class="vault-cat-item @(SelectedCategory == VaultCategory.HostingAndDomain ? "active" : "")" @onclick="@(() => FilterCategory(VaultCategory.HostingAndDomain))">
+                <div class="cat-item-right">
+                    <span class="cat-squircle-icon orange">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10"></circle>
+                            <line x1="2" y1="12" x2="22" y2="12"></line>
+                            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
+                        </svg>
+                    </span>
+                    <span class="cat-name">دومينات ونطاقات DNS</span>
+                </div>
+                <span class="cat-count">@Credentials.Count(c => c.Category == VaultCategory.HostingAndDomain)</span>
+            </button>
+
+            <!-- 6. بوابات العملاء -->
+            <button class="vault-cat-item @(SelectedCategory == VaultCategory.ClientAccount ? "active" : "")" @onclick="@(() => FilterCategory(VaultCategory.ClientAccount))">
+                <div class="cat-item-right">
+                    <span class="cat-squircle-icon teal">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                            <circle cx="12" cy="7" r="4"></circle>
+                        </svg>
+                    </span>
+                    <span class="cat-name">بوابات العملاء</span>
+                </div>
+                <span class="cat-count">@Credentials.Count(c => c.Category == VaultCategory.ClientAccount)</span>
+            </button>
+        </nav>
+
+        <!-- أداة أبل لتوليد كلمات مرور قوية (Apple Passwords Generator Widget) -->
+        <div class="apple-generator-box">
+            <div class="gen-box-header">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+                </svg>
+                <span>مولّد كلمات سر أبل القوية</span>
+            </div>
+            <div class="gen-password-display font-mono dir-ltr">
+                @(string.IsNullOrEmpty(QuickGenPassword) ? "••••••••••••••••" : QuickGenPassword)
+            </div>
+            <div class="gen-actions-row">
+                <button class="btn btn-secondary btn-xs" style="font-size: 11px; padding: 5px 9px;" @onclick="GenerateQuickPassword">
+                    <span>توليد جديد</span>
+                </button>
+                @if (!string.IsNullOrEmpty(QuickGenPassword))
+                {
+                    <button class="btn btn-primary btn-xs" style="font-size: 11px; padding: 5px 9px;" @onclick="@(() => CopyText(QuickGenPassword, "كلمة المرور المولدة"))">
+                        <span>نسخ الرمز</span>
+                    </button>
+                }
+            </div>
+        </div>
+    </aside>
+
+    <!-- العمود الأيسر: منطقة السجلات الرئيسية (Cards / List View) -->
+    <main class="vault-main-pane">
+        <!-- شريط الإجراءات والبحث الفوري والتبديل -->
+        <header class="vault-toolbar">
+            <div class="vault-search-box">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="11" cy="11" r="8"></circle>
+                    <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+                <input type="text" 
+                       class="vault-search-input" 
+                       placeholder="ابحث بالعنوان، اسم المستخدم، الرابط، أو الملاحظات..." 
+                       @bind="SearchText"
+                       @bind:event="oninput" />
+                @if (!string.IsNullOrEmpty(SearchText))
+                {
+                    <button class="vault-search-clear" @onclick="@(() => SearchText = string.Empty)">✕</button>
+                }
+            </div>
+
+            <div class="vault-toolbar-actions">
+                <div class="view-switcher-pill">
+                    <button class="view-btn @(IsGridView ? "active" : "")" @onclick="@(() => IsGridView = true)" title="عرض كروت أبل">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="3" y="3" width="7" height="7"></rect>
+                            <rect x="14" y="3" width="7" height="7"></rect>
+                            <rect x="14" y="14" width="7" height="7"></rect>
+                            <rect x="3" y="14" width="7" height="7"></rect>
+                        </svg>
+                    </button>
+                    <button class="view-btn @(!IsGridView ? "active" : "")" @onclick="@(() => IsGridView = false)" title="عرض جدول تفصيلي">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="8" y1="6" x2="21" y2="6"></line>
+                            <line x1="8" y1="12" x2="21" y2="12"></line>
+                            <line x1="8" y1="18" x2="21" y2="18"></line>
+                            <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                            <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                            <line x1="3" y1="18" x2="3.01" y2="18"></line>
+                        </svg>
+                    </button>
+                </div>
+
+                <button class="apple-btn-pill primary" @onclick="OpenNewCredentialModal">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <line x1="12" y1="5" x2="12" y2="19"></line>
+                        <line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span>إضافة حساب للخزنة</span>
+                </button>
+            </div>
+        </header>
+
+        @if (FilteredCredentials.Count == 0)
+        {
+            <div class="vault-empty-state">
+                <div class="empty-icon-circle">
+                    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                    </svg>
+                </div>
+                <h4>لا توجد حسابات مطابقة للبحث</h4>
+                <p>يمكنك تغيير كلمة البحث أو الضغط على زر "+ إضافة حساب للخزنة" لحفظ أول حساب مشفر.</p>
+                <button class="btn btn-secondary btn-sm" @onclick="OpenNewCredentialModal">+ إضافة حساب الآن</button>
+            </div>
+        }
+        else if (IsGridView)
+        {
+            <!-- شبكة كروت كلمات السر لشركة أبل (Apple Passwords Cards Grid) -->
+            <div class="apple-passwords-grid">
                 @foreach (var cred in FilteredCredentials)
                 {
-                    <tr>
-                        <td>
-                            <strong style="font-size: 13.5px; color: var(--text-primary);">@cred.Title</strong>
-                        </td>
-                        <td>
-                            <span class="badge badge-gray">@cred.Category.ToArabic()</span>
-                        </td>
-                        <td>
-                            @if (!string.IsNullOrEmpty(cred.UrlOrHost))
-                            {
-                                <span class="font-mono dir-ltr" style="font-size: 12px; color: var(--primary-blue);">
-                                    @cred.UrlOrHost
-                                </span>
-                            }
-                            else
-                            {
-                                <span style="color: var(--text-muted);">-</span>
-                            }
-                        </td>
-                        <td>
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <span class="font-mono dir-ltr" style="font-size: 12.5px; font-weight: 600;">@cred.UsernameOrEmail</span>
-                                <button class="btn btn-ghost btn-xs" title="نسخ اسم المستخدم" @onclick="@(() => CopyText(cred.UsernameOrEmail, "اسم المستخدم"))">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <div class="apple-cred-card">
+                        <!-- رأس الكرت: الأيقونة والعنوان والعميل -->
+                        <div class="cred-card-top">
+                            <div class="cred-title-group">
+                                <div class="cred-squircle-badge @GetCategoryColorClass(cred.Category)">
+                                    @if (cred.Category == VaultCategory.ServerVPS)
+                                    {
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect>
+                                            <rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect>
+                                            <line x1="6" y1="6" x2="6.01" y2="6"></line>
+                                            <line x1="6" y1="18" x2="6.01" y2="18"></line>
+                                        </svg>
+                                    }
+                                    else if (cred.Category == VaultCategory.Database)
+                                    {
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                                            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                                            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                                        </svg>
+                                    }
+                                    else if (cred.Category == VaultCategory.SocialMedia)
+                                    {
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z"></path>
+                                        </svg>
+                                    }
+                                    else
+                                    {
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <circle cx="12" cy="12" r="10"></circle>
+                                            <line x1="2" y1="12" x2="22" y2="12"></line>
+                                        </svg>
+                                    }
+                                </div>
+                                <div class="cred-text-col">
+                                    <h4 class="cred-title" title="@cred.Title">@cred.Title</h4>
+                                    <span class="cred-client-tag">@(cred.Client?.FullName ?? "الوكالة العامة")</span>
+                                </div>
+                            </div>
+
+                            <div style="display: flex; align-items: center; gap: 4px;">
+                                <button class="copy-icon-btn" title="تعديل بيانات الحساب" @onclick="@(() => OpenEditCredentialModal(cred))">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+                                        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+                                    </svg>
+                                </button>
+                                @if (ConfirmDeleteCredId == cred.Id)
+                                {
+                                    <button class="btn btn-danger btn-xs" @onclick="@(() => DeleteCredential(cred))">تأكيد</button>
+                                }
+                                else
+                                {
+                                    <button class="cred-trash-btn" title="حذف الحساب من الخزنة" @onclick="@(() => ConfirmDeleteCredId = cred.Id)">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <polyline points="3 6 5 6 21 6"></polyline>
+                                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                                        </svg>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+
+                        <!-- الرابط أو السيرفر Host -->
+                        @if (!string.IsNullOrEmpty(cred.UrlOrHost))
+                        {
+                            <div class="cred-host-row font-mono dir-ltr" title="@cred.UrlOrHost">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                                    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                                </svg>
+                                <span>@cred.UrlOrHost</span>
+                            </div>
+                        }
+
+                        <!-- حقل اسم المستخدم أو الإيميل مع زر النسخ -->
+                        <div class="cred-field-box">
+                            <div class="field-label-text">اسم المستخدم / الإيميل</div>
+                            <div class="field-value-row">
+                                <span class="field-val-text font-mono dir-ltr">@cred.UsernameOrEmail</span>
+                                <button class="copy-icon-btn" title="نسخ اسم المستخدم" @onclick="@(() => CopyText(cred.UsernameOrEmail, "اسم المستخدم"))">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                         <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
                                         <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
                                     </svg>
-                                    <span>نسخ</span>
                                 </button>
                             </div>
-                        </td>
-                        <td>
-                            <div style="display: flex; align-items: center; gap: 6px;">
+                        </div>
+
+                        <!-- حقل كلمة المرور المشفرة مع إظهار/إخفاء ونسخ مباشر -->
+                        <div class="cred-field-box">
+                            <div class="field-label-text">كلمة السر المشفرة (AES-256)</div>
+                            <div class="field-value-row">
                                 @if (RevealedPasswords.Contains(cred.Id))
                                 {
-                                    <span class="font-mono dir-ltr" style="font-size: 12.5px; font-weight: 700; background: var(--bg-surface); color: var(--text-primary); padding: 3px 8px; border-radius: 4px; border: 1px solid var(--border-color);">
+                                    <span class="field-val-text font-mono dir-ltr bold blue">
                                         @Security.DecryptSecret(cred.EncryptedPassword)
                                     </span>
                                 }
                                 else
                                 {
-                                    <span class="vault-secret">••••••••••••</span>
+                                    <span class="field-val-text font-mono dir-ltr dots">••••••••••••</span>
                                 }
 
-                                <button class="btn btn-ghost btn-xs" title="إظهار / إخفاء" @onclick="@(() => ToggleReveal(cred.Id))">
-                                    @if (RevealedPasswords.Contains(cred.Id))
-                                    {
-                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                                            <line x1="1" y1="1" x2="23" y2="23"></line>
-                                        </svg>
-                                    }
-                                    else
-                                    {
-                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                                            <circle cx="12" cy="12" r="3"></circle>
-                                        </svg>
-                                    }
-                                </button>
+                                <div class="field-actions-group">
+                                    <!-- زر إظهار / إخفاء -->
+                                    <button class="copy-icon-btn" title="إظهار / إخفاء" @onclick="@(() => ToggleReveal(cred.Id))">
+                                        @if (RevealedPasswords.Contains(cred.Id))
+                                        {
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                                                <line x1="1" y1="1" x2="23" y2="23"></line>
+                                            </svg>
+                                        }
+                                        else
+                                        {
+                                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                                                <circle cx="12" cy="12" r="3"></circle>
+                                            </svg>
+                                        }
+                                    </button>
 
-                                <button class="btn btn-secondary btn-xs" title="نسخ كلمة المرور" @onclick="@(() => CopyPassword(cred))">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                                    </svg>
-                                    <span>نسخ الرمز</span>
-                                </button>
+                                    <!-- زر نسخ كلمة السر فورا -->
+                                    <button class="btn btn-primary btn-xs" style="font-size: 11px; padding: 4px 10px;" @onclick="@(() => CopyPassword(cred))">
+                                        <span>نسخ السر</span>
+                                    </button>
+                                </div>
                             </div>
-                        </td>
-                        <td>
-                            <span style="font-size: 12.5px;">@(cred.Client?.FullName ?? "الوكالة العامة")</span>
-                        </td>
-                        <td style="font-size: 11.5px; color: var(--text-muted); max-width: 200px;">
-                            @(string.IsNullOrEmpty(cred.Notes) ? "-" : cred.Notes)
-                        </td>
-                        <td>
-                            <button class="btn btn-danger-ghost btn-xs" title="حذف الحساب" @onclick="@(() => DeleteCredential(cred))">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <polyline points="3 6 5 6 21 6"></polyline>
-                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                        </div>
+
+                        <!-- ملاحظات أمان إضافية إن وجدت -->
+                        @if (!string.IsNullOrEmpty(cred.Notes))
+                        {
+                            <div class="cred-notes-pill">
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="10"></circle>
+                                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
                                 </svg>
-                            </button>
-                        </td>
-                    </tr>
+                                <span>@cred.Notes</span>
+                            </div>
+                        }
+
+                        <!-- تذييل الكرت: مؤشر التشفير وحالة الحفظ -->
+                        <div class="cred-card-footer">
+                            <div class="security-chip">
+                                <span class="security-dot"></span>
+                                <span>مشفر محلياً • AES-256</span>
+                            </div>
+                            <span class="cred-date-text">@cred.CreatedAt.ToString("yyyy/MM/dd")</span>
+                        </div>
+                    </div>
                 }
-            </tbody>
-        </table>
-    </div>
+            </div>
+        }
+        else
+        {
+            <!-- العرض التفصيلي النقي بأسلوب أبل (Apple Keychain Table View) -->
+            <div class="content-card">
+                <div class="data-table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th style="min-width: 170px;">عنوان الحساب</th>
+                                <th style="width: 130px;">التصنيف</th>
+                                <th>الرابط / السيرفر</th>
+                                <th>اسم المستخدم / الإيميل</th>
+                                <th style="min-width: 190px;">كلمة المرور المشفرة</th>
+                                <th>العميل المرتبط</th>
+                                <th style="width: 60px;">إجراء</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var cred in FilteredCredentials)
+                            {
+                                <tr>
+                                    <td>
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <span class="cred-squircle-badge mini @GetCategoryColorClass(cred.Category)"></span>
+                                            <strong style="color: var(--text-primary); font-size: 13.5px;">@cred.Title</strong>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <span class="badge badge-gray">@cred.Category.ToArabic()</span>
+                                    </td>
+                                    <td>
+                                        @if (!string.IsNullOrEmpty(cred.UrlOrHost))
+                                        {
+                                            <span class="font-mono dir-ltr" style="font-size: 12px; color: var(--primary-blue);">
+                                                @cred.UrlOrHost
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span style="color: var(--text-muted);">-</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <span class="font-mono dir-ltr" style="font-size: 12.5px; font-weight: 600;">@cred.UsernameOrEmail</span>
+                                            <button class="btn btn-ghost btn-xs" title="نسخ اسم المستخدم" @onclick="@(() => CopyText(cred.UsernameOrEmail, "اسم المستخدم"))">
+                                                <span>نسخ</span>
+                                            </button>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            @if (RevealedPasswords.Contains(cred.Id))
+                                            {
+                                                <span class="font-mono dir-ltr" style="font-size: 12px; font-weight: bold; color: var(--primary-blue);">
+                                                    @Security.DecryptSecret(cred.EncryptedPassword)
+                                                </span>
+                                            }
+                                            else
+                                            {
+                                                <span class="font-mono dir-ltr">••••••••••••</span>
+                                            }
+                                            <button class="btn btn-ghost btn-xs" @onclick="@(() => ToggleReveal(cred.Id))">
+                                                @(RevealedPasswords.Contains(cred.Id) ? "إخفاء" : "إظهار")
+                                            </button>
+                                            <button class="btn btn-secondary btn-xs" @onclick="@(() => CopyPassword(cred))">
+                                                نسخ
+                                            </button>
+                                        </div>
+                                    </td>
+                                    <td>
+                                        <span style="font-size: 12.5px;">@(cred.Client?.FullName ?? "الوكالة العامة")</span>
+                                    </td>
+                                    <td>
+                                        <div style="display: flex; gap: 4px; align-items: center;">
+                                            <button class="btn btn-ghost btn-xs" title="تعديل" @onclick="@(() => OpenEditCredentialModal(cred))">تعديل</button>
+                                            @if (ConfirmDeleteCredId == cred.Id)
+                                            {
+                                                <button class="btn btn-danger btn-xs" @onclick="@(() => DeleteCredential(cred))">تأكيد</button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-danger-ghost btn-xs" title="حذف الحساب" @onclick="@(() => ConfirmDeleteCredId = cred.Id)">
+                                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                        <polyline points="3 6 5 6 21 6"></polyline>
+                                                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                                                    </svg>
+                                                </button>
+                                            }
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+    </main>
 </div>
 
-<!-- مودال إضافة حساب للخزنة -->
+<!-- 3. نافذة مودال أبل لإضافة حساب وسلسلة مفاتيح مشفرة (Apple Keychain Modal) -->
 @if (ShowModal)
 {
     <div class="modal-overlay" @onclick="CloseModal">
         <div class="modal-content" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>حفظ بيانات حساب مشفر جديد في الخزنة</h3>
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <div style="width: 32px; height: 32px; border-radius: 10px; background: rgba(37, 99, 235, 0.12); color: #2563EB; display: flex; align-items: center; justify-content: center;">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                        </svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0; font-size: 16px;">@(EditingCredId.HasValue ? "تعديل بيانات الحساب المشفر" : "حفظ بيانات حساب مشفر في الخزنة")</h3>
+                        <p style="font-size: 11.5px; color: var(--text-muted); margin: 0;">يتم التشفير فورياً داخل قاعدة البيانات باستخدام بروتوكول AES-256 المستقل</p>
+                    </div>
+                </div>
                 <button class="btn btn-ghost btn-sm" @onclick="CloseModal">✕</button>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
-                    <label>عنوان الحساب</label>
-                    <input class="form-control" placeholder="مثال: لوحة تحكم سيرفر Hetzner..." @bind="NewCred.Title" />
+                    <label>عنوان الحساب / الخدمة</label>
+                    <input class="form-control" placeholder="مثال: لوحة سيرفر Hetzner الرئيسي..." @bind="NewCred.Title" />
                 </div>
                 <div class="form-group">
                     <label>فئة وتصنيف الحساب</label>
                     <select class="form-control" @bind="NewCred.Category">
                         <option value="@VaultCategory.ServerVPS">سيرفر واستضافة VPS</option>
-                        <option value="@VaultCategory.Database">قاعدة بيانات</option>
+                        <option value="@VaultCategory.Database">قاعدة بيانات سحابية</option>
                         <option value="@VaultCategory.SocialMedia">حساب سوشيال ميديا</option>
-                        <option value="@VaultCategory.HostingAndDomain">دومينات ونطاقات</option>
+                        <option value="@VaultCategory.HostingAndDomain">دومينات ونطاقات DNS</option>
                         <option value="@VaultCategory.ClientAccount">بوابة خاصة بالعميل</option>
-                        <option value="@VaultCategory.Other">أخرى</option>
+                        <option value="@VaultCategory.Other">أدوات وحسابات أخرى</option>
                     </select>
                 </div>
             </div>
@@ -186,43 +576,533 @@
             <div class="form-row">
                 <div class="form-group">
                     <label>الرابط أو الـ IP (Host)</label>
-                    <input class="form-control" placeholder="مثال: 185.120.30.12 أو https://..." @bind="NewCred.UrlOrHost" />
+                    <input class="form-control font-mono dir-ltr" placeholder="مثال: 185.120.30.12 أو https://..." @bind="NewCred.UrlOrHost" />
                 </div>
                 <div class="form-group">
                     <label>اسم المستخدم أو الإيميل</label>
-                    <input class="form-control" placeholder="root أو admin@domain.com" @bind="NewCred.UsernameOrEmail" />
-                </div>
-            </div>
-
-            <div class="form-row">
-                <div class="form-group">
-                    <label>كلمة المرور (تشفير AES-256)</label>
-                    <input type="password" class="form-control" placeholder="أدخل كلمة المرور الحقيقية" @bind="PlainPassword" />
-                </div>
-                <div class="form-group">
-                    <label>العميل المرتبط (اختياري)</label>
-                    <select class="form-control" @bind="NewCred.ClientId">
-                        <option value="">حساب خاص بالوكالة / عام</option>
-                        @foreach (var c in Clients)
-                        {
-                            <option value="@c.Id">@c.FullName (@c.CompanyName)</option>
-                        }
-                    </select>
+                    <input class="form-control font-mono dir-ltr" placeholder="root أو admin@domain.com" @bind="NewCred.UsernameOrEmail" />
                 </div>
             </div>
 
             <div class="form-group">
-                <label>ملاحظات إضافية (مفاتيح 2FA احتياطية، منافذ السيرفر)</label>
-                <textarea class="form-control" rows="2" @bind="NewCred.Notes"></textarea>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <label style="margin: 0;">كلمة المرور المشفرة</label>
+                    <button type="button" class="btn btn-ghost btn-xs" style="color: var(--primary-blue); font-weight: 700;" @onclick="GenerateModalPassword">
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>
+                        <span>توليد كلمة سر قوية لأبل</span>
+                    </button>
+                </div>
+                <div style="display: flex; gap: 8px;">
+                    <input type="text" 
+                           class="form-control font-mono dir-ltr" 
+                           placeholder="أدخل كلمة المرور أو اضغط توليد في الأعلى" 
+                           @bind="PlainPassword" />
+                </div>
+                @if (DecryptFailedOnEdit)
+                {
+                    <div style="margin-top: 6px; padding: 8px 10px; border-radius: 10px; background: rgba(245,158,11,0.12); color: #B45309; font-size: 12px; font-weight: 600;">
+                        تعذر فك تشفير كلمة المرور القديمة (ربما تغيّر مفتاح الحماية). أدخل كلمة مرور جديدة للاستبدال أو اضغط إلغاء لتفادي مسحها.
+                    </div>
+                }
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <div class="form-group">
+                <label>العميل المرتبط (اختياري)</label>
+                <select class="form-control" @bind="NewCred.ClientId">
+                    <option value="">حساب عام تابع للوكالة</option>
+                    @foreach (var c in Clients)
+                    {
+                        <option value="@c.Id">@c.FullName (@c.CompanyName)</option>
+                    }
+                </select>
+            </div>
+
+            <div class="form-group">
+                <label>ملاحظات أمان إضافية (مفاتيح 2FA، منافذ السيرفر، إلخ)</label>
+                <textarea class="form-control" rows="2" placeholder="أية تفاصيل إضافية حساسة..." @bind="NewCred.Notes"></textarea>
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px;">
                 <button class="btn btn-secondary" @onclick="CloseModal">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveCredential">تشفير وحفظ في الخزنة</button>
+                <button class="btn btn-primary" disabled="@IsBusy" @onclick="SaveCredential">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                    <span>تشفير وحفظ في الخزنة</span>
+                </button>
             </div>
         </div>
     </div>
 }
+
+<style>
+    /* -------------------------------------------------------------
+       تنسيقات فلسفة أبل لسلسلة المفاتيح (Apple Passwords & Keychain)
+    ------------------------------------------------------------- */
+    .apple-vault-workspace {
+        display: grid;
+        grid-template-columns: 260px 1fr;
+        gap: 20px;
+        width: 100%;
+        align-items: start;
+    }
+
+    @@media (max-width: 1024px) {
+        .apple-vault-workspace {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    /* الشريط الجانبي لفئات الخزنة */
+    .vault-categories-pane {
+        background: var(--bg-glass-card);
+        backdrop-filter: var(--backdrop-blur);
+        -webkit-backdrop-filter: var(--backdrop-blur);
+        border: var(--border-glass);
+        box-shadow: var(--shadow-apple);
+        border-radius: var(--radius-xl);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+    }
+
+    .pane-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 4px 6px 10px 6px;
+        border-bottom: 1px solid rgba(226, 232, 240, 0.6);
+    }
+
+    .pane-title {
+        font-size: 13.5px;
+        font-weight: 800;
+        color: var(--text-primary);
+    }
+
+    .pane-badge {
+        font-size: 11px;
+        font-weight: 700;
+        padding: 2px 7px;
+        border-radius: var(--radius-pill);
+        background: rgba(37, 99, 235, 0.1);
+        color: var(--primary-blue);
+    }
+
+    .vault-cat-list {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .vault-cat-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 9px 12px;
+        border-radius: 12px;
+        border: none;
+        background: transparent;
+        cursor: pointer;
+        transition: var(--transition-apple);
+        color: var(--text-secondary);
+        font-size: 13px;
+        font-weight: 600;
+        text-align: right;
+        width: 100%;
+    }
+
+    .vault-cat-item:hover {
+        background: rgba(255, 255, 255, 0.6);
+        color: var(--text-primary);
+        transform: translateX(-2px);
+    }
+
+    .vault-cat-item.active {
+        background: rgba(235, 243, 254, 0.85);
+        color: var(--primary-blue);
+        font-weight: 700;
+        box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
+    }
+
+    .cat-item-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .cat-squircle-icon {
+        width: 26px;
+        height: 26px;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .cat-squircle-icon.blue { background: rgba(37, 99, 235, 0.12); color: #2563EB; }
+    .cat-squircle-icon.purple { background: rgba(139, 92, 246, 0.12); color: #8B5CF6; }
+    .cat-squircle-icon.green { background: rgba(5, 150, 105, 0.12); color: #059669; }
+    .cat-squircle-icon.pink { background: rgba(236, 72, 153, 0.12); color: #EC4899; }
+    .cat-squircle-icon.orange { background: rgba(234, 88, 12, 0.12); color: #EA580C; }
+    .cat-squircle-icon.teal { background: rgba(14, 165, 233, 0.12); color: #0EA5E9; }
+
+    .cat-count {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--text-muted);
+        font-family: 'Inter', sans-serif;
+    }
+
+    /* صندوق أداة توليد كلمات السر لأبل */
+    .apple-generator-box {
+        background: rgba(255, 255, 255, 0.45);
+        border: 1px solid rgba(255, 255, 255, 0.7);
+        border-radius: var(--radius-md);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .gen-box-header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11.5px;
+        font-weight: 700;
+        color: var(--text-primary);
+    }
+
+    .gen-password-display {
+        font-size: 11.5px;
+        letter-spacing: 0.5px;
+        padding: 6px 8px;
+        background: rgba(255, 255, 255, 0.7);
+        border-radius: 8px;
+        border: 1px solid rgba(226, 232, 240, 0.8);
+        color: var(--primary-blue);
+        text-align: center;
+        user-select: all;
+    }
+
+    .gen-actions-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+    }
+
+    /* منطقة العمل الرئيسية للخزنة */
+    .vault-main-pane {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+    }
+
+    .vault-toolbar {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 14px;
+        flex-wrap: wrap;
+    }
+
+    .vault-search-box {
+        position: relative;
+        flex: 1;
+        min-width: 260px;
+        display: flex;
+        align-items: center;
+    }
+
+    .vault-search-box svg {
+        position: absolute;
+        right: 14px;
+        color: var(--text-muted);
+        pointer-events: none;
+    }
+
+    .vault-search-input {
+        width: 100%;
+        height: 40px;
+        background: var(--bg-glass-card);
+        backdrop-filter: var(--backdrop-blur);
+        -webkit-backdrop-filter: var(--backdrop-blur);
+        border: var(--border-glass);
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.02), inset 0 1px 1px rgba(255, 255, 255, 0.9);
+        border-radius: var(--radius-pill);
+        padding: 0 38px 0 34px;
+        font-size: 12.5px;
+        color: var(--text-primary);
+        outline: none;
+        transition: var(--transition-apple);
+    }
+
+    .vault-search-input:focus {
+        border-color: var(--primary-blue);
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.15);
+    }
+
+    .vault-search-clear {
+        position: absolute;
+        left: 12px;
+        background: transparent;
+        border: none;
+        color: var(--text-muted);
+        cursor: pointer;
+        font-size: 12px;
+    }
+
+    .vault-toolbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    /* شبكة كروت كلمات السر */
+    .apple-passwords-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+        gap: 16px;
+        width: 100%;
+    }
+
+    .apple-cred-card {
+        background: var(--bg-glass-card);
+        backdrop-filter: var(--backdrop-blur);
+        -webkit-backdrop-filter: var(--backdrop-blur);
+        border: var(--border-glass);
+        box-shadow: var(--shadow-apple);
+        border-radius: var(--radius-lg);
+        padding: 16px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        transition: var(--transition-apple);
+    }
+
+    .apple-cred-card:hover {
+        transform: translateY(-2px);
+        box-shadow: var(--shadow-apple-hover);
+        background: var(--bg-glass-card-hover);
+    }
+
+    .cred-card-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+    }
+
+    .cred-title-group {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+
+    .cred-squircle-badge {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .cred-squircle-badge.mini {
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+    }
+
+    .cred-squircle-badge.blue { background: rgba(37, 99, 235, 0.12); color: #2563EB; }
+    .cred-squircle-badge.purple { background: rgba(139, 92, 246, 0.12); color: #8B5CF6; }
+    .cred-squircle-badge.green { background: rgba(5, 150, 105, 0.12); color: #059669; }
+    .cred-squircle-badge.pink { background: rgba(236, 72, 153, 0.12); color: #EC4899; }
+    .cred-squircle-badge.orange { background: rgba(234, 88, 12, 0.12); color: #EA580C; }
+    .cred-squircle-badge.teal { background: rgba(14, 165, 233, 0.12); color: #0EA5E9; }
+
+    .cred-text-col {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .cred-title {
+        font-size: 14.5px;
+        font-weight: 800;
+        color: var(--text-primary);
+        line-height: 1.2;
+    }
+
+    .cred-client-tag {
+        font-size: 11px;
+        color: var(--text-muted);
+        font-weight: 600;
+    }
+
+    .cred-trash-btn {
+        background: transparent;
+        border: none;
+        color: var(--text-subtle);
+        cursor: pointer;
+        padding: 4px;
+        border-radius: 6px;
+        transition: var(--transition-apple);
+    }
+
+    .cred-trash-btn:hover {
+        background: rgba(225, 29, 72, 0.1);
+        color: var(--status-danger);
+    }
+
+    .cred-host-row {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        background: rgba(255, 255, 255, 0.45);
+        border: 1px solid rgba(226, 232, 240, 0.7);
+        border-radius: var(--radius-pill);
+        padding: 3px 10px;
+        font-size: 11px;
+        color: var(--primary-blue);
+        max-width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .cred-field-box {
+        background: rgba(255, 255, 255, 0.4);
+        border: 1px solid rgba(255, 255, 255, 0.7);
+        border-radius: var(--radius-sm);
+        padding: 8px 10px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .field-label-text {
+        font-size: 10.5px;
+        color: var(--text-muted);
+        font-weight: 600;
+    }
+
+    .field-value-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .field-val-text {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--text-primary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .field-val-text.dots {
+        letter-spacing: 2px;
+        color: var(--text-muted);
+    }
+
+    .field-val-text.blue {
+        color: var(--primary-blue);
+    }
+
+    .field-actions-group {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        flex-shrink: 0;
+    }
+
+    .copy-icon-btn {
+        background: transparent;
+        border: none;
+        color: var(--text-muted);
+        cursor: pointer;
+        padding: 4px;
+        border-radius: 6px;
+        transition: var(--transition-apple);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .copy-icon-btn:hover {
+        background: rgba(37, 99, 235, 0.1);
+        color: var(--primary-blue);
+    }
+
+    .cred-notes-pill {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--text-muted);
+        background: rgba(248, 250, 252, 0.6);
+        border-radius: 8px;
+        padding: 4px 8px;
+    }
+
+    .cred-card-footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        border-top: 1px solid rgba(226, 232, 240, 0.5);
+        padding-top: 8px;
+        font-size: 10.5px;
+        color: var(--text-subtle);
+    }
+
+    .security-chip {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        color: var(--status-success);
+        font-weight: 600;
+    }
+
+    .security-dot {
+        width: 5px;
+        height: 5px;
+        border-radius: 50%;
+        background: #10B981;
+    }
+
+    /* الحالة الفارغة */
+    .vault-empty-state {
+        background: var(--bg-glass-card);
+        backdrop-filter: var(--backdrop-blur);
+        border: var(--border-glass);
+        border-radius: var(--radius-xl);
+        padding: 48px 24px;
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .empty-icon-circle {
+        width: 64px;
+        height: 64px;
+        border-radius: 50%;
+        background: rgba(37, 99, 235, 0.1);
+        color: var(--primary-blue);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 4px;
+    }
+</style>
 
 @code {
     private List<VaultCredential> Credentials = new();
@@ -230,7 +1110,15 @@
     private VaultCategory? SelectedCategory;
     private HashSet<Guid> RevealedPasswords = new();
 
+    private string SearchText = string.Empty;
+    private bool IsGridView = true;
+    private string QuickGenPassword = string.Empty;
+
     private bool ShowModal = false;
+    private Guid? EditingCredId = null;
+    private Guid? ConfirmDeleteCredId = null;
+    private bool DecryptFailedOnEdit = false;
+    private bool IsBusy = false;
     private VaultCredential NewCred = new();
     private string PlainPassword = string.Empty;
 
@@ -238,19 +1126,43 @@
     {
         await LoadCredentialsAsync();
         Clients = await Db.Clients.OrderBy(c => c.FullName).ToListAsync();
+        GenerateQuickPassword();
     }
 
     private async Task LoadCredentialsAsync()
     {
+        Db.ChangeTracker.Clear();
         Credentials = await Db.VaultCredentials
             .Include(c => c.Client)
             .OrderByDescending(c => c.CreatedAt)
             .ToListAsync();
     }
 
-    private List<VaultCredential> FilteredCredentials => Credentials
-        .Where(c => SelectedCategory == null || c.Category == SelectedCategory)
-        .ToList();
+    private List<VaultCredential> FilteredCredentials
+    {
+        get
+        {
+            var list = Credentials.AsEnumerable();
+
+            if (SelectedCategory.HasValue)
+            {
+                list = list.Where(c => c.Category == SelectedCategory.Value);
+            }
+
+            if (!string.IsNullOrWhiteSpace(SearchText))
+            {
+                var q = SearchText.Trim().ToLower();
+                list = list.Where(c =>
+                    (c.Title != null && c.Title.ToLower().Contains(q)) ||
+                    (c.UsernameOrEmail != null && c.UsernameOrEmail.ToLower().Contains(q)) ||
+                    (c.UrlOrHost != null && c.UrlOrHost.ToLower().Contains(q)) ||
+                    (c.Notes != null && c.Notes.ToLower().Contains(q)) ||
+                    (c.Client != null && c.Client.FullName.ToLower().Contains(q)));
+            }
+
+            return list.ToList();
+        }
+    }
 
     private void FilterCategory(VaultCategory? cat)
     {
@@ -262,7 +1174,11 @@
         if (RevealedPasswords.Contains(id))
             RevealedPasswords.Remove(id);
         else
+        {
             RevealedPasswords.Add(id);
+            var title = Credentials.FirstOrDefault(c => c.Id == id)?.Title ?? id.ToString();
+            AuditSvc.LogEvent("VaultSecretRevealed", State.AdminGreetingName, State.CurrentRole, $"كشف كلمة سر سجل: {title}", "Info");
+        }
     }
 
     private async Task CopyText(string text, string label)
@@ -273,41 +1189,157 @@
 
     private async Task CopyPassword(VaultCredential cred)
     {
-        var decrypted = Security.DecryptSecret(cred.EncryptedPassword);
+        if (!Security.TryDecryptSecret(cred.EncryptedPassword, out var decrypted))
+        {
+            State.ShowNotification("تعذر فك تشفير كلمة المرور (سجل قديم أو تالف) — يرجى تحديثها", "warning");
+            return;
+        }
         await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", decrypted);
-        State.ShowNotification("تم نسخ كلمة المرور إلى الحافظة بنجاح");
+        AuditSvc.LogEvent("VaultSecretCopied", State.AdminGreetingName, State.CurrentRole, $"نسخ كلمة مرور سجل: {cred.Title}", "Info");
+        State.ShowNotification("تم نسخ كلمة المرور المشفرة إلى الحافظة بنجاح");
     }
+
+    private void GenerateQuickPassword()
+    {
+        QuickGenPassword = CreateStrongPassword(16);
+    }
+
+    private void GenerateModalPassword()
+    {
+        PlainPassword = CreateStrongPassword(16);
+        State.ShowNotification("تم توليد كلمة سر أبل القوية في الحقل");
+    }
+
+    private string CreateStrongPassword(int length = 16)
+    {
+        const string lower = "abcdefghjkmnpqrstuvwxyz";
+        const string upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+        const string digits = "23456789";
+        const string symbols = "!@#$%^&*-_";
+
+        var chars = new List<char>
+        {
+            lower[System.Security.Cryptography.RandomNumberGenerator.GetInt32(lower.Length)],
+            upper[System.Security.Cryptography.RandomNumberGenerator.GetInt32(upper.Length)],
+            digits[System.Security.Cryptography.RandomNumberGenerator.GetInt32(digits.Length)],
+            symbols[System.Security.Cryptography.RandomNumberGenerator.GetInt32(symbols.Length)]
+        };
+
+        var all = lower + upper + digits + symbols;
+        for (int i = chars.Count; i < length; i++)
+        {
+            chars.Add(all[System.Security.Cryptography.RandomNumberGenerator.GetInt32(all.Length)]);
+        }
+
+        // Fisher-Yates shuffle with CSPRNG
+        for (int i = chars.Count - 1; i > 0; i--)
+        {
+            int j = System.Security.Cryptography.RandomNumberGenerator.GetInt32(i + 1);
+            (chars[i], chars[j]) = (chars[j], chars[i]);
+        }
+
+        return new string(chars.ToArray());
+    }
+
+    private string GetCategoryColorClass(VaultCategory cat) => cat switch
+    {
+        VaultCategory.ServerVPS => "purple",
+        VaultCategory.Database => "green",
+        VaultCategory.SocialMedia => "pink",
+        VaultCategory.HostingAndDomain => "orange",
+        VaultCategory.ClientAccount => "teal",
+        _ => "blue"
+    };
 
     private void OpenNewCredentialModal()
     {
+        EditingCredId = null;
+        DecryptFailedOnEdit = false;
         NewCred = new VaultCredential { Category = VaultCategory.ServerVPS };
-        PlainPassword = string.Empty;
+        PlainPassword = CreateStrongPassword(16);
         ShowModal = true;
     }
 
-    private void CloseModal() => ShowModal = false;
+    private void OpenEditCredentialModal(VaultCredential cred)
+    {
+        EditingCredId = cred.Id;
+        NewCred = new VaultCredential
+        {
+            Id = cred.Id,
+            Title = cred.Title,
+            Category = cred.Category,
+            UrlOrHost = cred.UrlOrHost,
+            UsernameOrEmail = cred.UsernameOrEmail,
+            Notes = cred.Notes,
+            ClientId = cred.ClientId
+        };
+        DecryptFailedOnEdit = !Security.TryDecryptSecret(cred.EncryptedPassword, out var decrypted);
+        PlainPassword = DecryptFailedOnEdit ? string.Empty : decrypted;
+        ShowModal = true;
+    }
+
+    private void CloseModal()
+    {
+        ShowModal = false;
+        EditingCredId = null;
+        DecryptFailedOnEdit = false;
+    }
 
     private async Task SaveCredential()
     {
+        if (IsBusy) return;
         if (string.IsNullOrWhiteSpace(NewCred.Title) || string.IsNullOrWhiteSpace(PlainPassword))
         {
             State.ShowNotification("يرجى إدخال العنوان وكلمة المرور", "warning");
             return;
         }
 
-        NewCred.EncryptedPassword = Security.EncryptSecret(PlainPassword);
-        Db.VaultCredentials.Add(NewCred);
-        await Db.SaveChangesAsync();
-        CloseModal();
-        await LoadCredentialsAsync();
-        State.ShowNotification("تم تشفير وحفظ بيانات الاعتماد في الخزنة بنجاح");
+        IsBusy = true;
+        try
+        {
+            if (EditingCredId.HasValue)
+            {
+                var existing = await Db.VaultCredentials.FirstOrDefaultAsync(c => c.Id == EditingCredId.Value);
+                if (existing != null)
+                {
+                    existing.Title = NewCred.Title;
+                    existing.Category = NewCred.Category;
+                    existing.UrlOrHost = NewCred.UrlOrHost;
+                    existing.UsernameOrEmail = NewCred.UsernameOrEmail;
+                    existing.Notes = NewCred.Notes;
+                    existing.ClientId = NewCred.ClientId;
+                    existing.EncryptedPassword = Security.EncryptSecret(PlainPassword);
+                    existing.LastUpdatedAt = DateTime.Now;
+                }
+                await Db.SaveChangesAsync();
+                CloseModal();
+                await LoadCredentialsAsync();
+                State.ShowNotification("تم تحديث بيانات الحساب المشفر بنجاح");
+                return;
+            }
+
+            NewCred.EncryptedPassword = Security.EncryptSecret(PlainPassword);
+            Db.VaultCredentials.Add(NewCred);
+            await Db.SaveChangesAsync();
+            CloseModal();
+            await LoadCredentialsAsync();
+            State.ShowNotification("تم تشفير وحفظ بيانات الاعتماد في الخزنة بنجاح");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task DeleteCredential(VaultCredential cred)
     {
-        Db.VaultCredentials.Remove(cred);
-        await Db.SaveChangesAsync();
-        await LoadCredentialsAsync();
-        State.ShowNotification("تم حذف الحساب من الخزنة");
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteCredId = null;
+        try
+        {
+            Db.VaultCredentials.Remove(cred);
+            await Db.SaveChangesAsync();
+            await LoadCredentialsAsync();
+            State.ShowNotification("تم حذف الحساب من الخزنة");
+        }
+        finally { IsBusy = false; }
     }
 }

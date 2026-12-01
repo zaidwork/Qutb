@@ -1,0 +1,817 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using AgencyManager.Core.Common;
+using AgencyManager.Core.Enums;
+using AgencyManager.Core.Interfaces;
+using AgencyManager.Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgencyManager.Infrastructure.Services;
+
+public sealed class GitHubUpdateManifest
+{
+    [JsonPropertyName("version")] public string Version { get; set; } = string.Empty;
+    [JsonPropertyName("tag")] public string Tag { get; set; } = string.Empty;
+    [JsonPropertyName("release_notes")] public string ReleaseNotes { get; set; } = string.Empty;
+    [JsonPropertyName("package_file")] public string PackageFileName { get; set; } = string.Empty;
+    [JsonPropertyName("sha256")] public string PackageSha256 { get; set; } = string.Empty;
+    [JsonPropertyName("package_type")] public string PackageType { get; set; } = "zip"; // zip | installer
+    [JsonPropertyName("entry_executable")] public string EntryExecutable { get; set; } = "AgencyManager.Desktop.exe";
+    [JsonPropertyName("mandatory")] public bool Mandatory { get; set; }
+    [JsonPropertyName("published_at_utc")] public DateTime? PublishedAtUtc { get; set; }
+}
+
+public sealed record UpdateCheckResult(
+    bool Ok,
+    bool UpdateAvailable,
+    string CurrentVersion,
+    string LatestVersion,
+    string ReleaseTag,
+    string ReleaseTitle,
+    string ReleaseNotes,
+    string HtmlReleaseUrl,
+    string DownloadUrl,
+    string ExpectedSha256,
+    string PackageFileName,
+    string PackageType,
+    string EntryExecutable,
+    long SizeBytes,
+    bool IsMandatory,
+    string Message,
+    string? ErrorDetail = null);
+
+public sealed record UpdateProgressInfo(
+    string StageArabic,
+    int Percent,
+    long BytesDownloaded,
+    long TotalBytes);
+
+public sealed record UpdateStageResult(
+    bool Success,
+    string Message,
+    string? StagedPackagePath = null,
+    string? ExtractedDir = null,
+    string? UpdaterScriptPath = null,
+    string? BackupFilePath = null,
+    string? EntryExecutable = null);
+
+/// <summary>
+/// محرك التحديثات الذرّي الكامل المرتبط بـ GitHub Releases (zaidwork/Qutb):
+/// - يدعم التحديثات الصغيرة والضخمة (استبدال كامل حزمة التشغيل 100% عند إعادة التشغيل).
+/// - يتحقق إلزامياً من نطاقات GitHub HTTPS الرسمية ومن بصمة SHA-256 بوقت ثابت.
+/// - يمنع ثغرات Zip Slip و Zip Bombs عند فك الضغط.
+/// - يأخذ نسخة احتياطية مشفّرة للبيانات قبل التبديل، ويدعم الاستعادة التلقائية (Auto-Rollback) إذا فشل الإقلاع.
+/// </summary>
+public sealed class GitHubAutoUpdateService : IDisposable
+{
+    private const long MaxPackageBytes = 1024L * 1024L * 1024L;       // 1 GB max download
+    private const long MaxUncompressedBytes = 2L * 1024L * 1024L * 1024L; // 2 GB max extracted (Zip Bomb guard)
+
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private static readonly Regex SemVerRegex = new(@"^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?", RegexOptions.Compiled);
+    private static readonly Regex Sha256HexRegex = new(@"^[0-9a-fA-F]{64}$", RegexOptions.Compiled);
+    private static readonly Regex RepoSegmentRegex = new(@"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$", RegexOptions.Compiled);
+
+    private static readonly HashSet<string> ExactAllowedHosts = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "raw.githubusercontent.com",
+        "codeload.github.com",
+        "uploads.github.com"
+    };
+
+    private readonly HttpClient _http;
+    private readonly bool _ownsHttp;
+    private readonly ISecurityService? _security;
+    private readonly SecurityStorageOptions? _storageOptions;
+    private readonly SecurityAuditService? _auditSvc;
+    private bool _disposed;
+
+    public UpdateCheckResult? LastCheckResult { get; private set; }
+    public event Action<UpdateCheckResult>? OnUpdateAvailable;
+
+    public GitHubAutoUpdateService(
+        ISecurityService? security = null,
+        SecurityStorageOptions? storageOptions = null,
+        SecurityAuditService? auditSvc = null,
+        HttpClient? httpClient = null)
+    {
+        _security = security;
+        _storageOptions = storageOptions;
+        _auditSvc = auditSvc;
+        _ownsHttp = httpClient == null;
+        _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+        if (!_http.DefaultRequestHeaders.UserAgent.Any())
+        {
+            _http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Qutb-AutoUpdater", AppVersionInfo.GetCurrentVersion()));
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_ownsHttp) _http.Dispose();
+        GC.SuppressFinalize(this);
+    }
+
+    // =========================================================================
+    // Security & SemVer Primitives
+    // =========================================================================
+
+    public static bool IsAllowedGitHubUrl(string? rawUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        if (!Uri.TryCreate(rawUrl.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+
+        var host = uri.Host.Trim().ToLowerInvariant();
+        if (ExactAllowedHosts.Contains(host)) return true;
+        return host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool TryParseOwnerRepo(string? input, out string owner, out string repo)
+    {
+        owner = AppVersionInfo.DefaultGitHubOwner;
+        repo = AppVersionInfo.DefaultGitHubRepo;
+        if (string.IsNullOrWhiteSpace(input)) return true;
+
+        var clean = input.Trim();
+        if (Uri.TryCreate(clean, UriKind.Absolute, out var uri) &&
+            uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = uri.AbsolutePath.Trim('/');
+        }
+        if (clean.EndsWith(".git", StringComparison.OrdinalIgnoreCase))
+        {
+            clean = clean[..^4];
+        }
+
+        var parts = clean.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return false;
+        if (!RepoSegmentRegex.IsMatch(parts[0]) || !RepoSegmentRegex.IsMatch(parts[1])) return false;
+
+        owner = parts[0];
+        repo = parts[1];
+        return true;
+    }
+
+    /// <summary>
+    /// مقارنة دلالية للإصدارات: يعيد قيمة موجبة إذا كان candidate أحدث من current.
+    /// </summary>
+    public static int CompareSemVer(string? current, string? candidate)
+    {
+        var c1 = ParseSemVerTuple(current);
+        var c2 = ParseSemVerTuple(candidate);
+        int cmp = c2.Major.CompareTo(c1.Major);
+        if (cmp != 0) return cmp;
+        cmp = c2.Minor.CompareTo(c1.Minor);
+        if (cmp != 0) return cmp;
+        return c2.Patch.CompareTo(c1.Patch);
+    }
+
+    private static (int Major, int Minor, int Patch) ParseSemVerTuple(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return (0, 0, 0);
+        var m = SemVerRegex.Match(raw.Trim());
+        if (!m.Success) return (0, 0, 0);
+        int.TryParse(m.Groups[1].Value, out var maj);
+        int.TryParse(m.Groups[2].Success ? m.Groups[2].Value : "0", out var min);
+        int.TryParse(m.Groups[3].Success ? m.Groups[3].Value : "0", out var pat);
+        return (maj, min, pat);
+    }
+
+    public static async Task<string> ComputeFileSha256Async(string filePath, CancellationToken ct = default)
+    {
+        await using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
+        var hash = await SHA256.HashDataAsync(fs, ct);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    public static bool VerifySha256ConstantTime(string? actualHex, string? expectedHex)
+    {
+        if (string.IsNullOrWhiteSpace(actualHex) || string.IsNullOrWhiteSpace(expectedHex)) return false;
+        var a = actualHex.Trim().ToLowerInvariant();
+        var b = expectedHex.Trim().ToLowerInvariant();
+        if (!Sha256HexRegex.IsMatch(a) || !Sha256HexRegex.IsMatch(b)) return false;
+        return CryptographicOperations.FixedTimeEquals(Encoding.ASCII.GetBytes(a), Encoding.ASCII.GetBytes(b));
+    }
+
+    public static string SanitizeExecutableName(string? rawName, string fallback = "AgencyManager.Desktop.exe")
+    {
+        var name = Path.GetFileName((rawName ?? string.Empty).Trim());
+        if (string.IsNullOrWhiteSpace(name) ||
+            !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            name.Contains("..", StringComparison.Ordinal) ||
+            name.IndexOfAny(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) >= 0)
+        {
+            return fallback;
+        }
+        return name;
+    }
+
+    /// <summary>
+    /// فك ضغط آمن مع حظر كامل لهجمات Zip Slip و Zip Bomb.
+    /// </summary>
+    public static void ExtractZipSafely(string zipPath, string destinationDir, long maxTotalBytes = MaxUncompressedBytes)
+    {
+        if (!File.Exists(zipPath)) throw new FileNotFoundException("ملف التحديث المضغوط غير موجود.", zipPath);
+        Directory.CreateDirectory(destinationDir);
+        var fullDestRoot = Path.GetFullPath(destinationDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                           + Path.DirectorySeparatorChar;
+
+        long totalExtracted = 0;
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.FullName)) continue;
+
+            var normalizedEntry = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
+            if (Path.IsPathRooted(normalizedEntry))
+                throw new InvalidOperationException($"تم حظر مسار غير آمن داخل حزمة التحديث: {entry.FullName}");
+
+            var targetPath = Path.GetFullPath(Path.Combine(destinationDir, normalizedEntry));
+            if (!targetPath.StartsWith(fullDestRoot, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"تم رصد محاولة اختراق مسار (Zip Slip) وحظرها: {entry.FullName}");
+
+            if (entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\'))
+            {
+                Directory.CreateDirectory(targetPath);
+                continue;
+            }
+
+            var parentDir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrWhiteSpace(parentDir)) Directory.CreateDirectory(parentDir);
+
+            using var inStream = entry.Open();
+            using var outStream = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+            var buffer = new byte[65536];
+            int read;
+            while ((read = inStream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                totalExtracted += read;
+                if (totalExtracted > maxTotalBytes)
+                    throw new InvalidOperationException("تم إيقاف فك الضغط: تجاوز حجم حزمة التحديث الحد الأمني المسموح (Zip Bomb Guard).");
+                outStream.Write(buffer, 0, read);
+            }
+        }
+    }
+
+    // =========================================================================
+    // 1. Check GitHub Releases API
+    // =========================================================================
+
+    public async Task<UpdateCheckResult> CheckForUpdatesAsync(
+        string? repoOwnerOrSlug = null,
+        string? repoName = null,
+        string? currentVersionOverride = null,
+        CancellationToken ct = default)
+    {
+        var currentVersion = string.IsNullOrWhiteSpace(currentVersionOverride)
+            ? AppVersionInfo.GetCurrentVersion()
+            : currentVersionOverride.Trim();
+
+        string owner;
+        string repo;
+        if (!string.IsNullOrWhiteSpace(repoOwnerOrSlug) && string.IsNullOrWhiteSpace(repoName))
+        {
+            if (!TryParseOwnerRepo(repoOwnerOrSlug, out owner, out repo))
+            {
+                return FailCheck(currentVersion, "صيغة عنوان مستودع GitHub غير صالحة (استخدم owner/repo مثل zaidwork/Qutb).");
+            }
+        }
+        else
+        {
+            owner = string.IsNullOrWhiteSpace(repoOwnerOrSlug) ? AppVersionInfo.DefaultGitHubOwner : repoOwnerOrSlug.Trim();
+            repo = string.IsNullOrWhiteSpace(repoName) ? AppVersionInfo.DefaultGitHubRepo : repoName.Trim();
+            if (!RepoSegmentRegex.IsMatch(owner) || !RepoSegmentRegex.IsMatch(repo))
+            {
+                return FailCheck(currentVersion, "اسم المالك أو المستودع في GitHub غير صالح.");
+            }
+        }
+
+        var apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/latest";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+            using var resp = await _http.SendAsync(req, ct);
+
+            if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                var noRel = new UpdateCheckResult(
+                    Ok: true,
+                    UpdateAvailable: false,
+                    CurrentVersion: currentVersion,
+                    LatestVersion: currentVersion,
+                    ReleaseTag: $"v{currentVersion}",
+                    ReleaseTitle: "لا توجد إصدارات منشورة بعد",
+                    ReleaseNotes: $"المستودع {owner}/{repo} متصل بنجاح، ولم يُنشر عليه أي Release بعد. عند نشر أول إصدار سيظهر التحديث تلقائياً هنا.",
+                    HtmlReleaseUrl: $"https://github.com/{owner}/{repo}/releases",
+                    DownloadUrl: string.Empty,
+                    ExpectedSha256: string.Empty,
+                    PackageFileName: string.Empty,
+                    PackageType: "zip",
+                    EntryExecutable: "AgencyManager.Desktop.exe",
+                    SizeBytes: 0,
+                    IsMandatory: false,
+                    Message: $"أنت على أحدث إصدار متاح (v{currentVersion}) — لم يُنشر Release أحدث بعد على {owner}/{repo}.");
+                LastCheckResult = noRel;
+                return noRel;
+            }
+
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return FailCheck(currentVersion, $"تعذر الاتصال بـ GitHub Releases (HTTP {(int)resp.StatusCode}).", body);
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var tag = root.TryGetProperty("tag_name", out var tagEl) ? tagEl.GetString()?.Trim() ?? "" : "";
+            var releaseTitle = root.TryGetProperty("name", out var nameEl) ? nameEl.GetString()?.Trim() ?? tag : tag;
+            var releaseNotes = root.TryGetProperty("body", out var bodyEl) ? bodyEl.GetString()?.Trim() ?? "" : "";
+            var htmlUrl = root.TryGetProperty("html_url", out var htmlEl) ? htmlEl.GetString()?.Trim() ?? $"https://github.com/{owner}/{repo}/releases" : $"https://github.com/{owner}/{repo}/releases";
+
+            var assets = new List<(string Name, string DownloadUrl, long Size)>();
+            if (root.TryGetProperty("assets", out var assetsEl) && assetsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var a in assetsEl.EnumerateArray())
+                {
+                    var aName = a.TryGetProperty("name", out var an) ? an.GetString()?.Trim() ?? "" : "";
+                    var aUrl = a.TryGetProperty("browser_download_url", out var au) ? au.GetString()?.Trim() ?? "" : "";
+                    var aSize = a.TryGetProperty("size", out var asz) && asz.TryGetInt64(out var s) ? s : 0L;
+                    if (!string.IsNullOrWhiteSpace(aName) && IsAllowedGitHubUrl(aUrl))
+                    {
+                        assets.Add((aName, aUrl, aSize));
+                    }
+                }
+            }
+
+            // 1) البحث عن update-manifest.json الموثّق داخل الإصدار
+            GitHubUpdateManifest? manifest = null;
+            var manifestAsset = assets.FirstOrDefault(a =>
+                a.Name.Equals("update-manifest.json", StringComparison.OrdinalIgnoreCase) ||
+                a.Name.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+
+            if (!string.IsNullOrWhiteSpace(manifestAsset.DownloadUrl))
+            {
+                try
+                {
+                    var mJson = await DownloadTextFromGitHubAsync(manifestAsset.DownloadUrl, ct);
+                    manifest = JsonSerializer.Deserialize<GitHubUpdateManifest>(mJson, JsonOpts);
+                }
+                catch { }
+            }
+
+            var latestVersion = !string.IsNullOrWhiteSpace(manifest?.Version)
+                ? manifest.Version.Trim().TrimStart('v', 'V')
+                : tag.TrimStart('v', 'V');
+
+            // 2) اختيار ملف حزمة التحديث (.zip أولاً للاستبدال الذرّي الكامل، ثم .exe installer)
+            (string Name, string DownloadUrl, long Size) pkgAsset = default;
+            if (!string.IsNullOrWhiteSpace(manifest?.PackageFileName))
+            {
+                pkgAsset = assets.FirstOrDefault(a => a.Name.Equals(manifest.PackageFileName, StringComparison.OrdinalIgnoreCase));
+            }
+            if (string.IsNullOrWhiteSpace(pkgAsset.DownloadUrl))
+            {
+                pkgAsset = assets.FirstOrDefault(a => a.Name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) && !a.Name.Contains("WebPortal", StringComparison.OrdinalIgnoreCase));
+            }
+            if (string.IsNullOrWhiteSpace(pkgAsset.DownloadUrl))
+            {
+                pkgAsset = assets.FirstOrDefault(a => a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
+            }
+
+            // 3) استخراج SHA-256 من المانيفيست أو من ملف .sha256 / SHA256SUMS.txt
+            var expectedSha = manifest?.PackageSha256?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(expectedSha) && !string.IsNullOrWhiteSpace(pkgAsset.Name))
+            {
+                var shaAsset = assets.FirstOrDefault(a =>
+                    a.Name.Equals($"{pkgAsset.Name}.sha256", StringComparison.OrdinalIgnoreCase) ||
+                    a.Name.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(shaAsset.DownloadUrl))
+                {
+                    try
+                    {
+                        var shaText = await DownloadTextFromGitHubAsync(shaAsset.DownloadUrl, ct);
+                        expectedSha = ExtractSha256ForFile(shaText, pkgAsset.Name);
+                    }
+                    catch { }
+                }
+            }
+
+            var pkgType = !string.IsNullOrWhiteSpace(manifest?.PackageType)
+                ? manifest.PackageType.Trim().ToLowerInvariant()
+                : (pkgAsset.Name?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true ? "installer" : "zip");
+
+            var entryExe = SanitizeExecutableName(manifest?.EntryExecutable);
+            var isNewer = CompareSemVer(currentVersion, latestVersion) > 0;
+            var hasPackage = !string.IsNullOrWhiteSpace(pkgAsset.DownloadUrl);
+            var finalNotes = !string.IsNullOrWhiteSpace(releaseNotes) ? releaseNotes : (manifest?.ReleaseNotes ?? "");
+
+            var result = new UpdateCheckResult(
+                Ok: true,
+                UpdateAvailable: isNewer && hasPackage,
+                CurrentVersion: currentVersion,
+                LatestVersion: string.IsNullOrWhiteSpace(latestVersion) ? currentVersion : latestVersion,
+                ReleaseTag: tag,
+                ReleaseTitle: string.IsNullOrWhiteSpace(releaseTitle) ? $"الإصدار {latestVersion}" : releaseTitle,
+                ReleaseNotes: finalNotes,
+                HtmlReleaseUrl: htmlUrl,
+                DownloadUrl: pkgAsset.DownloadUrl ?? string.Empty,
+                ExpectedSha256: expectedSha,
+                PackageFileName: pkgAsset.Name ?? string.Empty,
+                PackageType: pkgType,
+                EntryExecutable: entryExe,
+                SizeBytes: pkgAsset.Size,
+                IsMandatory: manifest?.Mandatory ?? false,
+                Message: isNewer && hasPackage
+                    ? $"يتوفر تحديث جديد v{latestVersion} جاهز للتنزيل والتطبيق (الإصدار الحالي v{currentVersion})."
+                    : isNewer
+                        ? $"تم رصد الإصدار v{latestVersion} على GitHub لكن لم تُرفع حزمة التشغيل (.zip/.exe) بعد."
+                        : $"النظام محدّث بالكامل على أحدث إصدار (v{currentVersion}).");
+
+            LastCheckResult = result;
+            if (result.UpdateAvailable)
+            {
+                OnUpdateAvailable?.Invoke(result);
+            }
+            return result;
+        }
+        catch (Exception ex)
+        {
+            return FailCheck(currentVersion, $"تعذر التحقق من التحديثات حالياً: {ex.Message}", ex.Message);
+        }
+    }
+
+    private async Task<string> DownloadTextFromGitHubAsync(string url, CancellationToken ct)
+    {
+        if (!IsAllowedGitHubUrl(url))
+            throw new InvalidOperationException("URL outside GitHub allowlist.");
+        using var resp = await _http.GetAsync(url, HttpCompletionOption.ResponseContentRead, ct);
+        resp.EnsureSuccessStatusCode();
+        var finalUri = resp.RequestMessage?.RequestUri?.AbsoluteUri;
+        if (!string.IsNullOrWhiteSpace(finalUri) && !IsAllowedGitHubUrl(finalUri))
+            throw new InvalidOperationException("Redirected URL outside GitHub allowlist.");
+        return (await resp.Content.ReadAsStringAsync(ct)).TrimStart('\uFEFF');
+    }
+
+    public static string ExtractSha256ForFile(string rawSumsText, string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(rawSumsText)) return string.Empty;
+        foreach (var line in rawSumsText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            var trimmed = line.Trim().TrimStart('\uFEFF');
+            if (Sha256HexRegex.IsMatch(trimmed)) return trimmed.ToLowerInvariant();
+            var parts = Regex.Split(trimmed, @"\s+");
+            if (parts.Length >= 2 && Sha256HexRegex.IsMatch(parts[0]) &&
+                (string.IsNullOrWhiteSpace(fileName) || parts[^1].TrimStart('*').Equals(fileName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return parts[0].ToLowerInvariant();
+            }
+        }
+        return string.Empty;
+    }
+
+    // =========================================================================
+    // 2. Download, Verify SHA-256, Safety DB Backup & Stage Atomic Swapper
+    // =========================================================================
+
+    public async Task<UpdateStageResult> DownloadAndStageUpdateAsync(
+        UpdateCheckResult check,
+        string? targetAppDirOverride = null,
+        IProgress<UpdateProgressInfo>? progress = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        if (!check.UpdateAvailable || !IsAllowedGitHubUrl(check.DownloadUrl))
+        {
+            return new UpdateStageResult(false, "رابط التحديث غير صالح أو خارج نطاقات GitHub HTTPS المسموحة.");
+        }
+
+        if (!Sha256HexRegex.IsMatch((check.ExpectedSha256 ?? string.Empty).Trim()))
+        {
+            return new UpdateStageResult(false, "تم رفض التحديث أمنياً: ملف التحديث لا يحتوي على بصمة تحقق SHA-256 صالحة (update-manifest.json أو .sha256).");
+        }
+
+        var rootDataDir = _storageOptions?.PrimaryDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "VividPulse");
+        var updatesDir = Path.Combine(rootDataDir, "updates");
+        var safeVersionTag = Regex.Replace(check.LatestVersion, @"[^a-zA-Z0-9._-]", "_");
+        var stageDir = Path.Combine(updatesDir, $"stage_{safeVersionTag}_{DateTime.UtcNow:yyyyMMddHHmmss}");
+        Directory.CreateDirectory(stageDir);
+
+        // 1) أخذ نسخة احتياطية مشفّرة لقاعدة البيانات قبل التحديث
+        string? backupPath = null;
+        progress?.Report(new UpdateProgressInfo("تأمين نسخة احتياطية مشفّرة لقاعدة البيانات...", 5, 0, check.SizeBytes));
+        if (_security != null && !string.IsNullOrWhiteSpace(_storageOptions?.SqliteDbPath) && File.Exists(_storageOptions.SqliteDbPath))
+        {
+            try
+            {
+                SqliteDurabilityHelper.CheckpointWal(_storageOptions.SqliteDbPath, truncate: false);
+                var dbOpts = new DbContextOptionsBuilder<AppDbContext>()
+                    .UseSqlite($"Data Source={_storageOptions.SqliteDbPath}")
+                    .Options;
+                using var tmpDb = new AppDbContext(dbOpts);
+                var bkSvc = new BackupService(tmpDb);
+                backupPath = bkSvc.CreateEncryptedBackup(rootDataDir, _security, _storageOptions.SqliteDbPath, "pre_update_");
+            }
+            catch (Exception bkEx)
+            {
+                _auditSvc?.LogEvent("PreUpdateBackupWarning", "AutoUpdater", RoleType.Admin, $"Warning={bkEx.Message}", "Warning");
+            }
+        }
+
+        // 2) تنزيل الحزمة من GitHub HTTPS مع شريط تقدم وحد أقصى للحجم
+        var safeFileName = Path.GetFileName(string.IsNullOrWhiteSpace(check.PackageFileName) ? "update_package.zip" : check.PackageFileName);
+        var downloadedPath = Path.Combine(stageDir, safeFileName);
+        progress?.Report(new UpdateProgressInfo($"جاري تنزيل الإصدار v{check.LatestVersion} من GitHub...", 10, 0, check.SizeBytes));
+
+        using (var resp = await _http.GetAsync(check.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
+        {
+            if (!resp.IsSuccessStatusCode)
+            {
+                return new UpdateStageResult(false, $"فشل تنزيل حزمة التحديث (HTTP {(int)resp.StatusCode}).");
+            }
+            // التحقق أيضاً من الرابط النهائي بعد أي Redirect من GitHub
+            var finalUri = resp.RequestMessage?.RequestUri?.AbsoluteUri;
+            if (!string.IsNullOrWhiteSpace(finalUri) && !IsAllowedGitHubUrl(finalUri))
+            {
+                return new UpdateStageResult(false, "تم حظر التحديث: تحوّل رابط التنزيل إلى نطاق غير معتمد خارج GitHub.");
+            }
+
+            var total = resp.Content.Headers.ContentLength ?? check.SizeBytes;
+            if (total > MaxPackageBytes)
+            {
+                return new UpdateStageResult(false, "حجم حزمة التحديث يتجاوز الحد الأمني الأقصى (1 جيجابايت).");
+            }
+
+            await using var netStream = await resp.Content.ReadAsStreamAsync(ct);
+            await using var outFs = new FileStream(downloadedPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
+            var buffer = new byte[65536];
+            long received = 0;
+            int read;
+            while ((read = await netStream.ReadAsync(buffer, ct)) > 0)
+            {
+                received += read;
+                if (received > MaxPackageBytes)
+                {
+                    outFs.Close();
+                    try { File.Delete(downloadedPath); } catch { }
+                    return new UpdateStageResult(false, "تم إيقاف التنزيل لتجاوز الحد الأقصى الآمن للحجم.");
+                }
+                await outFs.WriteAsync(buffer.AsMemory(0, read), ct);
+                var pct = total > 0 ? Math.Clamp(10 + (int)(received * 65L / total), 10, 75) : 45;
+                progress?.Report(new UpdateProgressInfo($"جاري التنزيل... ({received / 1024 / 1024:0.0} MB)", pct, received, total));
+            }
+        }
+
+        // 3) التحقق الإلزامي من بصمة SHA-256 بوقت ثابت
+        progress?.Report(new UpdateProgressInfo("التحقق التشفيري من سلامة الحزمة (SHA-256)...", 80, check.SizeBytes, check.SizeBytes));
+        var actualSha = await ComputeFileSha256Async(downloadedPath, ct);
+        if (!VerifySha256ConstantTime(actualSha, check.ExpectedSha256))
+        {
+            try { File.Delete(downloadedPath); } catch { }
+            _auditSvc?.LogEvent("UpdateHashMismatch", "AutoUpdater", RoleType.Admin, $"Expected={check.ExpectedSha256} Actual={actualSha}", "Critical");
+            return new UpdateStageResult(false, "فشل التحقق التشفيري SHA-256! تم حذف الحزمة تلقائياً حمايةً لجهازك.");
+        }
+
+        // 4) فك الضغط الآمن (في حالة ZIP) وتوليد سكريبت التبديل الذرّي الخارجي مع Auto-Rollback
+        var targetAppDir = string.IsNullOrWhiteSpace(targetAppDirOverride)
+            ? AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            : Path.GetFullPath(targetAppDirOverride).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        string? extractedDir = null;
+        string resolvedEntryExe = SanitizeExecutableName(check.EntryExecutable);
+
+        if (check.PackageType.Equals("zip", StringComparison.OrdinalIgnoreCase) ||
+            downloadedPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            progress?.Report(new UpdateProgressInfo("فك ضغط الحزمة والتحقق من مسارات الملفات...", 88, check.SizeBytes, check.SizeBytes));
+            extractedDir = Path.Combine(stageDir, "payload");
+            ExtractZipSafely(downloadedPath, extractedDir);
+
+            // إذا كان داخل الـ ZIP مجلد جذر وحيد يحتوي الملفات، نستخدمه تلقائياً
+            var topDirs = Directory.GetDirectories(extractedDir);
+            var topFiles = Directory.GetFiles(extractedDir);
+            if (topFiles.Length == 0 && topDirs.Length == 1)
+            {
+                extractedDir = topDirs[0];
+            }
+
+            if (!File.Exists(Path.Combine(extractedDir, resolvedEntryExe)))
+            {
+                var firstExe = Directory.GetFiles(extractedDir, "*.exe", SearchOption.TopDirectoryOnly).FirstOrDefault();
+                if (firstExe == null)
+                {
+                    return new UpdateStageResult(false, $"حزمة التحديث لا تحتوي على ملف تنفيذي (.exe) صالح في جذر الحزمة.");
+                }
+                resolvedEntryExe = Path.GetFileName(firstExe);
+            }
+        }
+
+        progress?.Report(new UpdateProgressInfo("تجهيز مُبدّل الإصدار الذرّي مع الحماية والتراجع التلقائي...", 95, check.SizeBytes, check.SizeBytes));
+        var scriptPath = Path.Combine(stageDir, "apply_update.ps1");
+        var logPath = Path.Combine(rootDataDir, "logs", "updater.log");
+        var backupAppDir = Path.Combine(updatesDir, $"_prev_backup_{DateTime.UtcNow:yyyyMMddHHmmss}");
+        var prevExeCandidate = Directory.Exists(targetAppDir)
+            ? Directory.GetFiles(targetAppDir, "*.exe", SearchOption.TopDirectoryOnly).Select(Path.GetFileName).FirstOrDefault()
+            : null;
+        var rollbackExe = SanitizeExecutableName(prevExeCandidate ?? Path.GetFileName(Environment.ProcessPath));
+        var scriptContent = BuildAtomicUpdaterScript(
+            currentPid: Environment.ProcessId,
+            targetAppDir: targetAppDir,
+            backupAppDir: backupAppDir,
+            packageType: check.PackageType,
+            extractedDir: extractedDir ?? string.Empty,
+            installerPath: downloadedPath,
+            entryExecutable: resolvedEntryExe,
+            logPath: logPath,
+            rollbackExecutable: rollbackExe);
+
+        File.WriteAllText(scriptPath, scriptContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        _auditSvc?.LogEvent("UpdateStaged", "AutoUpdater", RoleType.Admin, $"Staged v{check.LatestVersion} SHA256={actualSha[..12]}...", "Info");
+
+        progress?.Report(new UpdateProgressInfo("التحديث جاهز للتطبيق وإعادة التشغيل!", 100, check.SizeBytes, check.SizeBytes));
+        return new UpdateStageResult(
+            Success: true,
+            Message: $"تم تنزيل التحديث v{check.LatestVersion} والتحقق من سلامته بنجاح — جاهز للتبديل وإعادة التشغيل!",
+            StagedPackagePath: downloadedPath,
+            ExtractedDir: extractedDir,
+            UpdaterScriptPath: scriptPath,
+            BackupFilePath: backupPath,
+            EntryExecutable: resolvedEntryExe);
+    }
+
+    public static string BuildAtomicUpdaterScript(
+        int currentPid,
+        string targetAppDir,
+        string backupAppDir,
+        string packageType,
+        string extractedDir,
+        string installerPath,
+        string entryExecutable,
+        string logPath,
+        string rollbackExecutable = "AgencyManager.Desktop.exe")
+    {
+        static string PsEsc(string s) => s.Replace("'", "''");
+        var isInstaller = packageType.Equals("installer", StringComparison.OrdinalIgnoreCase);
+        var safeRollbackExe = SanitizeExecutableName(rollbackExecutable);
+
+        return $@"
+$ErrorActionPreference = 'Stop'
+$logPath = '{PsEsc(logPath)}'
+$logDir = Split-Path -Parent $logPath
+if (-not (Test-Path $logDir)) {{ New-Item -ItemType Directory -Path $logDir -Force | Out-Null }}
+function Write-Log([string]$msg) {{
+    $ts = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+    Add-Content -Path $logPath -Value ""[$ts] $msg"" -Encoding UTF8
+}}
+
+$targetDir = '{PsEsc(targetAppDir)}'
+$backupDir = '{PsEsc(backupAppDir)}'
+$extractedDir = '{PsEsc(extractedDir)}'
+$installerPath = '{PsEsc(installerPath)}'
+$entryExe = '{PsEsc(entryExecutable)}'
+$rollbackExe = '{PsEsc(safeRollbackExe)}'
+$oldPid = {currentPid}
+
+$protectedExtensions = @('.db', '.db-wal', '.db-shm', '.key', '.agb', '.agbp')
+$protectedDirs = @('updates', 'backups', 'logs')
+
+Write-Log ""Starting Qutb Atomic Update (PID=$oldPid, Type={PsEsc(packageType)}, Entry=$entryExe)""
+
+# 1. انتظار إغلاق التطبيق الرئيسي بأمان
+for ($i = 0; $i -lt 60; $i++) {{
+    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
+    Start-Sleep -Milliseconds 500
+}}
+Start-Sleep -Milliseconds 700
+
+try {{
+    if ({(isInstaller ? "$true" : "$false")}) {{
+        Write-Log ""Running silent installer: $installerPath""
+        $p = Start-Process -FilePath $installerPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS' -Wait -PassThru
+        Write-Log ""Installer exited with code $($p.ExitCode)""
+        $launchPath = Join-Path $targetDir $entryExe
+        if (Test-Path $launchPath) {{
+            Start-Process -FilePath $launchPath -WorkingDirectory $targetDir
+        }}
+        exit 0
+    }}
+
+    if (-not (Test-Path $targetDir)) {{ New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }}
+
+    # 2. حفظ نسخة احتياطية كاملة من ملفات الإصدار السابق للتراجع التلقائي
+    New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
+    Get-ChildItem -Path $targetDir -Force | Where-Object {{ $_.FullName -ne $backupDir -and ($_.Name -notin $protectedDirs) }} | ForEach-Object {{
+        Copy-Item -Path $_.FullName -Destination (Join-Path $backupDir $_.Name) -Recurse -Force
+    }}
+    Write-Log ""Backed up previous app binaries to $backupDir""
+
+    # 3. مسح الملفات القديمة واستبدالها بالكامل بحزمة الإصدار الجديد (يدعم تغييراً جذرياً 100% مع حماية أي ملفات بيانات محلية)
+    Get-ChildItem -Path $targetDir -Force | Where-Object {{ ($_.Extension -notin $protectedExtensions) -and ($_.Name -notin $protectedDirs) -and ($_.FullName -ne $backupDir) }} | ForEach-Object {{
+        Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }}
+    Get-ChildItem -Path $extractedDir -Force | ForEach-Object {{
+        Copy-Item -Path $_.FullName -Destination (Join-Path $targetDir $_.Name) -Recurse -Force
+    }}
+    Write-Log ""Deployed new payload to $targetDir""
+
+    # 4. تشغيل الإصدار الجديد + فحص صحة الإقلاع مع Auto-Rollback عند الانهيار الفوري
+    $launchPath = Join-Path $targetDir $entryExe
+    if (-not (Test-Path $launchPath)) {{
+        throw ""Entry executable missing after swap: $launchPath""
+    }}
+    $newProc = Start-Process -FilePath $launchPath -WorkingDirectory $targetDir -PassThru
+    Start-Sleep -Seconds 4
+    if ($newProc.HasExited -and $newProc.ExitCode -ne 0) {{
+        throw ""New version crashed immediately with exit code $($newProc.ExitCode)""
+    }}
+    Write-Log ""Update succeeded cleanly! New process PID=$($newProc.Id)""
+}}
+catch {{
+    Write-Log ""UPDATE FAILED: $($_.Exception.Message) — Triggering Automatic Rollback!""
+    if (Test-Path $backupDir) {{
+        Get-ChildItem -Path $targetDir -Force | Where-Object {{ ($_.Extension -notin $protectedExtensions) -and ($_.Name -notin $protectedDirs) -and ($_.FullName -ne $backupDir) }} | ForEach-Object {{
+            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }}
+        Get-ChildItem -Path $backupDir -Force | ForEach-Object {{
+            Copy-Item -Path $_.FullName -Destination (Join-Path $targetDir $_.Name) -Recurse -Force
+        }}
+        $fallbackExe = Join-Path $targetDir $rollbackExe
+        if (Test-Path $fallbackExe) {{
+            Start-Process -FilePath $fallbackExe -WorkingDirectory $targetDir
+        }}
+        Write-Log ""Rollback completed successfully.""
+    }}
+}}
+";
+    }
+
+    public static bool CanWriteDirectory(string dirPath)
+    {
+        try
+        {
+            var probe = Path.Combine(dirPath, $".write_probe_{Guid.NewGuid():N}");
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool LaunchStagedUpdaterAndExit(UpdateStageResult staged, Action? requestAppShutdown = null)
+    {
+        if (!staged.Success || string.IsNullOrWhiteSpace(staged.UpdaterScriptPath) || !File.Exists(staged.UpdaterScriptPath))
+            return false;
+
+        var appDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var needsElevation = !CanWriteDirectory(appDir);
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = "powershell.exe",
+            Arguments = $"-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{staged.UpdaterScriptPath}\"",
+            UseShellExecute = true,
+            WindowStyle = ProcessWindowStyle.Hidden
+        };
+        if (needsElevation)
+        {
+            psi.Verb = "runas";
+        }
+
+        try
+        {
+            Process.Start(psi);
+            requestAppShutdown?.Invoke();
+            return true;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // رفض المستخدم نافذة صلاحية المسؤول (UAC)
+            return false;
+        }
+    }
+
+    private static UpdateCheckResult FailCheck(string currentVersion, string message, string? detail = null) =>
+        new(false, false, currentVersion, currentVersion, "", "", "", "", "", "", "", "zip", "AgencyManager.Desktop.exe", 0, false, message, detail);
+}

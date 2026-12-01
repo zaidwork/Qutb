@@ -1,15 +1,16 @@
+@using AgencyManager.Core.Services
 @inject AppDbContext Db
 @inject AppState State
+@implements IDisposable
 
-<!-- شبكة بطاقات الإحصائيات المالية الموزونة (4 بطاقات متكاملة) -->
+<!-- 1. شبكة بطاقات المؤشرات المالية التفاعلية بنظام أبل (Apple KPI Grid) -->
 <div class="kpi-grid">
-    <!-- إجمالي تكاليف الاشتراكات الشهرية -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => ActiveTab = "subscriptions")">
         <div class="kpi-info">
-            <div class="kpi-label">تكلفة الاشتراكات الشهرية للأدوات</div>
+            <div class="kpi-label">تكلفة الاشتراكات الشهرية</div>
             <div class="kpi-value blue">@CurrencyHelper.FormatIls(MonthlySubscriptionsTotal)</div>
             <div class="kpi-subtext">
-                <span>أدوبي، فيجما، سيرفرات، أدوات AI</span>
+                <span>@Subscriptions.Count(s => s.IsActive) اشتراكات نشطة (@UrgentRenewalsCount عاجلة)</span>
             </div>
         </div>
         <div class="kpi-icon-badge blue">
@@ -20,13 +21,12 @@
         </div>
     </div>
 
-    <!-- إجمالي مستحقات ورواتب الفريق -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => ActiveTab = "payroll")">
         <div class="kpi-info">
             <div class="kpi-label">إجمالي رواتب ومستحقات الفريق</div>
             <div class="kpi-value">@CurrencyHelper.FormatIls(TeamSalariesTotal)</div>
             <div class="kpi-subtext">
-                <span>رواتب مبرمجين، مصممين، ومونتيرية</span>
+                <span>@TeamMembers.Count(m => m.IsActive && m.Role != RoleType.Admin) كوادر نشطة في المنظومة</span>
             </div>
         </div>
         <div class="kpi-icon-badge gray">
@@ -39,13 +39,12 @@
         </div>
     </div>
 
-    <!-- إجمالي السلف المسلمة للفريق -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => ActiveTab = "expenses")">
         <div class="kpi-info">
-            <div class="kpi-label">إجمالي السلف المسلمة هذا الشهر</div>
-            <div class="kpi-value yellow">@CurrencyHelper.FormatIls(TotalAdvancesPaid)</div>
+            <div class="kpi-label">إجمالي المصروفات والسلف</div>
+            <div class="kpi-value yellow">@CurrencyHelper.FormatIls(TotalExpensesAmount)</div>
             <div class="kpi-subtext">
-                <span style="color: var(--accent-yellow-dark); font-weight: 700;">مخصومة من كشوفات الرواتب</span>
+                <span style="color: var(--accent-yellow-dark); font-weight: 700;">منها @CurrencyHelper.FormatIls(TotalAdvancesPaid) سلف رواتب</span>
             </div>
         </div>
         <div class="kpi-icon-badge yellow">
@@ -56,13 +55,12 @@
         </div>
     </div>
 
-    <!-- صافي المستحق المتبقي للفريق -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => ActiveTab = "payroll")">
         <div class="kpi-info">
-            <div class="kpi-label">صافي الرواتب المتبقية للصرف</div>
-            <div class="kpi-value" style="color: var(--status-success);">@CurrencyHelper.FormatIls(TeamSalariesTotal - TotalAdvancesPaid)</div>
+            <div class="kpi-label">صافي الرواتب المتبقية للشهر الحالي</div>
+            <div class="kpi-value" style="color: var(--status-success);">@CurrencyHelper.FormatIls(_payroll.NetRemainingPayable)</div>
             <div class="kpi-subtext">
-                <span>الذمم المستحقة نهاية الشهر</span>
+                <span style="color: var(--status-success); font-weight: 700;">بعد خصم سلف هذا الشهر (@CurrencyHelper.FormatIls(_payroll.CurrentMonthAdvances))</span>
             </div>
         </div>
         <div class="kpi-icon-badge green">
@@ -74,213 +72,420 @@
     </div>
 </div>
 
-<!-- جدول اشتراكات الأدوات وتنبيهات السحب -->
+<!-- 2. مساحة العمل الزجاجية الموحدة بأسلوب أبل -->
 <div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 12px;">
+        <div class="apple-segmented-control">
+            <button type="button" data-zaid-subtab="subscriptions" class="apple-seg-btn @(ActiveTab == "subscriptions" ? "active" : "")" @onclick="@(() => ActiveTab = "subscriptions")">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <circle cx="12" cy="12" r="10"></circle>
                     <polyline points="12 6 12 12 16 14"></polyline>
                 </svg>
-                <h3 style="margin: 0;">اشتراكات الأدوات والسيرفرات والتنبيهات الدورية</h3>
-            </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                متابعة مواعيد التجديد التلقائي لبطاقات الشركة وتفادي السحب المفاجئ بالشيكل ₪
-            </p>
-        </div>
-        <button class="btn btn-primary btn-sm" @onclick="OpenNewSubModal">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            <span>إضافة أداة جديدة</span>
-        </button>
-    </div>
-
-    <div class="data-table-container">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th>الأداة / الخدمة</th>
-                    <th>التكلفة الدورية (₪)</th>
-                    <th>دورة الفوترة</th>
-                    <th>موعد التجديد القادم</th>
-                    <th>الوقت المتبقي للتجديد</th>
-                    <th>وسيلة الدفع المربوطة</th>
-                    <th>حالة التجديد</th>
-                    <th style="width: 60px;">إجراء</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var sub in Subscriptions)
-                {
-                    var isOverdue = sub.DaysUntilRenewal < 0;
-                    var isUrgent = sub.DaysUntilRenewal <= 3 && sub.DaysUntilRenewal >= 0;
-                    <tr>
-                        <td>
-                            <strong style="font-size: 13.5px; color: var(--text-primary);">@sub.ServiceName</strong>
-                            @if (!string.IsNullOrEmpty(sub.Notes))
-                            {
-                                <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">@sub.Notes</div>
-                            }
-                        </td>
-                        <td>
-                            <strong style="font-size: 13.5px; color: var(--primary-blue);" class="font-mono dir-ltr">
-                                @CurrencyHelper.FormatIls(sub.Cost)
-                            </strong>
-                        </td>
-                        <td>
-                            <span class="badge badge-gray">@sub.Cycle.ToArabic()</span>
-                        </td>
-                        <td>
-                            <strong class="font-mono dir-ltr">@sub.NextRenewalDate.ToString("yyyy/MM/dd")</strong>
-                        </td>
-                        <td>
-                            @if (isOverdue)
-                            {
-                                <span class="badge badge-red">
-                                    @DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)
-                                </span>
-                            }
-                            else if (isUrgent)
-                            {
-                                <span class="badge badge-yellow">
-                                    @DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)
-                                </span>
-                            }
-                            else
-                            {
-                                <span class="badge badge-gray">
-                                    @DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)
-                                </span>
-                            }
-                        </td>
-                        <td>
-                            <span style="font-size: 12px; color: var(--text-secondary);">@sub.PaymentCardOrMethod</span>
-                        </td>
-                        <td>
-                            @if (sub.AutoRenew)
-                            {
-                                <span class="badge badge-green">تجديد تلقائي</span>
-                            }
-                            else
-                            {
-                                <span class="badge badge-gray">يدوي</span>
-                            }
-                        </td>
-                        <td>
-                            <button class="btn btn-danger-ghost btn-xs" title="حذف الاشتراك" @onclick="@(() => DeleteSub(sub))">
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <polyline points="3 6 5 6 21 6"></polyline>
-                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-                                </svg>
-                            </button>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </table>
-    </div>
-</div>
-
-<!-- كشف مستحقات وسلف الفريق -->
-<div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <span>اشتراكات الأدوات (@Subscriptions.Count)</span>
+            </button>
+            <button type="button" class="apple-seg-btn @(ActiveTab == "payroll" ? "active" : "")" @onclick="@(() => ActiveTab = "payroll")">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
                     <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
                     <circle cx="9" cy="7" r="4"></circle>
-                    <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-                    <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
                 </svg>
-                <h3 style="margin: 0;">كشف مستحقات وسلف الفريق</h3>
-            </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                بيان تفصيلي لكل عضو في الفريق: الراتب الشهري، السلف المسلمة، والرواتب المتبقية بالشيكل ₪
-            </p>
+                <span>مستحقات الفريق (@TeamMembers.Count(m => m.IsActive && m.Role != RoleType.Admin))</span>
+            </button>
+            <button type="button" data-zaid-subtab="expenses" class="apple-seg-btn @(ActiveTab == "expenses" ? "active" : "")" @onclick="@(() => ActiveTab = "expenses")">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                </svg>
+                <span>سجل المصروفات (@Expenses.Count)</span>
+            </button>
         </div>
-        <button class="btn btn-primary btn-sm" @onclick="OpenNewExpenseModal">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            <span>تسجيل سلفة أو مصروف</span>
-        </button>
+
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            @if (ActiveTab == "subscriptions")
+            {
+                <div class="view-switcher-pill">
+                    <button class="view-btn @(SubGridView ? "active" : "")" @onclick="@(() => SubGridView = true)" title="عرض كروت أبل">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+                    </button>
+                    <button class="view-btn @(!SubGridView ? "active" : "")" @onclick="@(() => SubGridView = false)" title="عرض جدول">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                    </button>
+                </div>
+
+                <button class="apple-btn-pill primary" data-zaid-open="add-sub" @onclick="OpenNewSubModal">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span>إضافة أداة</span>
+                </button>
+            }
+            else
+            {
+                <button class="apple-btn-pill primary" data-zaid-open="add-expense" @onclick="OpenNewExpenseModal">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span>تسجيل سلفة أو مصروف</span>
+                </button>
+            }
+        </div>
     </div>
 
-    <div class="data-table-container">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th>عضو الفريق</th>
-                    <th>التخصص</th>
-                    <th>الراتب / المستحق الشهري (₪)</th>
-                    <th>إجمالي السلف المسلمة (₪)</th>
-                    <th>الصافي المتبقي للصرف (₪)</th>
-                    <th>رقم الهاتف</th>
-                    <th>إجراء سريع</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var member in TeamMembers.Where(m => m.Role != RoleType.Admin))
+    @if (ActiveTab == "subscriptions")
+    {
+        <div class="filter-toolbar">
+            <div class="filter-segments">
+                <button class="btn btn-sm @(SubCycleFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = null)">
+                    الكل (@Subscriptions.Count)
+                </button>
+                <button class="btn btn-sm @(SubCycleFilter == BillingCycle.Monthly ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = BillingCycle.Monthly)">
+                    شهري (@Subscriptions.Count(s => s.Cycle == BillingCycle.Monthly))
+                </button>
+                <button class="btn btn-sm @(SubCycleFilter == BillingCycle.Yearly ? "btn-primary" : "btn-secondary")" @onclick="@(() => SubCycleFilter = BillingCycle.Yearly)">
+                    سنوي (@Subscriptions.Count(s => s.Cycle == BillingCycle.Yearly))
+                </button>
+            </div>
+
+            <div class="apple-toolbar-search">
+                <span class="search-svg">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                </span>
+                <input type="text" placeholder="بحث في الأدوات والبطاقات..." data-zaid-search="subscriptions" @bind="SubSearch" @bind:event="oninput" />
+                @if (!string.IsNullOrEmpty(SubSearch))
                 {
-                    var totalAdvances = member.MemberExpenses?.Sum(e => e.Amount) ?? 0;
-                    var netSalary = member.MonthlyRateOrSalary - totalAdvances;
-
-                    <tr>
-                        <td>
-                            <strong style="font-size: 13.5px; color: var(--text-primary);">@member.FullName</strong>
-                            <div style="font-size: 11px; color: var(--text-muted);" class="dir-ltr font-mono">@member.Email</div>
-                        </td>
-                        <td>
-                            <span class="badge badge-gray">@member.Role.ToArabic()</span>
-                        </td>
-                        <td>
-                            <strong>@CurrencyHelper.FormatIls(member.MonthlyRateOrSalary)</strong>
-                        </td>
-                        <td style="color: var(--status-danger); font-weight: 700;">
-                            @CurrencyHelper.FormatIls(totalAdvances)
-                        </td>
-                        <td>
-                            <span class="badge badge-yellow" style="font-size: 12.5px; font-weight: 800; padding: 4px 10px;">
-                                @CurrencyHelper.FormatIls(netSalary)
-                            </span>
-                        </td>
-                        <td>
-                            <span class="dir-ltr font-mono" style="font-size: 12px; color: var(--text-secondary);">@member.Phone</span>
-                        </td>
-                        <td>
-                            <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenExpenseForMember(member))">
-                                + صرف سلفة
-                            </button>
-                        </td>
-                    </tr>
+                    <button type="button" class="clear-btn" @onclick="@(() => SubSearch = string.Empty)">✕</button>
                 }
-            </tbody>
-        </table>
-    </div>
+            </div>
+        </div>
+
+        @if (FilteredSubscriptions.Count == 0)
+        {
+            <div style="padding: 40px;">
+                <div class="apple-empty-state" style="box-shadow: none; background: rgba(255,255,255,0.4);">
+                    <div class="apple-empty-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                    </div>
+                    <h4>لا توجد اشتراكات مطابقة</h4>
+                    <p>أضف اشتراكات السيرفرات وأدوات التصميم لتلقي تنبيهات السحب قبل الموعد.</p>
+                    <button class="apple-btn-pill primary" data-zaid-open="add-sub" @onclick="OpenNewSubModal">+ إضافة أول أداة</button>
+                </div>
+            </div>
+        }
+        else if (SubGridView)
+        {
+            <div class="apple-sub-grid">
+                @foreach (var sub in FilteredSubscriptions)
+                {
+                    var isOverdue = sub.DaysUntilRenewal < 0;
+                    var isUrgent = sub.DaysUntilRenewal <= sub.AlertDaysBefore && sub.DaysUntilRenewal >= 0;
+                    <div class="apple-sub-card">
+                        <div class="sub-card-top">
+                            <div style="display: flex; align-items: center; gap: 10px;">
+                                <div class="sub-squircle @(isOverdue ? "red" : (isUrgent ? "amber" : "blue"))">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <circle cx="12" cy="12" r="10"></circle>
+                                        <polyline points="12 6 12 12 16 14"></polyline>
+                                    </svg>
+                                </div>
+                                <div>
+                                    <h4 style="font-size: 14.5px; font-weight: 800; color: var(--text-primary); margin: 0;">@sub.ServiceName</h4>
+                                    <span style="font-size: 11px; color: var(--text-muted);">@sub.PaymentCardOrMethod</span>
+                                </div>
+                            </div>
+                            <span class="badge @(isOverdue ? "badge-red" : (isUrgent ? "badge-yellow" : "badge-gray"))">
+                                @DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)
+                            </span>
+                        </div>
+
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.5); border: 1px solid rgba(255,255,255,0.8);">
+                            <div>
+                                <div style="font-size: 10.5px; color: var(--text-muted); font-weight: 600;">التكلفة الدورية</div>
+                                <div class="font-mono dir-ltr" style="font-size: 19px; font-weight: 900; color: var(--primary-blue);">@CurrencyHelper.FormatIls(sub.Cost)</div>
+                            </div>
+                            <div style="text-align: left;">
+                                <div style="font-size: 10.5px; color: var(--text-muted); font-weight: 600;">التجديد القادم</div>
+                                <div class="font-mono dir-ltr" style="font-size: 12.5px; font-weight: 700; color: var(--text-primary);">@sub.NextRenewalDate.ToString("yyyy/MM/dd")</div>
+                            </div>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(sub.Notes))
+                        {
+                            <div style="font-size: 11.5px; color: var(--text-muted); line-height: 1.5;">@sub.Notes</div>
+                        }
+
+                        <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 8px; border-top: 1px solid rgba(226,232,240,0.6);">
+                            <button type="button" class="badge @(sub.AutoRenew ? "badge-green" : "badge-gray")" style="cursor: pointer;" @onclick="@(() => ToggleAutoRenew(sub))" title="تبديل التجديد التلقائي">
+                                @(sub.AutoRenew ? "تجديد تلقائي" : "تجديد يدوي")
+                            </button>
+
+                            <div style="display: flex; gap: 6px; align-items: center;">
+                                <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => RenewSubscriptionCycle(sub))" title="تسجيل سداد وتقديم موعد التجديد للدورة القادمة">
+                                    تجديد الدورة
+                                </button>
+                                @if (ConfirmDeleteSubId == sub.Id)
+                                {
+                                    <button type="button" class="btn btn-danger btn-xs" @onclick="@(() => DeleteSub(sub))">تأكيد الحذف</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-danger-ghost btn-xs" title="حذف الاشتراك" @onclick="@(() => ConfirmDeleteSubId = sub.Id)">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="data-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>الأداة / الخدمة</th>
+                            <th>التكلفة (₪)</th>
+                            <th>دورة الفوترة</th>
+                            <th>موعد التجديد</th>
+                            <th>المتبقي</th>
+                            <th>وسيلة الدفع</th>
+                            <th>حالة التجديد</th>
+                            <th>إجراء</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var sub in FilteredSubscriptions)
+                        {
+                            var isOverdue = sub.DaysUntilRenewal < 0;
+                            var isUrgent = sub.DaysUntilRenewal <= sub.AlertDaysBefore && sub.DaysUntilRenewal >= 0;
+                            <tr>
+                                <td>
+                                    <strong style="color: var(--text-primary);">@sub.ServiceName</strong>
+                                    @if (!string.IsNullOrEmpty(sub.Notes))
+                                    {
+                                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">@sub.Notes</div>
+                                    }
+                                </td>
+                                <td><strong class="font-mono dir-ltr" style="color: var(--primary-blue);">@CurrencyHelper.FormatIls(sub.Cost)</strong></td>
+                                <td><span class="badge badge-gray">@sub.Cycle.ToArabic()</span></td>
+                                <td class="font-mono dir-ltr" style="font-weight: 700;">@sub.NextRenewalDate.ToString("yyyy/MM/dd")</td>
+                                <td>
+                                    <span class="badge @(isOverdue ? "badge-red" : (isUrgent ? "badge-yellow" : "badge-gray"))">
+                                        @DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)
+                                    </span>
+                                </td>
+                                <td style="font-size: 12px;">@sub.PaymentCardOrMethod</td>
+                                <td>
+                                    <button type="button" class="badge @(sub.AutoRenew ? "badge-green" : "badge-gray")" style="cursor: pointer;" @onclick="@(() => ToggleAutoRenew(sub))">
+                                        @(sub.AutoRenew ? "تجديد تلقائي" : "يدوي")
+                                    </button>
+                                </td>
+                                <td>
+                                    <div style="display: flex; gap: 6px;">
+                                        <button type="button" class="btn btn-secondary btn-xs" disabled="@IsBusy" @onclick="@(() => RenewSubscriptionCycle(sub))">تجديد</button>
+                                        @if (ConfirmDeleteSubId == sub.Id)
+                                        {
+                                            <button type="button" class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteSub(sub))">تأكيد الحذف</button>
+                                            <button type="button" class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteSubId = null)">إلغاء</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn btn-danger-ghost btn-xs" @onclick="@(() => ConfirmDeleteSubId = sub.Id)">حذف</button>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+    else if (ActiveTab == "payroll")
+    {
+        <div class="data-table-container">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>عضو الفريق</th>
+                        <th>التخصص</th>
+                        <th>الراتب الشهري (₪)</th>
+                        <th>السلف المسلمة (₪)</th>
+                        <th>نسبة الاستقطاع</th>
+                        <th>الصافي المتبقي (₪)</th>
+                        <th>إجراء سريع</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @{
+                        var payrollMembers = TeamMembers.Where(m => m.IsActive && m.Role != RoleType.Admin).ToList();
+                    }
+                    @if (payrollMembers.Count == 0)
+                    {
+                        <tr>
+                            <td colspan="7" style="text-align: center; padding: 32px; color: var(--text-muted);">
+                                لا يوجد أعضاء فريق نشطون في كشف الرواتب حالياً
+                            </td>
+                        </tr>
+                    }
+                    @foreach (var member in payrollMembers)
+                    {
+                        var totalAdvances = _payroll.MemberMonthAdvances.GetValueOrDefault(member.Id);
+                        var netSalary = Math.Max(0m, member.MonthlyRateOrSalary - totalAdvances);
+                        var advancePct = member.MonthlyRateOrSalary > 0m
+                            ? (int)Math.Min(100, Math.Round((totalAdvances / member.MonthlyRateOrSalary) * 100m, MidpointRounding.AwayFromZero))
+                            : 0;
+
+                        <tr>
+                            <td>
+                                <div style="display: flex; align-items: center; gap: 10px;">
+                                    <div class="finance-avatar-squircle">
+                                        <span>@(string.IsNullOrWhiteSpace(member.FullName) ? "ف" : member.FullName.Substring(0, 1))</span>
+                                    </div>
+                                    <div>
+                                        <strong style="color: var(--text-primary);">@member.FullName</strong>
+                                        <div style="font-size: 11px; color: var(--text-muted);" class="dir-ltr font-mono">@member.Email</div>
+                                    </div>
+                                </div>
+                            </td>
+                            <td><span class="badge badge-gray">@member.DisplayRoleTitle</span></td>
+                            <td class="font-mono dir-ltr"><strong>@CurrencyHelper.FormatIls(member.MonthlyRateOrSalary)</strong></td>
+                            <td class="font-mono dir-ltr" style="color: var(--status-danger); font-weight: 700;">@CurrencyHelper.FormatIls(totalAdvances)</td>
+                            <td style="min-width: 120px;">
+                                <div style="display: flex; align-items: center; gap: 8px;">
+                                    <div class="apple-progress-bar" style="flex: 1;">
+                                        <div class="apple-progress-fill" style="width: @advancePct%; background: @(advancePct > 70 ? "var(--status-danger)" : "var(--primary-blue)");"></div>
+                                    </div>
+                                    <span class="font-mono" style="font-size: 11px; font-weight: 700;">@advancePct%</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="badge @(netSalary > 0 ? "badge-green" : "badge-yellow") font-mono dir-ltr" style="font-weight: 800;">
+                                    @CurrencyHelper.FormatIls(netSalary)
+                                </span>
+                            </td>
+                            <td>
+                                <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenExpenseForMember(member))">
+                                    + صرف سلفة
+                                </button>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else
+    {
+        <div class="filter-toolbar">
+            <div class="filter-segments">
+                <button class="btn btn-sm @(ExpenseCategoryFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = null)">
+                    جميع المصروفات (@Expenses.Count)
+                </button>
+                <button class="btn btn-sm @(ExpenseCategoryFilter == ExpenseCategory.TeamSalaryOrAdvance ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = ExpenseCategory.TeamSalaryOrAdvance)">
+                    سلف ورواتب (@Expenses.Count(e => e.Category == ExpenseCategory.TeamSalaryOrAdvance))
+                </button>
+                <button class="btn btn-sm @(ExpenseCategoryFilter == ExpenseCategory.SoftwareSubscription ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = ExpenseCategory.SoftwareSubscription)">
+                    برامج وأدوات (@Expenses.Count(e => e.Category == ExpenseCategory.SoftwareSubscription))
+                </button>
+                <button class="btn btn-sm @(ExpenseCategoryFilter == ExpenseCategory.OfficeAndEquipment ? "btn-primary" : "btn-secondary")" @onclick="@(() => ExpenseCategoryFilter = ExpenseCategory.OfficeAndEquipment)">
+                    معدات ومكتب (@Expenses.Count(e => e.Category == ExpenseCategory.OfficeAndEquipment))
+                </button>
+            </div>
+
+            <div class="apple-toolbar-search">
+                <span class="search-svg">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                </span>
+                <input type="text" placeholder="بحث في المصروفات..." data-zaid-search="expenses" @bind="ExpenseSearch" @bind:event="oninput" />
+                @if (!string.IsNullOrEmpty(ExpenseSearch))
+                {
+                    <button type="button" class="clear-btn" @onclick="@(() => ExpenseSearch = string.Empty)">✕</button>
+                }
+            </div>
+        </div>
+
+        <div class="data-table-container">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>التاريخ</th>
+                        <th>بيان المصروف</th>
+                        <th>التصنيف</th>
+                        <th>الموظف المرتبط</th>
+                        <th>وسيلة الدفع</th>
+                        <th>المبلغ (₪)</th>
+                        <th style="width: 90px;">إجراء</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (FilteredExpenses.Count == 0)
+                    {
+                        <tr>
+                            <td colspan="7" style="text-align: center; padding: 36px; color: var(--text-muted);">
+                                لا توجد مصروفات مطابقة للتصفية الحالية
+                            </td>
+                        </tr>
+                    }
+                    @foreach (var exp in FilteredExpenses)
+                    {
+                        <tr>
+                            <td class="font-mono dir-ltr" style="font-size: 12px; color: var(--text-muted);">@exp.ExpenseDate.ToString("yyyy/MM/dd")</td>
+                            <td>
+                                <strong style="color: var(--text-primary);">@exp.Title</strong>
+                                @if (!string.IsNullOrWhiteSpace(exp.ReceiptReferenceOrNote))
+                                {
+                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">@exp.ReceiptReferenceOrNote</div>
+                                }
+                            </td>
+                            <td><span class="badge badge-blue">@exp.Category.ToArabic()</span></td>
+                            <td>@(exp.TeamMember?.FullName ?? "مصروف عام للوكالة")</td>
+                            <td><span class="badge badge-gray">@exp.PaymentMethod.ToArabic()</span></td>
+                            <td><strong class="font-mono dir-ltr" style="color: var(--status-danger);">@CurrencyHelper.FormatIls(exp.Amount)</strong></td>
+                            <td>
+                                @if (ConfirmDeleteExpenseId == exp.Id)
+                                {
+                                    <button type="button" class="btn btn-danger btn-xs" @onclick="@(() => DeleteExpense(exp))">تأكيد</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn btn-danger-ghost btn-xs" title="حذف القيد" @onclick="@(() => ConfirmDeleteExpenseId = exp.Id)">حذف</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
 </div>
 
-<!-- مودال إضافة اشتراك جديد -->
+<!-- مودال إضافة اشتراك جديد بأسلوب أبل -->
 @if (ShowSubModal)
 {
     <div class="modal-overlay" @onclick="CloseModals">
         <div class="modal-content" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>تتبع اشتراك أداة أو خدمة جديدة</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModals">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">تتبع اشتراك أداة أو خدمة جديدة</h3>
+                        <p class="modal-subtitle">تنبيهات ذكية قبل موعد السحب التلقائي لتجنب انقطاع الخدمات</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModals">✕</button>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
                     <label>اسم الأداة أو الخدمة</label>
-                    <input class="form-control" placeholder="مثال: GitHub Copilot, Hetzner, Adobe..." @bind="NewSub.ServiceName" />
+                    <input class="form-control" data-zaid-field="sub-name" placeholder="مثال: GitHub Copilot, Hetzner, Adobe..." @bind="NewSub.ServiceName" />
                 </div>
                 <div class="form-group">
                     <label>التكلفة بالشيكل (₪)</label>
-                    <input type="number" step="10" class="form-control" @bind="NewSub.Cost" />
+                    <input type="number" step="10" class="form-control font-mono dir-ltr" data-zaid-field="sub-cost" @bind="NewSub.Cost" />
                 </div>
             </div>
 
@@ -305,42 +510,68 @@
                 </div>
                 <div class="form-group">
                     <label>تنبيه قبل السحب بـ (أيام)</label>
-                    <input type="number" min="1" max="10" class="form-control" @bind="NewSub.AlertDaysBefore" />
+                    <input type="number" min="1" max="30" class="form-control font-mono dir-ltr" @bind="NewSub.AlertDaysBefore" />
                 </div>
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <div class="form-group">
+                <label>ملاحظات إضافية (اختياري)</label>
+                <input class="form-control" placeholder="الغرض من الاشتراك أو القسم المستخدم..." @bind="NewSub.Notes" />
+            </div>
+
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModals">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveSub">حفظ وتفعيل التنبيه</button>
+                <button class="btn btn-primary" data-zaid-submit="save-sub" @onclick="SaveSub">حفظ وتفعيل التنبيه</button>
             </div>
         </div>
     </div>
 }
 
-<!-- مودال صرف سلفة / تسجيل مصروف لعضو الفريق -->
+<!-- مودال صرف سلفة / تسجيل مصروف بأسلوب أبل -->
 @if (ShowExpenseModal)
 {
     <div class="modal-overlay" @onclick="CloseModals">
         <div class="modal-content" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>تسجيل سلفة أو مصروف لعضو فريق</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModals">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle amber">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">تسجيل سلفة أو مصروف تشغيلي</h3>
+                        <p class="modal-subtitle">قيد فوري للسلف والمعدات والمصاريف التشغيلية للوكالة</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModals">✕</button>
             </div>
 
-            <div class="form-group">
-                <label>عضو الفريق المستلم</label>
-                <select class="form-control" @bind="NewExpense.TeamMemberId">
-                    @foreach (var m in TeamMembers.Where(m => m.Role != RoleType.Admin))
-                    {
-                        <option value="@m.Id">@m.FullName (@m.Role.ToArabic())</option>
-                    }
-                </select>
+            <div class="form-row">
+                <div class="form-group">
+                    <label>تصنيف المصروف</label>
+                    <select class="form-control" @bind="NewExpense.Category">
+                        <option value="@ExpenseCategory.TeamSalaryOrAdvance">مستحقات وسلف الفريق</option>
+                        <option value="@ExpenseCategory.SoftwareSubscription">اشتراكات برامج وأدوات</option>
+                        <option value="@ExpenseCategory.OfficeAndEquipment">معدات ومصاريف مكتبية</option>
+                        <option value="@ExpenseCategory.Marketing">حملات تسويقية وإعلانات</option>
+                        <option value="@ExpenseCategory.Other">مصروفات عامة</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>عضو الفريق المستلم (اختياري)</label>
+                    <select class="form-control" @bind="NewExpense.TeamMemberId">
+                        <option value="">مصروف عام للوكالة</option>
+                        @foreach (var m in TeamMembers.Where(m => m.Role != RoleType.Admin))
+                        {
+                            <option value="@m.Id">@m.FullName (@m.DisplayRoleTitle)</option>
+                        }
+                    </select>
+                </div>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
                     <label>المبلغ المصروف بالشيكل (₪)</label>
-                    <input type="number" step="50" class="form-control" @bind="NewExpense.Amount" />
+                    <input type="number" step="50" class="form-control font-mono dir-ltr" data-zaid-field="expense-amount" @bind="NewExpense.Amount" />
                 </div>
                 <div class="form-group">
                     <label>طريقة التسليم</label>
@@ -348,31 +579,120 @@
                         <option value="@PaymentMethod.Cash">كاش (نقد)</option>
                         <option value="@PaymentMethod.BankTransfer">تحويل بنكي</option>
                         <option value="@PaymentMethod.Bit">تطبيق بت (Bit)</option>
+                        <option value="@PaymentMethod.CreditCard">بطاقة ائتمان</option>
                     </select>
                 </div>
             </div>
 
-            <div class="form-group">
-                <label>بيان السلفة أو المصروف</label>
-                <input class="form-control" placeholder="مثال: سلفة على حساب الراتب أو شراء مستلزمات مكتبية" @bind="NewExpense.Title" />
+            <div class="form-row">
+                <div class="form-group">
+                    <label>بيان السلفة أو المصروف</label>
+                    <input class="form-control" data-zaid-field="expense-title" placeholder="مثال: سلفة على حساب الراتب أو شراء مستلزمات" @bind="NewExpense.Title" />
+                </div>
+                <div class="form-group">
+                    <label>تاريخ الصرف</label>
+                    <input type="date" class="form-control" @bind="NewExpense.ExpenseDate" />
+                </div>
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <div class="form-group">
+                <label>مرجع الإيصال أو ملاحظات</label>
+                <input class="form-control" placeholder="رقم الفاتورة أو ملاحظة الاستلام..." @bind="NewExpense.ReceiptReferenceOrNote" />
+            </div>
+
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModals">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveExpense">تأكيد وقيد المصروف</button>
+                <button class="btn btn-primary" data-zaid-submit="save-expense" @onclick="SaveExpense">تأكيد وقيد المصروف</button>
             </div>
         </div>
     </div>
 }
+
+<style>
+    .apple-sub-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+        gap: 16px;
+        padding: 18px 20px;
+    }
+
+    .apple-sub-card {
+        background: rgba(255, 255, 255, 0.72);
+        border: 1px solid rgba(255, 255, 255, 0.95);
+        border-radius: var(--radius-lg);
+        padding: 16px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        box-shadow: var(--shadow-card);
+        transition: var(--transition-apple);
+    }
+
+    .apple-sub-card:hover {
+        transform: translateY(-2px);
+        box-shadow: var(--shadow-apple-hover);
+        background: rgba(255, 255, 255, 0.9);
+    }
+
+    .sub-card-top {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 8px;
+    }
+
+    .sub-squircle {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .sub-squircle.blue { background: var(--primary-blue-soft); color: var(--primary-blue); }
+    .sub-squircle.amber { background: var(--accent-yellow-soft); color: var(--accent-yellow-dark); }
+    .sub-squircle.red { background: var(--status-danger-bg); color: var(--status-danger); }
+
+    .finance-avatar-squircle {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, var(--primary-blue), var(--primary-blue-hover));
+        color: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 14px;
+        flex-shrink: 0;
+    }
+</style>
 
 @code {
     private List<SubscriptionItem> Subscriptions = new();
     private List<TeamMember> TeamMembers = new();
     private List<CompanyExpense> Expenses = new();
 
-    private decimal MonthlySubscriptionsTotal => Subscriptions.Where(s => s.IsActive).Sum(s => s.Cost);
-    private decimal TeamSalariesTotal => TeamMembers.Where(m => m.Role != RoleType.Admin).Sum(m => m.MonthlyRateOrSalary);
-    private decimal TotalAdvancesPaid => TeamMembers.Where(m => m.Role != RoleType.Admin).Sum(m => m.MemberExpenses?.Sum(e => e.Amount) ?? 0);
+    private string ActiveTab = "subscriptions";
+    private bool SubGridView = true;
+    private BillingCycle? SubCycleFilter;
+    private string SubSearch = "";
+    private ExpenseCategory? ExpenseCategoryFilter;
+    private string ExpenseSearch = "";
+
+    private Guid? ConfirmDeleteSubId;
+    private Guid? ConfirmDeleteExpenseId;
+    private bool IsBusy = false;
+    private bool _isLoading = false;
+
+    private PayrollLedgerSummary _payroll = FinancialLedgerService.ComputePayrollSummary([], [], DateTime.Now.Year, DateTime.Now.Month);
+    private decimal MonthlySubscriptionsTotal => FinancialLedgerService.RoundMoney(Subscriptions.Where(s => s.IsActive).Sum(s => s.Cycle == BillingCycle.Yearly ? FinancialLedgerService.RoundMoney(s.Cost / 12m) : s.Cost));
+    private int UrgentRenewalsCount => Subscriptions.Count(s => s.IsActive && s.DaysUntilRenewal <= s.AlertDaysBefore);
+    private decimal TeamSalariesTotal => _payroll.TotalActiveSalaries;
+    private decimal TotalAdvancesPaid => FinancialLedgerService.RoundMoney(Expenses.Where(e => e.Category == ExpenseCategory.TeamSalaryOrAdvance).Sum(e => e.Amount));
+    private decimal TotalExpensesAmount => FinancialLedgerService.RoundMoney(Expenses.Sum(e => e.Amount));
 
     private bool ShowSubModal = false;
     private bool ShowExpenseModal = false;
@@ -380,13 +700,33 @@
     private SubscriptionItem NewSub = new();
     private CompanyExpense NewExpense = new();
 
+    private List<SubscriptionItem> FilteredSubscriptions => Subscriptions
+        .Where(s => !State.IsZaidEntityHidden(s.Id))
+        .Where(s => SubCycleFilter == null || s.Cycle == SubCycleFilter)
+        .Where(s => string.IsNullOrWhiteSpace(SubSearch) ||
+            s.ServiceName.Contains(SubSearch, StringComparison.OrdinalIgnoreCase) ||
+            s.PaymentCardOrMethod.Contains(SubSearch, StringComparison.OrdinalIgnoreCase) ||
+            s.Notes.Contains(SubSearch, StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    private List<CompanyExpense> FilteredExpenses => Expenses
+        .Where(e => !State.IsZaidEntityHidden(e.Id))
+        .Where(e => ExpenseCategoryFilter == null || e.Category == ExpenseCategoryFilter)
+        .Where(e => string.IsNullOrWhiteSpace(ExpenseSearch) ||
+            e.Title.Contains(ExpenseSearch, StringComparison.OrdinalIgnoreCase) ||
+            e.ReceiptReferenceOrNote.Contains(ExpenseSearch, StringComparison.OrdinalIgnoreCase) ||
+            (e.TeamMember != null && e.TeamMember.FullName.Contains(ExpenseSearch, StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += HandleExternalRefresh;
         await LoadDataAsync();
     }
 
     private async Task LoadDataAsync()
     {
+        Db.ChangeTracker.Clear();
         Subscriptions = await Db.SubscriptionItems.OrderBy(s => s.NextRenewalDate).ToListAsync();
         TeamMembers = await Db.TeamMembers
             .Include(m => m.MemberExpenses)
@@ -395,8 +735,9 @@
         Expenses = await Db.CompanyExpenses
             .Include(e => e.TeamMember)
             .OrderByDescending(e => e.ExpenseDate)
-            .Take(15)
             .ToListAsync();
+        var now = DateTime.Now;
+        _payroll = FinancialLedgerService.ComputePayrollSummary(TeamMembers, Expenses, now.Year, now.Month);
     }
 
     private void OpenNewSubModal()
@@ -405,7 +746,9 @@
         {
             NextRenewalDate = DateTime.Now.AddDays(30),
             AlertDaysBefore = 3,
-            Cost = 150
+            Cost = 150,
+            AutoRenew = true,
+            IsActive = true
         };
         ShowSubModal = true;
     }
@@ -417,7 +760,7 @@
             ExpenseDate = DateTime.Now,
             Amount = 500,
             Category = ExpenseCategory.TeamSalaryOrAdvance,
-            TeamMemberId = TeamMembers.FirstOrDefault(m => m.Role != RoleType.Admin)?.Id
+            TeamMemberId = TeamMembers.FirstOrDefault(m => m.IsActive && m.Role != RoleType.Admin)?.Id
         };
         ShowExpenseModal = true;
     }
@@ -439,40 +782,138 @@
     {
         ShowSubModal = false;
         ShowExpenseModal = false;
+        ConfirmDeleteSubId = null;
+        ConfirmDeleteExpenseId = null;
     }
 
     private async Task SaveSub()
     {
-        if (string.IsNullOrWhiteSpace(NewSub.ServiceName)) return;
+        if (IsBusy) return;
+        if (string.IsNullOrWhiteSpace(NewSub.ServiceName) || NewSub.Cost <= 0)
+        {
+            State.ShowNotification("يرجى إدخال اسم الخدمة والتكلفة بشكل صحيح", "warning");
+            return;
+        }
 
-        Db.SubscriptionItems.Add(NewSub);
-        await Db.SaveChangesAsync();
-        CloseModals();
-        await LoadDataAsync();
-        State.ShowNotification($"تم إضافة اشتراك {NewSub.ServiceName} وتفعيل التنبيهات بنجاح");
+        IsBusy = true;
+        try
+        {
+            Db.SubscriptionItems.Add(NewSub);
+            await Db.SaveChangesAsync();
+            CloseModals();
+            await LoadDataAsync();
+            State.ShowNotification($"تم إضافة اشتراك {NewSub.ServiceName} وتفعيل التنبيهات بنجاح");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task ToggleAutoRenew(SubscriptionItem sub)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            sub.AutoRenew = !sub.AutoRenew;
+            await Db.SaveChangesAsync();
+            State.ShowNotification(sub.AutoRenew ? $"تم تفعيل التجديد التلقائي لـ {sub.ServiceName}" : $"تم تحويل {sub.ServiceName} للتجديد اليدوي", "info");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task RenewSubscriptionCycle(SubscriptionItem sub)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            sub.NextRenewalDate = sub.Cycle == BillingCycle.Yearly
+                ? sub.NextRenewalDate.AddYears(1)
+                : sub.NextRenewalDate.AddMonths(1);
+
+            Db.CompanyExpenses.Add(new CompanyExpense
+            {
+                Title = $"تجديد اشتراك: {sub.ServiceName}",
+                Amount = sub.Cost,
+                Category = ExpenseCategory.SoftwareSubscription,
+                ExpenseDate = DateTime.Now,
+                PaymentMethod = PaymentMethod.CreditCard,
+                ReceiptReferenceOrNote = sub.PaymentCardOrMethod
+            });
+
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification($"تم تجديد {sub.ServiceName} حتى {sub.NextRenewalDate:yyyy/MM/dd} وقيد المصروف");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task DeleteSub(SubscriptionItem sub)
     {
-        Db.SubscriptionItems.Remove(sub);
-        await Db.SaveChangesAsync();
-        await LoadDataAsync();
-        State.ShowNotification("تم حذف الاشتراك بنجاح");
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteSubId = null;
+        try
+        {
+            Db.SubscriptionItems.Remove(sub);
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification("تم حذف الاشتراك بنجاح");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task SaveExpense()
     {
-        if (NewExpense.Amount <= 0) return;
+        if (IsBusy) return;
+        if (NewExpense.Amount <= 0)
+        {
+            State.ShowNotification("يرجى إدخال مبلغ صحيح أكبر من صفر", "warning");
+            return;
+        }
 
         if (string.IsNullOrWhiteSpace(NewExpense.Title))
         {
-            NewExpense.Title = "سلفة على حساب المستحقات";
+            NewExpense.Title = NewExpense.Category == ExpenseCategory.TeamSalaryOrAdvance
+                ? "سلفة على حساب المستحقات"
+                : NewExpense.Category.ToArabic();
         }
 
-        Db.CompanyExpenses.Add(NewExpense);
-        await Db.SaveChangesAsync();
-        CloseModals();
-        await LoadDataAsync();
-        State.ShowNotification($"تم قيد سلفة بمبلغ {CurrencyHelper.FormatIls(NewExpense.Amount)} بنجاح");
+        IsBusy = true;
+        try
+        {
+            Db.CompanyExpenses.Add(NewExpense);
+            await Db.SaveChangesAsync();
+            CloseModals();
+            await LoadDataAsync();
+            State.ShowNotification($"تم قيد المصروف بمبلغ {CurrencyHelper.FormatIls(NewExpense.Amount)} بنجاح");
+        }
+        finally { IsBusy = false; }
     }
+
+    private async Task DeleteExpense(CompanyExpense exp)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteExpenseId = null;
+        try
+        {
+            Db.CompanyExpenses.Remove(exp);
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification("تم حذف سجل المصروف");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void HandleExternalRefresh() => _ = InvokeAsync(async () =>
+    {
+        if (!IsBusy && !ShowSubModal && !ShowExpenseModal && !_isLoading)
+        {
+            _isLoading = true;
+            try { await LoadDataAsync(); }
+            finally { _isLoading = false; }
+        }
+        StateHasChanged();
+    });
+    public void Dispose() => State.OnChange -= HandleExternalRefresh;
 }

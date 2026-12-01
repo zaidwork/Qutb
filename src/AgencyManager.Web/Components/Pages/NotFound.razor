@@ -1,5 +1,17 @@
-﻿@page "/not-found"
+@page "/not-found"
 @layout MainLayout
+@inject AgencyManager.Shared.Services.AppState State
 
-<h3>Not Found</h3>
-<p>Sorry, the content you are looking for does not exist.</p>
+<div class="apple-empty-state" style="max-width: 520px; margin: 40px auto;">
+    <div class="apple-empty-icon">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+    </div>
+    <h4>الصفحة غير موجودة</h4>
+    <p>تعذر العثور على المسار المطلوب داخل المنظومة. يمكنك العودة مباشرة إلى لوحة التحكم الرئيسية.</p>
+    <button class="apple-btn-pill primary" @onclick="@(() => State.SetTab("Dashboard"))">
+        العودة للوحة التحكم
+    </button>
+</div>

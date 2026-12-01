@@ -1,0 +1,26 @@
+{
+  "name": "Vivid Pulse — بوابة الوكالة",
+  "short_name": "Vivid Pulse",
+  "description": "Brand. Strategy. Digital. — بوابة الإدارة والعملاء وفريق العمل",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "dir": "rtl",
+  "lang": "ar",
+  "background_color": "#f2f5f9",
+  "theme_color": "#1e40af",
+  "icons": [
+    {
+      "src": "/brand/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/brand/vivid-pulse-square.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

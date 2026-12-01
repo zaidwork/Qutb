@@ -11,22 +11,33 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
 
-// Database connection
-var dbPath = Path.Combine(builder.Environment.ContentRootPath, "..", "AgencyManager.Desktop", "bin", "Debug", "net10.0-windows", "agency_system.db");
-// إذا لم تكن قاعدة بيانات الديسك توب موجودة محلياً، نستخدم مساراً محلياً لمشروع الويب
-if (!File.Exists(dbPath))
-{
-    dbPath = Path.Combine(builder.Environment.ContentRootPath, "agency_system.db");
-}
+// Database connection (موحد مع %LocalAppData%\VividPulse\agency_system.db)
+var dbPath = DatabasePathResolver.ResolveCanonicalDatabasePath(builder.Environment.ContentRootPath);
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlite($"Data Source={dbPath}"));
+builder.Services.AddDbContextFactory<AppDbContext>(options =>
+    options.UseSqlite($"Data Source={dbPath}")
+           .AddInterceptors(new SqliteDurabilityHelper.DurabilityConnectionInterceptor()));
+builder.Services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<AppDbContext>>().CreateDbContext());
 
 // Services
+builder.Services.AddSingleton(new SecurityStorageOptions { SqliteDbPath = dbPath });
 builder.Services.AddSingleton<ISecurityService, SecurityService>();
-builder.Services.AddSingleton<AdminPinService>();
+builder.Services.AddSingleton<SecurityAuditService>();
+builder.Services.AddSingleton<TeamAuthService>();
+builder.Services.AddSingleton<SystemLockNotifier>();
+builder.Services.AddSingleton<IDesktopToastService, NoopDesktopToastService>();
+builder.Services.AddSingleton<IBiometricAuthService, UnavailableBiometricAuthService>();
+builder.Services.AddSingleton<IAppShutdownService, NoopAppShutdownService>();
+builder.Services.AddSingleton<GitHubAutoUpdateService>();
+builder.Services.AddScoped<AdminPinService>();
 builder.Services.AddScoped<ContractService>();
 builder.Services.AddScoped<BackupService>();
+builder.Services.AddScoped<PdfReportService>();
+builder.Services.AddScoped<ClientPortalExportService>();
+builder.Services.AddScoped<SupabaseCloudService>();
+builder.Services.AddSingleton<DynamicExtensionNotifier>();
+builder.Services.AddScoped<AgencyDynamicExtensionService>();
+builder.Services.AddScoped<ZaidAiService>();
 builder.Services.AddScoped<AppState>();
 
 var app = builder.Build();
@@ -54,5 +65,7 @@ app.UseStaticFiles();
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
+
+app.Lifetime.ApplicationStopping.Register(() => SqliteDurabilityHelper.CheckpointWal(dbPath, truncate: true));
 
 app.Run();

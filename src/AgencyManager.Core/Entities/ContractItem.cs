@@ -12,7 +12,11 @@ public class ContractItem
     public string Description { get; set; } = string.Empty;
     public decimal Price { get; set; } // بالشيكل ₪
     public RoleType TargetRole { get; set; } = RoleType.Developer;
+    public string CustomRoleKey { get; set; } = string.Empty;
+    public string CustomRoleTitle { get; set; } = string.Empty;
     public int EstimatedHours { get; set; } = 10;
+
+    public string DisplayTargetRoleTitle => !string.IsNullOrWhiteSpace(CustomRoleTitle) ? CustomRoleTitle : TargetRole.ToArabic();
 
     // تم توليد تاسك له أم لا
     public bool IsConvertedToTask { get; set; } = false;

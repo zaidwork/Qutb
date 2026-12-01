@@ -17,5 +17,6 @@ public class PaymentRecord
     public string ReferenceNumber { get; set; } = string.Empty; // رقم الشيك، رقم إشعار الحوالة، أو مرجع Bit
     public string Notes { get; set; } = string.Empty;
     public bool IsConfirmed { get; set; } = true;
+    public Guid? BankCheckId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 }

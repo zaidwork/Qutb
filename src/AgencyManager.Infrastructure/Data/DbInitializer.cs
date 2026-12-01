@@ -1,26 +1,81 @@
 using AgencyManager.Core.Entities;
 using AgencyManager.Core.Enums;
 using AgencyManager.Core.Interfaces;
+using Microsoft.EntityFrameworkCore;
 
 namespace AgencyManager.Infrastructure.Data;
 
 public static class DbInitializer
 {
-    public static void Initialize(AppDbContext context, ISecurityService securityService)
+    public static string? LastAutoRecoveryNotice { get; private set; }
+
+    public static void Initialize(AppDbContext context, ISecurityService securityService, bool seedDemoData = false)
     {
+        LastAutoRecoveryNotice = null;
+        var connStr = context.Database.GetConnectionString();
+        if (context.Database.IsSqlite() && !string.IsNullOrWhiteSpace(connStr))
+        {
+            var sb = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connStr);
+            if (!string.IsNullOrWhiteSpace(sb.DataSource) &&
+                !string.Equals(sb.DataSource, ":memory:", StringComparison.OrdinalIgnoreCase) &&
+                File.Exists(sb.DataSource))
+            {
+                var backupDir = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(sb.DataSource)) ?? AppDomain.CurrentDomain.BaseDirectory, "backups");
+                if (SqliteDurabilityHelper.TryAutoRecoverCorruptDatabase(sb.DataSource, backupDir, out var notice) ||
+                    !string.IsNullOrEmpty(notice))
+                {
+                    LastAutoRecoveryNotice = notice;
+                }
+            }
+        }
+
         context.Database.EnsureCreated();
+
+        // تفعيل وضع WAL والسلامة العالية على SQLite قبل أي عمليات
+        var openConn = context.Database.GetDbConnection() as Microsoft.Data.Sqlite.SqliteConnection;
+        if (openConn != null)
+        {
+            var shouldClose = openConn.State != System.Data.ConnectionState.Open;
+            if (shouldClose) openConn.Open();
+            try
+            {
+                SqliteDurabilityHelper.ConfigureConnection(openConn, enableWal: true);
+                Services.TeamAuthService.EnsureColumnExists(openConn);
+                Services.SupabaseCloudService.EnsureLocalExpenseSchema(openConn);
+                Services.AgencyOperationsHelper.EnsureLocalOperationsSchema(openConn);
+                Services.ZaidAiService.EnsureLocalZaidSchema(openConn);
+                Services.AgencyDynamicExtensionService.EnsureDynamicSchema(openConn);
+                EnsureSecurityAndIndexSchema(openConn);
+            }
+            finally
+            {
+                if (shouldClose) openConn.Close();
+            }
+        }
 
         if (context.TeamMembers.Any())
         {
+            var healedAdmins = Services.AgencyOperationsHelper.EnsureActiveAdminExists(context, securityService);
+            var healedFinance = Services.AgencyOperationsHelper.RepairFinancialIntegrity(context);
+            if (healedAdmins > 0 || healedFinance > 0)
+            {
+                context.SaveChanges();
+            }
             return; // قاعدة البيانات ممتلئة مسبقاً
         }
+
+        using var tx = context.Database.BeginTransaction();
+        try
+        {
+        static string CreateRandomUnusablePasswordHash(ISecurityService sec) =>
+            sec.HashPassword(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
 
         // 1. إضافة فريق العمل
         var admin = new TeamMember
         {
             FullName = "المدير العام (المالك)",
             Username = "admin",
-            PasswordHash = securityService.HashPassword("admin123"),
+            PasswordHash = CreateRandomUnusablePasswordHash(securityService),
             Role = RoleType.Admin,
             Phone = "059-9001122",
             Email = "owner@agency.com",
@@ -28,11 +83,20 @@ public static class DbInitializer
             IsActive = true
         };
 
+        context.TeamMembers.Add(admin);
+        context.SaveChanges();
+
+        if (!seedDemoData)
+        {
+            tx.Commit();
+            return;
+        }
+
         var dev = new TeamMember
         {
             FullName = "أحمد مصطفى",
             Username = "ahmad_dev",
-            PasswordHash = securityService.HashPassword("123456"),
+            PasswordHash = CreateRandomUnusablePasswordHash(securityService),
             Role = RoleType.Developer,
             Phone = "059-8123456",
             Email = "ahmad@agency.com",
@@ -44,7 +108,7 @@ public static class DbInitializer
         {
             FullName = "سارة التميمي",
             Username = "sara_ui",
-            PasswordHash = securityService.HashPassword("123456"),
+            PasswordHash = CreateRandomUnusablePasswordHash(securityService),
             Role = RoleType.Designer,
             Phone = "056-9876543",
             Email = "sara@agency.com",
@@ -56,7 +120,7 @@ public static class DbInitializer
         {
             FullName = "عمر الخالدي",
             Username = "omar_motion",
-            PasswordHash = securityService.HashPassword("123456"),
+            PasswordHash = CreateRandomUnusablePasswordHash(securityService),
             Role = RoleType.VideoEditor,
             Phone = "059-5544332",
             Email = "omar@agency.com",
@@ -64,7 +128,7 @@ public static class DbInitializer
             IsActive = true
         };
 
-        context.TeamMembers.AddRange(admin, dev, designer, editor);
+        context.TeamMembers.AddRange(dev, designer, editor);
         context.SaveChanges();
 
         // 2. إضافة العملاء
@@ -416,5 +480,100 @@ public static class DbInitializer
         context.BankChecks.AddRange(check1, check2, check3);
 
         context.SaveChanges();
+        tx.Commit();
+        }
+        catch
+        {
+            try { tx.Rollback(); } catch { }
+            throw;
+        }
+    }
+
+    private static void EnsureSecurityAndIndexSchema(Microsoft.Data.Sqlite.SqliteConnection conn)
+    {
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            CREATE TABLE IF NOT EXISTS SecurityStates (
+                Id INTEGER NOT NULL PRIMARY KEY,
+                Version INTEGER NOT NULL,
+                Revision INTEGER NOT NULL,
+                PinHash TEXT NOT NULL,
+                RecoveryKeyHash TEXT NOT NULL,
+                FailedAttempts INTEGER NOT NULL,
+                LockoutUntilUtc TEXT NULL,
+                UpdatedAtUtc TEXT NOT NULL,
+                SealedPayload TEXT NOT NULL,
+                HmacSignature TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS SecurityEpoch (
+                Id INTEGER NOT NULL PRIMARY KEY,
+                EnrolledAtUtc TEXT NOT NULL,
+                HmacSignature TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS SecurityAuditLogs (
+                Id TEXT NOT NULL PRIMARY KEY,
+                TimestampUtc TEXT NOT NULL,
+                EventType TEXT NOT NULL,
+                ActorName TEXT NOT NULL,
+                ActorRole INTEGER NULL,
+                Details TEXT NOT NULL,
+                Severity TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS AgencyCustomExtensions (
+                Id TEXT NOT NULL PRIMARY KEY,
+                ExtensionType TEXT NOT NULL,
+                Key TEXT NOT NULL,
+                DisplayTitle TEXT NOT NULL DEFAULT '',
+                PayloadJson TEXT NOT NULL DEFAULT '{}',
+                IsEnabled INTEGER NOT NULL DEFAULT 1,
+                CreatedAtUtc TEXT NOT NULL,
+                UpdatedAtUtc TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS IX_AgencyCustomExtensions_Type_Key ON AgencyCustomExtensions(ExtensionType, Key);
+            CREATE INDEX IF NOT EXISTS IX_SecurityAuditLogs_TimestampUtc ON SecurityAuditLogs(TimestampUtc);";
+        cmd.ExecuteNonQuery();
+
+        var tables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var tCmd = conn.CreateCommand())
+        {
+            tCmd.CommandText = "SELECT name FROM sqlite_master WHERE type='table';";
+            using var reader = tCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!reader.IsDBNull(0)) tables.Add(reader.GetString(0));
+            }
+        }
+
+        var optionalSql = new System.Text.StringBuilder();
+        if (tables.Contains("Contracts"))
+            optionalSql.AppendLine("CREATE INDEX IF NOT EXISTS IX_Contracts_Status_CreatedAt ON Contracts(Status, CreatedAt);");
+        if (tables.Contains("TaskItems"))
+            optionalSql.AppendLine("CREATE INDEX IF NOT EXISTS IX_TaskItems_Status_Deadline ON TaskItems(Status, Deadline);");
+        if (tables.Contains("PaymentRecords"))
+            optionalSql.AppendLine("CREATE INDEX IF NOT EXISTS IX_PaymentRecords_IsConfirmed_PaymentDate ON PaymentRecords(IsConfirmed, PaymentDate);");
+        if (tables.Contains("BankChecks"))
+            optionalSql.AppendLine("CREATE INDEX IF NOT EXISTS IX_BankChecks_Status_DueDate ON BankChecks(Status, DueDate);");
+        if (tables.Contains("CompanyExpenses"))
+            optionalSql.AppendLine("CREATE INDEX IF NOT EXISTS IX_CompanyExpenses_ExpenseDate_Category ON CompanyExpenses(ExpenseDate, Category);");
+        if (tables.Contains("LeadProposals"))
+            optionalSql.AppendLine("CREATE INDEX IF NOT EXISTS IX_LeadProposals_Status_CreatedAt ON LeadProposals(Status, CreatedAt);");
+        if (tables.Contains("ZaidMemoryItems"))
+        {
+            // إزالة أي مفاتيح ذاكرة مكررة قديمة قبل ضمان الفهرس الفريد لـ ZaidMemoryItems
+            optionalSql.AppendLine(@"
+                DELETE FROM ZaidMemoryItems
+                WHERE rowid NOT IN (
+                    SELECT MIN(rowid) FROM ZaidMemoryItems GROUP BY Key
+                );
+                DROP INDEX IF EXISTS IX_ZaidMemoryItems_Key;
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_ZaidMemoryItems_Key ON ZaidMemoryItems(Key);");
+        }
+
+        if (optionalSql.Length > 0)
+        {
+            using var optCmd = conn.CreateCommand();
+            optCmd.CommandText = optionalSql.ToString();
+            optCmd.ExecuteNonQuery();
+        }
     }
 }

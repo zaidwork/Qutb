@@ -1,0 +1,681 @@
+using AgencyManager.Core.Common;
+using AgencyManager.Core.Entities;
+using AgencyManager.Core.Enums;
+using AgencyManager.Infrastructure.Data;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace AgencyManager.Infrastructure.Services;
+
+public sealed record MemberWorkloadSummary(
+    Guid MemberId,
+    string FullName,
+    string RoleLabel,
+    int OpenTasksCount,
+    decimal EstimatedOpenHours,
+    decimal ActualLoggedHours,
+    int LoadPercent);
+
+public sealed record UnifiedActivityItem(
+    string Title,
+    string Subtitle,
+    string Category,
+    string Tone,
+    DateTime TimestampLocal,
+    string TargetTab);
+
+public sealed record StopwatchStopEvaluation(decimal ElapsedHours, bool RequiresOutageConfirmation);
+
+public enum TeamMemberMutationKind
+{
+    Deactivate,
+    Delete,
+    UpdateRole
+}
+
+public sealed record TeamMemberMutationDecision(bool Allowed, string Reason);
+
+/// <summary>
+/// عمليات تشغيلية موحدة لربط المالية والشيكات والمؤقت وضغط العمل والخط الزمني للأنشطة دون تكرار.
+/// </summary>
+public static class AgencyOperationsHelper
+{
+    /// <summary>
+    /// حماية حسابات المديرين والمستخدم الحالي من التعطيل أو الحذف أو خفض الرتبة حتى لا ينغلق النظام بلا مدير نشط.
+    /// </summary>
+    public static TeamMemberMutationDecision EvaluateTeamMemberProtection(
+        IReadOnlyCollection<TeamMember> allMembers,
+        TeamMember target,
+        TeamMemberMutationKind action,
+        Guid? currentUserId = null,
+        RoleType? requestedNewRole = null)
+    {
+        ArgumentNullException.ThrowIfNull(allMembers);
+        ArgumentNullException.ThrowIfNull(target);
+
+        var activeOtherAdmins = allMembers.Count(m => m.Id != target.Id && m.Role == RoleType.Admin && m.IsActive);
+        var totalOtherAdmins = allMembers.Count(m => m.Id != target.Id && m.Role == RoleType.Admin);
+
+        switch (action)
+        {
+            case TeamMemberMutationKind.Delete:
+                if (currentUserId.HasValue && target.Id == currentUserId.Value)
+                {
+                    return new TeamMemberMutationDecision(false, "لا يمكنك حذف حسابك النشط حالياً.");
+                }
+                if (target.Role == RoleType.Admin)
+                {
+                    return new TeamMemberMutationDecision(
+                        false,
+                        totalOtherAdmins == 0
+                            ? "لا يمكن حذف حساب المدير العام الوحيد في المنظومة."
+                            : "لا يمكن حذف حساب المدير العام لحماية صلاحيات المنظومة.");
+                }
+                return new TeamMemberMutationDecision(true, string.Empty);
+
+            case TeamMemberMutationKind.Deactivate:
+                if (currentUserId.HasValue && target.Id == currentUserId.Value)
+                {
+                    return new TeamMemberMutationDecision(false, "لا يمكنك تعطيل حسابك النشط حالياً.");
+                }
+                if (target.Role == RoleType.Admin && activeOtherAdmins == 0)
+                {
+                    return new TeamMemberMutationDecision(false, "لا يمكن تعطيل حساب المدير الوحيد النشط في المنظومة؛ يجب بقاء مدير نشط واحد على الأقل.");
+                }
+                return new TeamMemberMutationDecision(true, string.Empty);
+
+            case TeamMemberMutationKind.UpdateRole:
+                if (requestedNewRole.HasValue && target.Role == RoleType.Admin && requestedNewRole.Value != RoleType.Admin)
+                {
+                    if (currentUserId.HasValue && target.Id == currentUserId.Value)
+                    {
+                        return new TeamMemberMutationDecision(false, "لا يمكنك خفض صلاحية حسابك الإداري الحالي.");
+                    }
+                    if (activeOtherAdmins == 0 || totalOtherAdmins == 0)
+                    {
+                        return new TeamMemberMutationDecision(false, "لا يمكن تغيير رتبة المدير الوحيد في المنظومة أو خفض صلاحيته.");
+                    }
+                }
+                return new TeamMemberMutationDecision(true, string.Empty);
+
+            default:
+                return new TeamMemberMutationDecision(true, string.Empty);
+        }
+    }
+
+    /// <summary>
+    /// تعافٍ تلقائي عند الإقلاع: يضمن بقاء حساب مدير نشط واحد على الأقل داخل قاعدة البيانات.
+    /// </summary>
+    public static int EnsureActiveAdminExists(AppDbContext db, Core.Interfaces.ISecurityService securityService)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(securityService);
+
+        var members = db.TeamMembers
+            .AsNoTracking()
+            .OrderBy(m => m.CreatedAt)
+            .Select(m => new { m.Id, m.Role, m.IsActive, m.Username, m.FullName })
+            .ToList();
+
+        if (members.Count == 0 || members.Any(m => m.Role == RoleType.Admin && m.IsActive))
+        {
+            return 0;
+        }
+
+        var inactiveAdmin = members.FirstOrDefault(m => m.Role == RoleType.Admin);
+        if (inactiveAdmin != null)
+        {
+            db.TeamMembers
+                .Where(m => m.Id == inactiveAdmin.Id)
+                .ExecuteUpdate(s => s.SetProperty(m => m.IsActive, true));
+            return 1;
+        }
+
+        var originalOwner = members.FirstOrDefault(m =>
+            string.Equals(m.Username, "admin", StringComparison.OrdinalIgnoreCase) ||
+            (m.FullName != null && m.FullName.Contains("المدير العام", StringComparison.Ordinal)));
+        if (originalOwner != null)
+        {
+            db.TeamMembers
+                .Where(m => m.Id == originalOwner.Id)
+                .ExecuteUpdate(s => s
+                    .SetProperty(m => m.Role, RoleType.Admin)
+                    .SetProperty(m => m.IsActive, true));
+            return 1;
+        }
+
+        db.TeamMembers.Add(new TeamMember
+        {
+            FullName = "المدير العام (المالك)",
+            Username = "admin",
+            PasswordHash = securityService.HashPassword(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32))),
+            Role = RoleType.Admin,
+            Phone = "059-9001122",
+            Email = "owner@agency.com",
+            MonthlyRateOrSalary = 15000,
+            IsActive = true
+        });
+        return 1;
+    }
+    public static PaymentRecord? ClearCheckToPayment(AppDbContext db, BankCheck check)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(check);
+
+        if (check.Amount <= 0m)
+        {
+            return null;
+        }
+
+        check.Status = CheckStatus.Cleared;
+        var validContractId = ResolveValidCheckContractId(db, check);
+        check.ContractId = validContractId;
+
+        var existingPayment = db.PaymentRecords.Local.FirstOrDefault(p => p.BankCheckId == check.Id)
+                              ?? db.PaymentRecords.FirstOrDefault(p => p.BankCheckId == check.Id);
+        if (existingPayment != null)
+        {
+            if (existingPayment.IsConfirmed)
+            {
+                return null;
+            }
+            existingPayment.ClientId = check.ClientId;
+            existingPayment.ContractId = validContractId;
+            existingPayment.Amount = check.Amount;
+            existingPayment.PaymentDate = DateTime.Now;
+            existingPayment.Method = PaymentMethod.Check;
+            existingPayment.ReferenceNumber = $"شيك {check.CheckNumber} - {check.BankName}";
+            existingPayment.Notes = "تم إعادة تحصيل الشيك وتأكيد الدفعة تلقائياً";
+            existingPayment.IsConfirmed = true;
+            return existingPayment;
+        }
+
+        var payment = new PaymentRecord
+        {
+            ClientId = check.ClientId,
+            ContractId = validContractId,
+            BankCheckId = check.Id,
+            Amount = check.Amount,
+            Method = PaymentMethod.Check,
+            PaymentDate = DateTime.Now,
+            ReferenceNumber = $"شيك {check.CheckNumber} - {check.BankName}",
+            Notes = "تم تحصيل الشيك وقيد الدفعة تلقائياً",
+            IsConfirmed = true
+        };
+        db.PaymentRecords.Add(payment);
+        return payment;
+    }
+
+    private static Guid? ResolveValidCheckContractId(AppDbContext db, BankCheck check)
+    {
+        if (!check.ContractId.HasValue) return null;
+        var ctr = db.Contracts.Local.FirstOrDefault(c => c.Id == check.ContractId.Value)
+                  ?? db.Contracts.FirstOrDefault(c => c.Id == check.ContractId.Value);
+        return ctr != null && ctr.ClientId == check.ClientId && ctr.Status != ContractStatus.Cancelled
+            ? ctr.Id
+            : null;
+    }
+
+    /// <summary>
+    /// عكس أثر شيك عند إرجاعه من حالة «تم الصرف» إلى حالة غير محصلة (في الخزنة أو مودع أو مرتجع) لمنع بقاء دفعة مؤكدة وهمية.
+    /// </summary>
+    public static int ReverseCheckPayment(AppDbContext db, BankCheck check, CheckStatus targetStatus, string? reason = null)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(check);
+        if (targetStatus == CheckStatus.Cleared)
+        {
+            throw new ArgumentException("Target status for payment reversal cannot be Cleared.", nameof(targetStatus));
+        }
+
+        check.Status = targetStatus;
+        if (!string.IsNullOrWhiteSpace(reason))
+        {
+            var tag = targetStatus == CheckStatus.Bounced ? "مرتجع" : "تعديل حالة";
+            check.Notes = string.IsNullOrWhiteSpace(check.Notes)
+                ? $"{tag}: {reason.Trim()}"
+                : $"{check.Notes} | {tag}: {reason.Trim()}";
+        }
+
+        int reversed = 0;
+        var linkedPayments = db.PaymentRecords.Local.Where(p => p.BankCheckId == check.Id).ToList();
+        if (linkedPayments.Count == 0)
+        {
+            linkedPayments = db.PaymentRecords.Where(p => p.BankCheckId == check.Id).ToList();
+        }
+        foreach (var pay in linkedPayments.Where(p => p.IsConfirmed))
+        {
+            pay.IsConfirmed = false;
+            var noteSuffix = targetStatus == CheckStatus.Bounced
+                ? "ملغاة لارتجاع الشيك"
+                : "ملغاة لإعادة حالة الشيك لغير محصّل";
+            pay.Notes = string.IsNullOrWhiteSpace(pay.Notes)
+                ? $"دفعة {noteSuffix}"
+                : $"{pay.Notes} [{noteSuffix}]";
+            reversed++;
+        }
+        return reversed;
+    }
+
+    /// <summary>
+    /// عكس أثر شيك مرتجع على سجل المقبوضات إن كان قد سُوّي كدفعة سابقة حتى لا يظهر سداد وهمي.
+    /// </summary>
+    public static int BounceCheckWithReversal(AppDbContext db, BankCheck check, string? reason = null) =>
+        ReverseCheckPayment(db, check, CheckStatus.Bounced, reason);
+
+    public static void DeleteCheckWithReversal(AppDbContext db, BankCheck check)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(check);
+
+        var linked = db.PaymentRecords.Local.Where(p => p.BankCheckId == check.Id).ToList();
+        if (linked.Count == 0)
+        {
+            linked = db.PaymentRecords.Where(p => p.BankCheckId == check.Id).ToList();
+        }
+        if (linked.Count > 0)
+        {
+            db.PaymentRecords.RemoveRange(linked);
+        }
+        db.BankChecks.Remove(check);
+    }
+
+    public static (bool Ok, string Message) DeleteClientSafely(AppDbContext db, Client client)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(client);
+
+        var hasContracts = db.Contracts.Any(c => c.ClientId == client.Id && c.Status != ContractStatus.Cancelled);
+        var hasPayments = db.PaymentRecords.Any(p => p.ClientId == client.Id);
+        var hasChecks = db.BankChecks.Any(ch => ch.ClientId == client.Id);
+        if (hasContracts || hasPayments || hasChecks)
+        {
+            return (false, $"لا يمكن حذف العميل «{client.FullName}» لوجود عقود نشطة أو دفعات أو شيكات مرتبطة به.");
+        }
+
+        var cancelledContracts = db.Contracts.Where(c => c.ClientId == client.Id && c.Status == ContractStatus.Cancelled).ToList();
+        if (cancelledContracts.Count > 0)
+        {
+            db.Contracts.RemoveRange(cancelledContracts);
+        }
+        db.Clients.Remove(client);
+        return (true, $"تم حذف العميل «{client.FullName}» بنجاح.");
+    }
+
+    public static void DeletePaymentWithCheckReversal(AppDbContext db, PaymentRecord pay)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(pay);
+
+        if (pay.BankCheckId.HasValue)
+        {
+            var chk = db.BankChecks.Local.FirstOrDefault(c => c.Id == pay.BankCheckId.Value)
+                      ?? db.BankChecks.FirstOrDefault(c => c.Id == pay.BankCheckId.Value);
+            if (chk != null && chk.Status == CheckStatus.Cleared)
+            {
+                chk.Status = CheckStatus.InVault;
+                chk.Notes = string.IsNullOrWhiteSpace(chk.Notes)
+                    ? "أُعيد للخزنة بعد حذف الدفعة المرتبطة"
+                    : $"{chk.Notes} [أعيد للخزنة بعد حذف الدفعة]";
+            }
+        }
+        db.PaymentRecords.Remove(pay);
+    }
+
+    /// <summary>
+    /// فحص وإصلاح الروابط الشاذة بين العملاء والعقود والدفعات والشيكات (مثل ربط دفعة عميل بعقد عميل آخر أو إبقاء دفعة شيك مرتجع مؤكدة).
+    /// </summary>
+    public static int RepairFinancialIntegrity(AppDbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.IsSqlite())
+        {
+            var connStr = db.Database.GetConnectionString();
+            if (!string.IsNullOrWhiteSpace(connStr))
+            {
+                using var conn = new SqliteConnection(connStr);
+                conn.Open();
+                if (!TableExists(conn, "Contracts") || !TableExists(conn, "PaymentRecords") || !TableExists(conn, "BankChecks"))
+                {
+                    return 0;
+                }
+            }
+        }
+
+        int repaired = 0;
+
+        var contractClientMap = db.Contracts
+            .AsNoTracking()
+            .Select(c => new { c.Id, c.ClientId })
+            .ToDictionary(c => c.Id, c => c.ClientId);
+
+        foreach (var pay in db.PaymentRecords.Where(p => p.ContractId != null).ToList())
+        {
+            if (!contractClientMap.TryGetValue(pay.ContractId!.Value, out var contractClientId) ||
+                contractClientId != pay.ClientId)
+            {
+                pay.ContractId = null;
+                repaired++;
+            }
+        }
+
+        foreach (var chk in db.BankChecks.Where(c => c.ContractId != null).ToList())
+        {
+            if (!contractClientMap.TryGetValue(chk.ContractId!.Value, out var contractClientId) ||
+                contractClientId != chk.ClientId)
+            {
+                chk.ContractId = null;
+                repaired++;
+            }
+        }
+
+        var nonClearedCheckIds = db.BankChecks
+            .AsNoTracking()
+            .Where(c => c.Status != CheckStatus.Cleared)
+            .Select(c => c.Id)
+            .ToHashSet();
+
+        if (nonClearedCheckIds.Count > 0)
+        {
+            foreach (var pay in db.PaymentRecords.Where(p => p.BankCheckId != null && p.IsConfirmed).ToList())
+            {
+                if (nonClearedCheckIds.Contains(pay.BankCheckId!.Value))
+                {
+                    pay.IsConfirmed = false;
+                    repaired++;
+                }
+            }
+        }
+
+        return repaired;
+    }
+
+    public static void StartTaskStopwatch(TaskItem task, DateTime nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        if (task.IsTimerRunning) return;
+        task.IsTimerRunning = true;
+        task.TimerStartedAt = nowUtc;
+        if (task.Status == TaskItemStatus.Pending)
+        {
+            task.Status = TaskItemStatus.InProgress;
+        }
+    }
+
+    public static StopwatchStopEvaluation EvaluateStopwatchStop(DateTime? startedAtUtc, DateTime nowUtc, decimal maxSafeSessionHours = 8.0m)
+    {
+        if (!startedAtUtc.HasValue) return new StopwatchStopEvaluation(0m, false);
+        var elapsed = nowUtc - startedAtUtc.Value;
+        if (elapsed <= TimeSpan.Zero) return new StopwatchStopEvaluation(0m, false);
+        var hrs = Math.Round((decimal)elapsed.TotalHours, 2, MidpointRounding.AwayFromZero);
+        if (hrs < 0.01m && elapsed.TotalSeconds >= 10) hrs = 0.01m;
+        return new StopwatchStopEvaluation(hrs, hrs > maxSafeSessionHours);
+    }
+
+    public static decimal StopTaskStopwatch(TaskItem task, DateTime nowUtc, decimal? overrideHours = null)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        decimal added = 0m;
+        if (task.IsTimerRunning && task.TimerStartedAt.HasValue)
+        {
+            if (overrideHours.HasValue)
+            {
+                added = Math.Max(0m, Math.Round(overrideHours.Value, 2, MidpointRounding.AwayFromZero));
+            }
+            else
+            {
+                added = EvaluateStopwatchStop(task.TimerStartedAt, nowUtc, decimal.MaxValue).ElapsedHours;
+            }
+            task.ActualHoursSpent += added;
+        }
+        task.IsTimerRunning = false;
+        task.TimerStartedAt = null;
+        return added;
+    }
+
+    public static List<MemberWorkloadSummary> ComputeMemberWorkloads(
+        IEnumerable<TeamMember> members,
+        IEnumerable<TaskItem> tasks,
+        decimal monthlyCapacityHours = 40m)
+    {
+        var tasksByMember = tasks.GroupBy(t => t.AssignedToUserId).ToDictionary(g => g.Key, g => g.ToList());
+        return members
+            .Where(m => m.IsActive)
+            .Select(m =>
+            {
+                var mine = tasksByMember.GetValueOrDefault(m.Id) ?? [];
+                var open = mine.Where(t => t.Status != TaskItemStatus.Completed).ToList();
+                var estOpen = open.Sum(t => t.EstimatedHours);
+                var actual = mine.Sum(t => t.ActualHoursSpent);
+                var pct = monthlyCapacityHours > 0
+                    ? (int)Math.Min(100, Math.Round((double)(estOpen / monthlyCapacityHours) * 100))
+                    : 0;
+                return new MemberWorkloadSummary(
+                    m.Id,
+                    m.FullName,
+                    m.Role.ToArabic(),
+                    open.Count,
+                    estOpen,
+                    actual,
+                    pct);
+            })
+            .OrderByDescending(w => w.EstimatedOpenHours)
+            .ToList();
+    }
+
+    public static void AdvanceRetainerBillingDate(Contract contract)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        var anchor = contract.NextBillingDate ?? DateTime.Today;
+        var nextMonth = anchor.AddMonths(1);
+        var safeDay = Math.Clamp(contract.BillingDay <= 0 ? anchor.Day : contract.BillingDay, 1, DateTime.DaysInMonth(nextMonth.Year, nextMonth.Month));
+        contract.NextBillingDate = new DateTime(nextMonth.Year, nextMonth.Month, safeDay);
+    }
+
+    public static (Client Client, Contract Contract) ConvertLeadToClientAndContract(LeadProposal lead)
+    {
+        ArgumentNullException.ThrowIfNull(lead);
+        if (string.Equals(lead.Status, "converted", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("تم تحويل عرض السعر هذا إلى عميل وعقد مسبقاً ولا يمكن تحويله مرتين.");
+        }
+
+        var client = new Client
+        {
+            FullName = lead.FullName.Trim(),
+            CompanyName = lead.CompanyName.Trim(),
+            Phone = lead.Phone.Trim(),
+            Email = lead.Email.Trim(),
+            Notes = "محول من عرض سعر معتمد"
+        };
+
+        var contract = new Contract
+        {
+            ClientId = client.Id,
+            Title = lead.ProjectTitle.Trim(),
+            TotalAmount = Math.Max(0m, lead.ProposedAmount),
+            ProjectScope = lead.Scope.Trim(),
+            Status = ContractStatus.Active,
+            StartDate = DateTime.Now,
+            DeliveryDeadline = DateTime.Now.AddDays(30)
+        };
+
+        lead.Status = "converted";
+        lead.UpdatedAt = DateTime.UtcNow;
+        return (client, contract);
+    }
+
+    public static List<UnifiedActivityItem> BuildUnifiedActivityFeed(
+        IEnumerable<TaskItem> tasks,
+        IEnumerable<PaymentRecord> payments,
+        IEnumerable<BankCheck> checks,
+        IEnumerable<CloudAdvanceRequestDto> advances,
+        string? latestIncomingChatPreview = null)
+    {
+        var list = new List<UnifiedActivityItem>();
+
+        foreach (var t in tasks.OrderByDescending(x => x.CompletedAt ?? x.CreatedAt).Take(8))
+        {
+            var ts = t.CompletedAt ?? t.CreatedAt;
+            if (t.Status == TaskItemStatus.Completed)
+            {
+                list.Add(new UnifiedActivityItem(
+                    $"تسليم مهمة: {t.Title}",
+                    string.IsNullOrWhiteSpace(t.DeliverableLinkOrNotes) ? "تم الإنجاز بنسبة 100%" : t.DeliverableLinkOrNotes,
+                    "مهمة مكتملة",
+                    "green",
+                    ts,
+                    "Tasks"));
+            }
+            else if (!string.IsNullOrWhiteSpace(t.DeliverableLinkOrNotes))
+            {
+                list.Add(new UnifiedActivityItem(
+                    $"تحديث مخرج: {t.Title}",
+                    t.DeliverableLinkOrNotes,
+                    "تسليم / مراجعة",
+                    "blue",
+                    ts,
+                    "Tasks"));
+            }
+        }
+
+        foreach (var p in payments.Where(x => x.IsConfirmed).OrderByDescending(x => x.PaymentDate).Take(6))
+        {
+            list.Add(new UnifiedActivityItem(
+                $"سند قبض مؤكد بقيمة {CurrencyHelper.FormatIls(p.Amount)}",
+                $"{p.Client?.FullName ?? "عميل"} • {p.Method.ToArabic()}",
+                "مالية",
+                "green",
+                p.PaymentDate,
+                "Clients"));
+        }
+
+        foreach (var ch in checks.Where(x => x.IsDueSoon || x.IsOverdue || x.Status == CheckStatus.Cleared || x.Status == CheckStatus.Bounced).Take(6))
+        {
+            var tone = ch.Status == CheckStatus.Bounced || ch.IsOverdue ? "red"
+                     : ch.Status == CheckStatus.Cleared ? "green" : "amber";
+            var label = ch.Status == CheckStatus.Cleared ? $"شيك محصّل #{ch.CheckNumber}"
+                      : ch.Status == CheckStatus.Bounced ? $"شيك مرتجع #{ch.CheckNumber}"
+                      : ch.IsOverdue ? $"شيك متأخر الصرف #{ch.CheckNumber}"
+                      : $"شيك مستحق قريباً #{ch.CheckNumber}";
+            list.Add(new UnifiedActivityItem(
+                label,
+                $"{ch.BankName} • {CurrencyHelper.FormatIls(ch.Amount)}",
+                "شيكات",
+                tone,
+                ch.DueDate,
+                "Checks"));
+        }
+
+        foreach (var adv in advances.OrderByDescending(x => x.CreatedAt).Take(5))
+        {
+            var stLabel = adv.Status == "pending" ? "طلب سلفة معلق"
+                        : adv.Status == "approved" ? "طلب سلفة معتمد" : "طلب سلفة مرفوض";
+            list.Add(new UnifiedActivityItem(
+                $"{stLabel}: {CurrencyHelper.FormatIls(adv.Amount)}",
+                string.IsNullOrWhiteSpace(adv.Reason) ? "من بوابة الفريق" : adv.Reason,
+                "سلف سحابية",
+                adv.Status == "pending" ? "amber" : "blue",
+                adv.CreatedAt.ToLocalTime(),
+                "CloudAdmin"));
+        }
+
+        if (!string.IsNullOrWhiteSpace(latestIncomingChatPreview))
+        {
+            list.Add(new UnifiedActivityItem(
+                "رسالة واردة في بوابة Vivid Pulse",
+                latestIncomingChatPreview,
+                "محادثات",
+                "blue",
+                DateTime.Now,
+                "CloudAdmin"));
+        }
+
+        return list
+            .OrderByDescending(i => i.TimestampLocal)
+            .Take(16)
+            .ToList();
+    }
+
+    public static void EnsureLocalOperationsSchema(SqliteConnection conn)
+    {
+        EnsureColumn(conn, "Clients", "BrandColors", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "Clients", "BrandFonts", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "Clients", "BrandLinks", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "Clients", "LastCollectionReminderAtUtc", "TEXT NULL");
+
+        EnsureColumn(conn, "Contracts", "IsRetainer", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(conn, "Contracts", "BillingDay", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumn(conn, "Contracts", "NextBillingDate", "TEXT NULL");
+
+        EnsureColumn(conn, "PaymentRecords", "BankCheckId", "TEXT NULL");
+
+        if (TableExists(conn, "PaymentRecords"))
+        {
+            using var idxCmd = conn.CreateCommand();
+            idxCmd.CommandText = @"
+                CREATE UNIQUE INDEX IF NOT EXISTS IX_PaymentRecords_BankCheckId
+                ON PaymentRecords(BankCheckId)
+                WHERE BankCheckId IS NOT NULL;";
+            idxCmd.ExecuteNonQuery();
+        }
+
+        using var leadCmd = conn.CreateCommand();
+        leadCmd.CommandText = @"
+            CREATE TABLE IF NOT EXISTS LeadProposals (
+                Id TEXT NOT NULL PRIMARY KEY,
+                FullName TEXT NOT NULL,
+                CompanyName TEXT NOT NULL DEFAULT '',
+                Phone TEXT NOT NULL DEFAULT '',
+                Email TEXT NOT NULL DEFAULT '',
+                ProjectTitle TEXT NOT NULL,
+                ProposedAmount TEXT NOT NULL DEFAULT '0',
+                Scope TEXT NOT NULL DEFAULT '',
+                QuoteItemsJson TEXT NOT NULL DEFAULT '[]',
+                QuoteValidityDays INTEGER NOT NULL DEFAULT 14,
+                Status TEXT NOT NULL DEFAULT 'new',
+                CreatedAt TEXT NOT NULL,
+                UpdatedAt TEXT NOT NULL
+            );";
+        leadCmd.ExecuteNonQuery();
+        EnsureColumn(conn, "LeadProposals", "QuoteItemsJson", "TEXT NOT NULL DEFAULT '[]'");
+        EnsureColumn(conn, "LeadProposals", "QuoteValidityDays", "INTEGER NOT NULL DEFAULT 14");
+    }
+
+    private static bool IsSafeSqlIdentifier(string ident) =>
+        !string.IsNullOrWhiteSpace(ident) &&
+        (char.IsAsciiLetter(ident[0]) || ident[0] == '_') &&
+        ident.All(c => char.IsAsciiLetterOrDigit(c) || c == '_');
+
+    private static bool TableExists(SqliteConnection conn, string table)
+    {
+        if (!IsSafeSqlIdentifier(table)) return false;
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name=@name;";
+        cmd.Parameters.AddWithValue("@name", table);
+        return cmd.ExecuteScalar() is not null;
+    }
+
+    private static void EnsureColumn(SqliteConnection conn, string table, string colName, string colDef)
+    {
+        if (!IsSafeSqlIdentifier(table) || !IsSafeSqlIdentifier(colName))
+            throw new ArgumentException("Invalid SQL identifier.");
+        if (!TableExists(conn, table)) return;
+
+        using var pragma = conn.CreateCommand();
+        pragma.CommandText = $"PRAGMA table_info(\"{table}\");";
+        using var reader = pragma.ExecuteReader();
+        while (reader.Read())
+        {
+            if (string.Equals(reader["name"]?.ToString(), colName, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+        }
+        reader.Close();
+
+        using var alter = conn.CreateCommand();
+        alter.CommandText = $"ALTER TABLE \"{table}\" ADD COLUMN \"{colName}\" {colDef};";
+        alter.ExecuteNonQuery();
+    }
+}

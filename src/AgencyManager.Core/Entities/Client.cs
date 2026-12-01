@@ -1,3 +1,5 @@
+using AgencyManager.Core.Enums;
+
 namespace AgencyManager.Core.Entities;
 
 public class Client
@@ -9,6 +11,10 @@ public class Client
     public string Email { get; set; } = string.Empty;
     public string Address { get; set; } = string.Empty;
     public string Notes { get; set; } = string.Empty;
+    public string BrandColors { get; set; } = string.Empty;
+    public string BrandFonts { get; set; } = string.Empty;
+    public string BrandLinks { get; set; } = string.Empty;
+    public DateTime? LastCollectionReminderAtUtc { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
     // العقود والدفعات والشيكات
@@ -17,8 +23,10 @@ public class Client
     public ICollection<VaultCredential> Credentials { get; set; } = new List<VaultCredential>();
     public ICollection<BankCheck> Checks { get; set; } = new List<BankCheck>();
 
-    // حسابات مالية مجمعة بالشيكل ₪
-    public decimal TotalAgreedDeals => Contracts?.Sum(c => c.TotalAmount) ?? 0;
-    public decimal TotalPaid => Payments?.Where(p => p.IsConfirmed).Sum(p => p.Amount) ?? 0;
-    public decimal BalanceDue => TotalAgreedDeals - TotalPaid;
+    // حسابات مالية مجمعة بالشيكل ₪ (تستبعد العقود الملغاة)
+    public decimal TotalAgreedDeals => Contracts?.Where(c => c.Status != ContractStatus.Cancelled).Sum(c => Math.Max(0m, c.TotalAmount)) ?? 0m;
+    public decimal TotalPaid => Payments?.Where(p => p.IsConfirmed && p.Amount > 0m).Sum(p => p.Amount) ?? 0m;
+    public decimal BalanceDue => Math.Round(TotalAgreedDeals - TotalPaid, 2, MidpointRounding.AwayFromZero);
+    public decimal OutstandingDebt => Math.Max(0m, BalanceDue);
+    public decimal AdvanceCredit => Math.Max(0m, -BalanceDue);
 }

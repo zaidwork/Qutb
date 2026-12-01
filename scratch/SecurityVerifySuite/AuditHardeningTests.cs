@@ -1,0 +1,429 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using AgencyManager.Core.Entities;
+using AgencyManager.Core.Enums;
+using AgencyManager.Core.Services;
+using AgencyManager.Infrastructure.Data;
+using AgencyManager.Infrastructure.Services;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace SecurityVerifySuite;
+
+public static class AuditHardeningTests
+{
+    public static void Run(Action<bool, string, string?> assert)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"AuditHardening_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var pDir = Path.Combine(tempDir, "local");
+            var sDir = Path.Combine(tempDir, "roaming");
+            var dbPath = Path.Combine(tempDir, "audit.db");
+            var sec = new SecurityService(pDir, sDir);
+            var opts = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={dbPath}").Options;
+
+            using (var db = new AppDbContext(opts))
+            {
+                DbInitializer.Initialize(db, sec, seedDemoData: false);
+            }
+
+            // -----------------------------------------------------------------
+            // A01 (FIN-01): Payroll isolates per-member overpayment and Admin/inactive payouts
+            // -----------------------------------------------------------------
+            {
+                var empA = new TeamMember { FullName = "موظف أ", Role = RoleType.Developer, MonthlyRateOrSalary = 4000m, IsActive = true };
+                var empB = new TeamMember { FullName = "موظف ب", Role = RoleType.Designer, MonthlyRateOrSalary = 4000m, IsActive = true };
+                var admin = new TeamMember { FullName = "المدير", Role = RoleType.Admin, MonthlyRateOrSalary = 15000m, IsActive = true };
+                var inactive = new TeamMember { FullName = "سابق", Role = RoleType.VideoEditor, MonthlyRateOrSalary = 3000m, IsActive = false };
+
+                var exps = new List<CompanyExpense>
+                {
+                    // empA overpaid by 1,000 -> MUST NOT reduce empB's remaining 4,000 payable!
+                    new() { TeamMemberId = empA.Id, Category = ExpenseCategory.TeamSalaryOrAdvance, Amount = 5000m, ExpenseDate = new DateTime(2026, 11, 5) },
+                    // Admin withdrawal -> MUST NOT reduce active non-admin staff payroll!
+                    new() { TeamMemberId = admin.Id, Category = ExpenseCategory.TeamSalaryOrAdvance, Amount = 2000m, ExpenseDate = new DateTime(2026, 11, 6) },
+                    // Inactive staff final settlement -> MUST NOT reduce active staff payroll!
+                    new() { TeamMemberId = inactive.Id, Category = ExpenseCategory.TeamSalaryOrAdvance, Amount = 1500m, ExpenseDate = new DateTime(2026, 11, 7) },
+                    // General unattributed staff advance -> deducts 500 from remaining pool
+                    new() { TeamMemberId = null, Category = ExpenseCategory.TeamSalaryOrAdvance, Amount = 500m, ExpenseDate = new DateTime(2026, 11, 8) }
+                };
+
+                var summary = FinancialLedgerService.ComputePayrollSummary(
+                    new[] { empA, empB, admin, inactive },
+                    exps,
+                    2026,
+                    11);
+
+                assert(summary.TotalActiveSalaries == 8000m &&
+                       summary.CurrentMonthAdvances == 5500m &&
+                       summary.NetRemainingPayable == 3500m,
+                    "A01 Payroll isolates employee overpayment and Admin/inactive payouts from reducing other staff salaries",
+                    $"Salaries={summary.TotalActiveSalaries}, Adv={summary.CurrentMonthAdvances}, Net={summary.NetRemainingPayable}");
+            }
+
+            // -----------------------------------------------------------------
+            // A02 (FIN-02): ZaidIntelligenceService avoids double-counting paid subscriptions
+            // -----------------------------------------------------------------
+            {
+                var refNow = new DateTime(2026, 11, 15, 10, 0, 0);
+                var client = new Client { Id = Guid.NewGuid(), FullName = "عميل اشتراكات" };
+                var pay = new PaymentRecord { Id = Guid.NewGuid(), ClientId = client.Id, Amount = 10_000m, PaymentDate = refNow.AddDays(-2), IsConfirmed = true };
+                var sub = new SubscriptionItem { Id = Guid.NewGuid(), ServiceName = "Adobe CC", Cost = 1000m, Cycle = BillingCycle.Monthly, IsActive = true, NextRenewalDate = refNow.AddDays(20) };
+                var paidSubExp = new CompanyExpense
+                {
+                    Id = Guid.NewGuid(),
+                    Title = "تجديد اشتراك: Adobe CC",
+                    Category = ExpenseCategory.SoftwareSubscription,
+                    Amount = 1000m,
+                    ExpenseDate = refNow.AddDays(-1)
+                };
+
+                var radarFullPaid = ZaidIntelligenceService.Analyze([client], [], [pay], [], [], [], [paidSubExp], [sub], [], refNow);
+                assert(radarFullPaid.CurrentLiquidCash == 9000m &&
+                       radarFullPaid.EstimatedMonthlyNetMargin == 9000m &&
+                       radarFullPaid.ProjectedCashflow30Days == 9000m &&
+                       radarFullPaid.ProjectedCashflow60Days == 8000m &&
+                       radarFullPaid.ProjectedCashflow90Days == 7000m,
+                    "A02 ZaidIntelligenceService does not double-count software subscriptions already paid this month",
+                    $"Cash={radarFullPaid.CurrentLiquidCash}, Net={radarFullPaid.EstimatedMonthlyNetMargin}, 30d={radarFullPaid.ProjectedCashflow30Days}, 60d={radarFullPaid.ProjectedCashflow60Days}");
+
+                // Partial payment (400 paid out of 1000 monthly subs) -> only 600 remaining in month 1
+                var partialSubExp = new CompanyExpense
+                {
+                    Id = Guid.NewGuid(),
+                    Title = "تجديد جزئي",
+                    Category = ExpenseCategory.SoftwareSubscription,
+                    Amount = 400m,
+                    ExpenseDate = refNow.AddDays(-1)
+                };
+                var radarPartial = ZaidIntelligenceService.Analyze([client], [], [pay], [], [], [], [partialSubExp], [sub], [], refNow);
+                assert(radarPartial.CurrentLiquidCash == 9600m &&
+                       radarPartial.EstimatedMonthlyNetMargin == 9000m &&
+                       radarPartial.ProjectedCashflow30Days == 9000m,
+                    "A02b Partially paid monthly subscriptions only budget remaining unpaid balance in month 1",
+                    $"Cash={radarPartial.CurrentLiquidCash}, Net={radarPartial.EstimatedMonthlyNetMargin}, 30d={radarPartial.ProjectedCashflow30Days}");
+            }
+
+            // -----------------------------------------------------------------
+            // A03 (FIN-03): Zaid live snapshot computes ledger over ALL clients/contracts (no .Take(25) truncation corruption)
+            // -----------------------------------------------------------------
+            {
+                var snapDbPath = Path.Combine(tempDir, "snap_large.db");
+                var snapOpts = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={snapDbPath}").Options;
+                using var snapDb = new AppDbContext(snapOpts);
+                DbInitializer.Initialize(snapDb, sec, seedDemoData: false);
+
+                for (int i = 1; i <= 35; i++)
+                {
+                    var cl = new Client { FullName = $"عميل رقم {i:00}", CompanyName = $"شركة {i:00}" };
+                    var ctr = new Contract
+                    {
+                        ClientId = cl.Id,
+                        ContractNumber = $"BIG-{i:000}",
+                        Title = $"مشروع {i:00}",
+                        TotalAmount = 1000m,
+                        Status = ContractStatus.Active,
+                        StartDate = DateTime.Now.AddDays(-40 + i)
+                    };
+                    var py = new PaymentRecord
+                    {
+                        ClientId = cl.Id,
+                        ContractId = ctr.Id,
+                        Amount = 1000m,
+                        IsConfirmed = true,
+                        PaymentDate = DateTime.Now.AddDays(-1)
+                    };
+                    snapDb.Clients.Add(cl);
+                    snapDb.Contracts.Add(ctr);
+                    snapDb.PaymentRecords.Add(py);
+                }
+                snapDb.SaveChanges();
+
+                var snapshot = ZaidAiService.BuildLiveWorkspaceSnapshotAsync(snapDb).GetAwaiter().GetResult();
+                assert(snapshot.Contains("35,000") && !snapshot.Contains("فائض دائن 1,000"),
+                    "A03 BuildLiveWorkspaceSnapshotAsync computes ledger on complete dataset (>30 clients/contracts) without fake credits",
+                    snapshot.Split('\n').FirstOrDefault(l => l.Contains("العقود السارية")) ?? snapshot[..Math.Min(180, snapshot.Length)]);
+            }
+
+            // -----------------------------------------------------------------
+            // A04 (FIN-04): Check zero-amount guard, cancelled-contract exclusion, ReverseCheckPayment & RepairFinancialIntegrity
+            // -----------------------------------------------------------------
+            using (var db = new AppDbContext(opts))
+            {
+                var cl = new Client { FullName = "عميل شيكات" };
+                var cancelledCtr = new Contract { ClientId = cl.Id, ContractNumber = "CN-X", Title = "ملغي", TotalAmount = 5000m, Status = ContractStatus.Cancelled };
+                var activeCtr = new Contract { ClientId = cl.Id, ContractNumber = "AC-1", Title = "نشط", TotalAmount = 5000m, Status = ContractStatus.Active };
+                db.Clients.Add(cl);
+                db.Contracts.AddRange(cancelledCtr, activeCtr);
+
+                var zeroCheck = new BankCheck { ClientId = cl.Id, CheckNumber = "ZERO-1", BankName = "بنك", Amount = 0m, Status = CheckStatus.InVault };
+                var cancelLinkCheck = new BankCheck { ClientId = cl.Id, ContractId = cancelledCtr.Id, CheckNumber = "CNL-1", BankName = "بنك", Amount = 1500m, Status = CheckStatus.InVault };
+                db.BankChecks.AddRange(zeroCheck, cancelLinkCheck);
+                db.SaveChanges();
+
+                var zeroPay = AgencyOperationsHelper.ClearCheckToPayment(db, zeroCheck);
+                assert(zeroPay == null && zeroCheck.Status == CheckStatus.InVault,
+                    "A04a ClearCheckToPayment refuses zero/negative amount checks",
+                    $"Status={zeroCheck.Status}, Pay={zeroPay != null}");
+
+                var cnlPay = AgencyOperationsHelper.ClearCheckToPayment(db, cancelLinkCheck);
+                db.SaveChanges();
+                assert(cnlPay != null && cnlPay.ContractId == null && cancelLinkCheck.ContractId == null,
+                    "A04b ClearCheckToPayment unlinks Cancelled contract instead of crediting a cancelled deal",
+                    $"ContractId={cnlPay?.ContractId}");
+
+                // Reverse cleared check back to Deposited -> payment must be unconfirmed!
+                var revCount = AgencyOperationsHelper.ReverseCheckPayment(db, cancelLinkCheck, CheckStatus.Deposited, "إعادة للإيداع البنكي");
+                db.SaveChanges();
+                var stillConfirmed = db.PaymentRecords.AsNoTracking().Any(p => p.BankCheckId == cancelLinkCheck.Id && p.IsConfirmed);
+                assert(revCount == 1 && cancelLinkCheck.Status == CheckStatus.Deposited && !stillConfirmed,
+                    "A04c ReverseCheckPayment unconfirms payment when a Cleared check reverts to Deposited/InVault",
+                    $"Rev={revCount}, Status={cancelLinkCheck.Status}, Confirmed={stillConfirmed}");
+
+                // Corrupt DB state: InVault check with a confirmed payment -> RepairFinancialIntegrity must fix it!
+                var orphanChk = new BankCheck { ClientId = cl.Id, ContractId = activeCtr.Id, CheckNumber = "INV-9", BankName = "بنك", Amount = 2000m, Status = CheckStatus.InVault };
+                var orphanPay = new PaymentRecord { ClientId = cl.Id, ContractId = activeCtr.Id, BankCheckId = orphanChk.Id, Amount = 2000m, IsConfirmed = true };
+                db.BankChecks.Add(orphanChk);
+                db.PaymentRecords.Add(orphanPay);
+                db.SaveChanges();
+
+                var repaired = AgencyOperationsHelper.RepairFinancialIntegrity(db);
+                db.SaveChanges();
+                var fixedPayConfirmed = db.PaymentRecords.AsNoTracking().First(p => p.Id == orphanPay.Id).IsConfirmed;
+                assert(repaired >= 1 && !fixedPayConfirmed,
+                    "A04d RepairFinancialIntegrity unconfirms confirmed payments linked to InVault/Deposited checks",
+                    $"Repaired={repaired}, StillConfirmed={fixedPayConfirmed}");
+            }
+
+            // -----------------------------------------------------------------
+            // A05 (FIN-05): LeadProposal double-conversion guard & negative amount defense
+            // -----------------------------------------------------------------
+            {
+                var lead = new LeadProposal { FullName = "عميل فرصة", ProjectTitle = "تطوير", ProposedAmount = 4500m, Status = "approved" };
+                var first = AgencyOperationsHelper.ConvertLeadToClientAndContract(lead);
+                bool threwDuplicate = false;
+                try
+                {
+                    AgencyOperationsHelper.ConvertLeadToClientAndContract(lead);
+                }
+                catch (InvalidOperationException)
+                {
+                    threwDuplicate = true;
+                }
+                assert(first.Contract.TotalAmount == 4500m && threwDuplicate,
+                    "A05 ConvertLeadToClientAndContract rejects converting an already-converted lead",
+                    $"ThrewDuplicate={threwDuplicate}");
+            }
+
+            // -----------------------------------------------------------------
+            // A06 (FIN-07): Zaid subscription renewal logs SoftwareSubscription expense & PDF digest filters month
+            // -----------------------------------------------------------------
+            using (var db = new AppDbContext(opts))
+            {
+                var pdfSvc = new PdfReportService();
+                var exec = new ZaidToolExecutor(db, pdfSvc, new AgencyDocumentInfo { AgencyName = "Vivid Pulse" });
+                var sub = new SubscriptionItem { ServiceName = "Vercel Pro", Cost = 220m, Cycle = BillingCycle.Monthly, NextRenewalDate = DateTime.Today, IsActive = true };
+                db.SubscriptionItems.Add(sub);
+                db.SaveChanges();
+
+                var expCountBefore = db.CompanyExpenses.Count(e => e.Category == ExpenseCategory.SoftwareSubscription);
+                var renewRes = exec.ExecuteToolCallAsync(
+                    "manage_subscription",
+                    JsonSerializer.SerializeToElement(new { action = "renew", subscription_id = sub.Id }),
+                    RoleType.Admin).GetAwaiter().GetResult();
+                var expAfter = db.CompanyExpenses.AsNoTracking().FirstOrDefault(e => e.Category == ExpenseCategory.SoftwareSubscription && e.Amount == 220m);
+                assert(renewRes.Executed && db.CompanyExpenses.Count(e => e.Category == ExpenseCategory.SoftwareSubscription) == expCountBefore + 1 && expAfter != null,
+                    "A06 Zaid manage_subscription renew logs matching SoftwareSubscription expense for cashflow parity",
+                    renewRes.Message);
+            }
+
+            // -----------------------------------------------------------------
+            // A07 (SEC-05): Safe storage path validator prevents traversal & query injection
+            // -----------------------------------------------------------------
+            {
+                var okChat = SupabaseCloudService.IsSafeStoragePath("chat/550e8400-e29b-41d4-a716-446655440000/1700_receipt.pdf");
+                var okDeliv = SupabaseCloudService.IsSafeStoragePath("deliverables/550e8400-e29b-41d4-a716-446655440000/final.zip");
+                var badTrav = SupabaseCloudService.IsSafeStoragePath("chat/../admin/secret.pdf");
+                var badQuery = SupabaseCloudService.IsSafeStoragePath("chat/550e8400-e29b-41d4-a716-446655440000/a.png?download=1");
+                var badHash = SupabaseCloudService.IsSafeStoragePath("chat/550e8400-e29b-41d4-a716-446655440000/a.png#frag");
+                var badBucket = SupabaseCloudService.IsSafeStoragePath("private/550e8400-e29b-41d4-a716-446655440000/a.png");
+
+                assert(okChat && okDeliv && !badTrav && !badQuery && !badHash && !badBucket,
+                    "A07 SupabaseCloudService.IsSafeStoragePath rejects path traversal, query injection, and non-whitelisted prefixes",
+                    $"okChat={okChat}, trav={badTrav}, query={badQuery}, hash={badHash}");
+            }
+
+            // -----------------------------------------------------------------
+            // A08 (SEC-07): CSPRNG 128-bit TrackingToken on new contracts
+            // -----------------------------------------------------------------
+            {
+                var c1 = new Contract();
+                var c2 = new Contract();
+                assert(c1.TrackingToken.Length == 32 && c2.TrackingToken.Length == 32 && c1.TrackingToken != c2.TrackingToken,
+                    "A08 Contract.TrackingToken uses 128-bit (32 hex chars) cryptographically random entropy",
+                    $"Len1={c1.TrackingToken.Length}, Len2={c2.TrackingToken.Length}");
+            }
+
+            // -----------------------------------------------------------------
+            // A09 (SEC-08): PBKDF2 iteration upper bound + GZip bomb protection
+            // -----------------------------------------------------------------
+            {
+                var hugeIterHash = $"pbkdf2-sha256$99999999${Convert.ToBase64String(new byte[16])}${Convert.ToBase64String(new byte[32])}";
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var hugeRejected = !sec.VerifyPassword("test", hugeIterHash);
+                sw.Stop();
+                var shortSaltHash = $"pbkdf2-sha256$100000${Convert.ToBase64String(new byte[4])}${Convert.ToBase64String(new byte[32])}";
+                var shortRejected = !sec.VerifyPassword("test", shortSaltHash);
+
+                assert(hugeRejected && sw.ElapsedMilliseconds < 200 && shortRejected,
+                    "A09a SecurityService rejects excessive PBKDF2 iterations (>2M) and short salts without DoS",
+                    $"HugeRej={hugeRejected}, Ms={sw.ElapsedMilliseconds}, ShortRej={shortRejected}");
+
+                // GZip decompression bomb test (small compressed payload expanding > maxBytes)
+                byte[] gzBomb;
+                using (var rawMs = new MemoryStream())
+                {
+                    using (var gz = new GZipStream(rawMs, CompressionLevel.Optimal, leaveOpen: true))
+                    {
+                        var block = new byte[64 * 1024]; // 64KB zeroes compress to ~100 bytes
+                        for (int i = 0; i < 32; i++) gz.Write(block, 0, block.Length); // 2MB decompressed
+                    }
+                    gzBomb = rawMs.ToArray();
+                }
+
+                bool bombBlocked = false;
+                try
+                {
+                    BackupService.DecompressBoundedGzip(gzBomb, maxBytes: 512 * 1024); // 512KB cap
+                }
+                catch (InvalidDataException)
+                {
+                    bombBlocked = true;
+                }
+                assert(bombBlocked,
+                    "A09b BackupService.DecompressBoundedGzip blocks GZip decompression bombs exceeding byte cap",
+                    $"BombCompressedLen={gzBomb.Length}, Blocked={bombBlocked}");
+            }
+
+            // -----------------------------------------------------------------
+            // A10 (SEC-11): No hardcoded admin123, AdminPinService & TeamAuthService & Zaid security hardening
+            // -----------------------------------------------------------------
+            using (var db = new AppDbContext(opts))
+            {
+                var admin = db.TeamMembers.AsNoTracking().First(m => m.Role == RoleType.Admin);
+                assert(!sec.VerifyPassword("admin123", admin.PasswordHash),
+                    "A10a DbInitializer no longer seeds hardcoded weak 'admin123' PasswordHash",
+                    null);
+
+                // AdminPinService: UnlockAsTeamMember must refuse Admin or inactive member; Biometric resets FailedAttempts
+                var pinOpts = new SecurityStorageOptions
+                {
+                    PrimaryDirectory = Path.Combine(tempDir, "a10_p"),
+                    ShadowDirectory = Path.Combine(tempDir, "a10_s"),
+                    SqliteDbPath = dbPath
+                };
+                var fakeUtc = new DateTime(2026, 11, 26, 10, 0, 0, DateTimeKind.Utc);
+                var pinSvc = new AdminPinService(sec, pinOpts, () => fakeUtc);
+                pinSvc.CompleteInitialSetup("739158");
+
+                bool adminTeamUnlockBlocked = false;
+                try { pinSvc.UnlockAsTeamMember(admin); }
+                catch (InvalidOperationException) { adminTeamUnlockBlocked = true; }
+
+                var inactiveDev = new TeamMember { FullName = "معطل", Role = RoleType.Developer, IsActive = false };
+                bool inactiveTeamUnlockBlocked = false;
+                try { pinSvc.UnlockAsTeamMember(inactiveDev); }
+                catch (InvalidOperationException) { inactiveTeamUnlockBlocked = true; }
+
+                pinSvc.VerifyAndUnlock("000000");
+                pinSvc.VerifyAndUnlock("000000");
+                var failsBeforeBio = pinSvc.FailedAttempts;
+                var bioOk = pinSvc.TryBiometricUnlock(true);
+                assert(adminTeamUnlockBlocked && inactiveTeamUnlockBlocked && failsBeforeBio == 2 && bioOk.Success && pinSvc.FailedAttempts == 0,
+                    "A10b AdminPinService blocks UnlockAsTeamMember for Admin/inactive and resets FailedAttempts on biometric unlock",
+                    $"AdmBlk={adminTeamUnlockBlocked}, InactBlk={inactiveTeamUnlockBlocked}, FailsAfterBio={pinSvc.FailedAttempts}");
+
+                // TeamAuthService exponential backoff on repeated lockout waves
+                var dev = new TeamMember { FullName = "مبرمج اختبار", Username = "dev_backoff", Role = RoleType.Developer, IsActive = true };
+                db.TeamMembers.Add(dev);
+                db.SaveChanges();
+                var teamUtc = new DateTime(2026, 11, 26, 12, 0, 0, DateTimeKind.Utc);
+                var teamAuth = new TeamAuthService(sec, dbPath, () => teamUtc);
+                teamAuth.SetMemberAccessPin(dev.Id, "847291", RoleType.Admin);
+                TeamAuthResult? wave1Lock = null;
+                for (int i = 0; i < 5; i++) wave1Lock = teamAuth.AuthenticateMember(dev.Id, "000000");
+                teamUtc = teamUtc.AddSeconds(35);
+                var wave2Lock = teamAuth.AuthenticateMember(dev.Id, "000000");
+                assert(wave1Lock?.IsLockedOut == true && wave1Lock.RemainingLockoutSeconds == 30 &&
+                       wave2Lock.IsLockedOut && wave2Lock.RemainingLockoutSeconds >= 60,
+                    "A10c TeamAuthService applies exponential lockout backoff on repeated failed waves",
+                    $"Wave1={wave1Lock?.RemainingLockoutSeconds}s, Wave2={wave2Lock.RemainingLockoutSeconds}s");
+
+                // ZaidToolExecutor: execute_batch_actions rejects non-Admin & adding Admin requires confirmation
+                var zExec = new ZaidToolExecutor(db, new PdfReportService(), new AgencyDocumentInfo { AgencyName = "Vivid" });
+                var nonAdminBatch = zExec.ExecuteToolCallAsync(
+                    "execute_batch_actions",
+                    JsonDocument.Parse("""{"actions":[{"tool":"add_client","args":{"full_name":"مخترق دفعة"}}]}""").RootElement,
+                    RoleType.Developer).GetAwaiter().GetResult();
+                var addAdminRes = zExec.ExecuteToolCallAsync(
+                    "manage_team_member",
+                    JsonDocument.Parse("""{"action":"add","full_name":"مدير جديد","role":"Admin","pin":"849201"}""").RootElement,
+                    RoleType.Admin).GetAwaiter().GetResult();
+                assert(!nonAdminBatch.Executed && !db.Clients.Any(c => c.FullName == "مخترق دفعة") &&
+                       !addAdminRes.Executed && addAdminRes.RequiresConfirmation,
+                    "A10d ZaidToolExecutor enforces callerRole in batch actions and requires confirmation before creating an Admin user",
+                    $"BatchExec={nonAdminBatch.Executed}, AddAdminConfirm={addAdminRes.RequiresConfirmation}");
+
+                // ZaidAiService local endpoint SSRF check
+                var okLocal = ZaidAiService.IsAllowedLocalEndpoint("http://127.0.0.1:11434/v1/chat/completions");
+                var okHttps = ZaidAiService.IsAllowedLocalEndpoint("https://api.openai.com/v1/chat/completions");
+                var badMeta = ZaidAiService.IsAllowedLocalEndpoint("http://169.254.169.254/latest/meta-data");
+                var badFile = ZaidAiService.IsAllowedLocalEndpoint("file:///C:/Windows/win.ini");
+                var badLinkLocalV6 = ZaidAiService.IsAllowedLocalEndpoint("http://[fe80::1]/v1");
+                assert(okLocal && okHttps && !badMeta && !badFile && !badLinkLocalV6,
+                    "A10e ZaidAiService.IsAllowedLocalEndpoint rejects metadata/link-local/non-HTTP SSRF targets",
+                    $"local={okLocal}, meta={badMeta}, file={badFile}, v6={badLinkLocalV6}");
+            }
+
+            // -----------------------------------------------------------------
+            // A11: Source-level UI RBAC, financial display, and sync order verification
+            // -----------------------------------------------------------------
+            {
+                var rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+                var tasksSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "TasksView.razor"));
+                var settingsSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "SettingsView.razor"));
+                var layoutSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Layout", "MainLayout.razor"));
+                var dashSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "DashboardView.razor"));
+                var checksSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "ChecksView.razor"));
+                var cloudSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Infrastructure", "Services", "SupabaseCloudService.cs"));
+
+                var tasksGuarded = tasksSrc.Contains("if (!State.IsAdmin) return;") &&
+                                   tasksSrc.Contains("CanManageTasks");
+                var settingsGuarded = settingsSrc.Contains("if (!State.IsAdmin) return;") &&
+                                      settingsSrc.Contains("IsValidHexColor");
+                var layoutGuarded = layoutSrc.Contains("if (!State.CanAccessTab(\"CloudAdmin\")) return;");
+                var dashConfirmedOnly = dashSrc.Contains("filteredPayments.Where(p => p.IsConfirmed && p.Amount > 0m)");
+                var checksReverse = checksSrc.Contains("ReverseCheckPayment");
+                var syncSaveBeforeRepair = cloudSrc.IndexOf("await db.SaveChangesAsync();", StringComparison.Ordinal) > 0 &&
+                                           cloudSrc.Contains("// Save pulled entities before running RepairFinancialIntegrity");
+
+                assert(tasksGuarded && settingsGuarded && layoutGuarded && dashConfirmedOnly && checksReverse && syncSaveBeforeRepair,
+                    "A11 UI RBAC guards (Tasks/Settings/MainLayout), Dashboard confirmed filter, Check reversal, and Sync save-before-repair wired cleanly",
+                    $"Tasks={tasksGuarded}, Settings={settingsGuarded}, Layout={layoutGuarded}, Dash={dashConfirmedOnly}, Checks={checksReverse}, Sync={syncSaveBeforeRepair}");
+            }
+        }
+        finally
+        {
+            try
+            {
+                SqliteConnection.ClearAllPools();
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+            catch { }
+        }
+    }
+}

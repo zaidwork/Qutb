@@ -1,243 +1,659 @@
+@using AgencyManager.Core.Services
 @inject AppDbContext Db
 @inject AppState State
+@inject SupabaseCloudService CloudSvc
+@inject PdfReportService PdfSvc
+@inject AgencyDynamicExtensionService ExtSvc
+@inject DynamicExtensionNotifier ExtNotifier
+@inject IJSRuntime JS
+@implements IDisposable
 
-<!-- شريط بطاقات الأرقام والمؤشرات المالية الرئيسية -->
-<div class="kpi-grid">
-    <!-- إجمالي العقود -->
-    <div class="kpi-card">
-        <div class="kpi-info">
-            <div class="kpi-label">إجمالي قيمة التعاقدات والمشاريع</div>
-            <div class="kpi-value blue">@CurrencyHelper.FormatIls(TotalContractsRevenue)</div>
-            <div class="kpi-subtext">
-                <span style="color: var(--status-success); font-weight: 700;">@ContractsCount عقود نشطة</span> في الشركة
+<div class="apple-dashboard-layout">
+    <!-- العمود الأيمن العريض: الكرت المالي الرئيسي وقسم المشاريع وسجل التحصيل -->
+    <div class="apple-main-col">
+        @foreach (var banner in DynamicBanners)
+        {
+            <div class="content-card" style="margin-bottom: 14px; padding: 12px 16px; border-right: 4px solid @banner.AccentHex; background: @(banner.AccentHex)0D; display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                <div style="font-size: 13px; font-weight: 700; color: var(--text-primary);">✦ @banner.Value</div>
+                <span class="badge badge-blue" style="font-size: 10px;">إعلان حي من زيد</span>
             </div>
-        </div>
-        <div class="kpi-icon-badge blue">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
-                <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
-            </svg>
-        </div>
-    </div>
+        }
 
-    <!-- الديون المتبقية -->
-    <div class="kpi-card">
-        <div class="kpi-info">
-            <div class="kpi-label">مستحقات متبقية عند الزبائن</div>
-            <div class="kpi-value yellow">@CurrencyHelper.FormatIls(PendingClientBalances)</div>
-            <div class="kpi-subtext">
-                <span style="color: var(--accent-yellow-dark); font-weight: 700;">@UnpaidContractsCount عقود</span> عليها أرصدة معلقة
-            </div>
-        </div>
-        <div class="kpi-icon-badge yellow">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="12" y1="8" x2="12" y2="12"></line>
-                <line x1="12" y1="16" x2="12.01" y2="16"></line>
-            </svg>
-        </div>
-    </div>
+        <!-- الكرت المالي التنفيذي الفاخر (Apple Executive Cashflow Hero Card) -->
+        <div class="apple-hero-card">
+            <div class="hero-top-row">
+                <!-- اليمين: المقبوضات الفعلية مع الشارة الخضراء -->
+                <div class="hero-revenue-col">
+                    <span class="hero-label">المقبوضات الفعلية (@State.SelectedPeriodLabel)</span>
+                    <div class="hero-main-number font-mono dir-ltr">
+                        @CurrencyHelper.FormatIls(TotalCollectedCash)
+                    </div>
+                    <div class="hero-status-pill">
+                        <span class="live-dot-green" style="width: 6px; height: 6px;"></span>
+                        <span>@CollectionRateLabel</span>
+                    </div>
+                </div>
 
-    <!-- شيكات مؤجلة في الخزنة -->
-    <div class="kpi-card">
-        <div class="kpi-info">
-            <div class="kpi-label">شيكات مؤجلة في الخزنة</div>
-            <div class="kpi-value">@CurrencyHelper.FormatIls(ChecksInVaultAmount)</div>
-            <div class="kpi-subtext">
-                <span>@ChecksCount شيكات بانتظار تاريخ الاستحقاق</span>
+                <!-- اليسار: عدد العقود النشطة بأسلوب أبل -->
+                <div class="active-contracts-tag" style="cursor: pointer;" @onclick="@(() => State.SetTab("Contracts"))">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                        <polyline points="2 17 12 22 22 17"></polyline>
+                        <polyline points="2 12 12 17 22 12"></polyline>
+                    </svg>
+                    <span>@ContractsCount عقداً مسجلاً</span>
+                </div>
             </div>
-        </div>
-        <div class="kpi-icon-badge blue">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="2" y="5" width="20" height="14" rx="2"></rect>
-                <line x1="2" y1="10" x2="22" y2="10"></line>
-                <circle cx="6" cy="15" r="1"></circle>
-                <line x1="10" y1="15" x2="18" y2="15"></line>
-            </svg>
-        </div>
-    </div>
 
-    <!-- المقبوضات الفعلية النقدية والبنكية -->
-    <div class="kpi-card">
-        <div class="kpi-info">
-            <div class="kpi-label">المقبوضات المحصلة فعلياً</div>
-            <div class="kpi-value" style="color: var(--status-success);">@CurrencyHelper.FormatIls(TotalCollectedCash)</div>
-            <div class="kpi-subtext">
-                <span>كاش، شيكات مصروفة، تحويل، Bit</span>
-            </div>
-        </div>
-        <div class="kpi-icon-badge green">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                <polyline points="22 4 12 14.01 9 11.01"></polyline>
-            </svg>
-        </div>
-    </div>
-</div>
+            <!-- الرسم البياني المنحني الانسيابي الحقيقي المبني من دفعات قاعدة البيانات -->
+            <div class="apple-wave-chart-container" style="height: 112px; display: flex; flex-direction: column; justify-content: flex-end;">
+                <svg class="apple-wave-svg" viewBox="0 0 700 100" preserveAspectRatio="none" style="height: 82px;">
+                    <defs>
+                        <linearGradient id="appleWaveGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                            <stop offset="0%" stop-color="var(--primary-blue)" stop-opacity="0.24" />
+                            <stop offset="65%" stop-color="var(--primary-blue)" stop-opacity="0.06" />
+                            <stop offset="100%" stop-color="var(--primary-blue)" stop-opacity="0.0" />
+                        </linearGradient>
+                        <filter id="waveGlow" x="-20%" y="-20%" width="140%" height="140%">
+                            <feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#2563EB" flood-opacity="0.22" />
+                        </filter>
+                    </defs>
 
-<div style="display: grid; grid-template-columns: 2fr 1fr; gap: 20px;">
-    <!-- جدول المشاريع والعقود الجارية ونسب إنجازها -->
-    <div class="content-card">
-        <div class="card-header-bar">
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                    <polyline points="14 2 14 8 20 8"></polyline>
-                </svg>
-                <h3>المشاريع والعقود الجارية</h3>
-            </div>
-            <button class="btn btn-secondary btn-sm" @onclick="@(() => State.SetTab("Contracts"))">
-                عرض كل العقود
-            </button>
-        </div>
-        <div class="data-table-container">
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>المشروع والعقد</th>
-                        <th>العميل</th>
-                        <th>القيمة (₪)</th>
-                        <th>المدفوع (₪)</th>
-                        <th>المتبقي (₪)</th>
-                        <th>حالة المشروع والتقدم</th>
-                        <th>الإجراء</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    @foreach (var c in ActiveContracts)
+                    <path d="@WaveFillPath" fill="url(#appleWaveGrad)" />
+                    <path d="@WaveStrokePath"
+                          fill="none"
+                          stroke="var(--primary-blue)"
+                          stroke-width="2.6"
+                          stroke-linecap="round"
+                          filter="url(#waveGlow)" />
+
+                    @foreach (var pt in WavePoints)
                     {
-                        <tr>
-                            <td>
-                                <strong style="font-size: 13.5px; color: var(--text-primary);">@c.Title</strong>
-                                <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
-                                    رقم: <span style="font-family: monospace; font-weight: bold; color: var(--primary-blue);" class="dir-ltr font-mono">@c.ContractNumber</span>
-                                </div>
-                            </td>
-                            <td>
-                                <strong>@(c.Client?.FullName ?? "-")</strong>
-                                <div style="font-size: 11px; color: var(--text-muted);">@(c.Client?.CompanyName)</div>
-                            </td>
-                            <td>
-                                <strong style="font-size: 13.5px;">@CurrencyHelper.FormatIls(c.TotalAmount)</strong>
-                            </td>
-                            <td style="color: var(--status-success); font-weight: 700;">
-                                @CurrencyHelper.FormatIls(c.TotalPaid)
-                            </td>
-                            <td>
-                                @if (c.RemainingBalance > 0)
-                                {
-                                    <span class="badge badge-yellow" style="font-size: 12px; font-weight: 700;">
-                                        @CurrencyHelper.FormatIls(c.RemainingBalance)
-                                    </span>
-                                }
-                                else
-                                {
-                                    <span class="badge badge-green">مكتمل السداد</span>
-                                }
-                            </td>
-                            <td>
-                                <div style="display: flex; flex-direction: column; gap: 5px; width: 130px;">
-                                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11px;">
-                                        <span style="font-weight: 700; color: var(--text-secondary);">@c.Status.ToArabic()</span>
-                                        <span style="font-weight: 700; color: var(--primary-blue);" class="dir-ltr font-mono">@(c.ProgressPercentage)%</span>
-                                    </div>
-                                    <div class="progress-track">
-                                        <div class="progress-fill @(c.ProgressPercentage == 100 ? "green" : "")" style="width: @(c.ProgressPercentage)%"></div>
-                                    </div>
-                                </div>
-                            </td>
-                            <td>
-                                <button class="btn btn-secondary btn-xs" @onclick="@(() => State.SetTab("Contracts"))">
-                                    تفاصيل
-                                </button>
-                            </td>
-                        </tr>
+                        <circle cx="@pt.X.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                cy="@pt.Y.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                r="@(pt.IsPeak ? "4.5" : "3")"
+                                fill="@(pt.IsPeak ? "var(--primary-blue)" : "#FFFFFF")"
+                                stroke="var(--primary-blue)"
+                                stroke-width="2">
+                            <title>@pt.MonthLabel: @CurrencyHelper.FormatIls(pt.Amount)</title>
+                        </circle>
                     }
-                </tbody>
-            </table>
+                </svg>
+
+                <!-- تسميات الأشهر الستة الفعلية تحت المنحنى (متطابقة من اليسار لليمين مع نقاط SVG) -->
+                <div class="chart-months-labels" dir="ltr" style="margin-top: 6px;">
+                    @foreach (var pt in WavePoints)
+                    {
+                        <span class="wave-month-label" title="@CurrencyHelper.FormatIls(pt.Amount)">@pt.MonthLabel</span>
+                    }
+                </div>
+            </div>
+
+            <!-- المؤشرات الثلاثة السفلية المحكمة بتصميم أبل -->
+            <div class="hero-bottom-metrics">
+                <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => State.SetTab("Contracts"))" title="عرض تفاصيل العقود والمشاريع">
+                    <div class="sub-metric-header">
+                        <span class="metric-circle-dot blue"></span>
+                        <span>قيمة العقود</span>
+                    </div>
+                    <div class="sub-metric-value font-mono dir-ltr">
+                        @CurrencyHelper.FormatIls(TotalContractsRevenue)
+                    </div>
+                </div>
+
+                <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => State.SetTab("Clients"))" title="عرض ديون وذمم العملاء">
+                    <div class="sub-metric-header">
+                        <span class="metric-circle-dot amber"></span>
+                        <span>مستحقات العملاء</span>
+                    </div>
+                    <div class="sub-metric-value font-mono dir-ltr" style="color: var(--accent-yellow-dark);">
+                        @CurrencyHelper.FormatIls(PendingClientBalances)
+                    </div>
+                </div>
+
+                <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => State.SetTab("Checks"))" title="عرض الشيكات في الخزنة">
+                    <div class="sub-metric-header">
+                        <span class="metric-circle-dot light-blue"></span>
+                        <span>شيكات مؤجلة (@ChecksCount)</span>
+                    </div>
+                    <div class="sub-metric-value font-mono dir-ltr">
+                        @CurrencyHelper.FormatIls(ChecksInVaultAmount)
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- بطاقات KPI الحية التي صمّمها وبناها المساعد زيد (Level A Live Widgets) -->
+        @if (DynamicWidgets.Count > 0)
+        {
+            <div class="content-card" style="margin-bottom: 18px; border-color: var(--primary-blue-border);">
+                <div class="card-header-bar" style="margin-bottom: 12px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="font-size: 15px;">✦</span>
+                        <h3 style="margin: 0; font-size: 15px;">مؤشرات وبطاقات زيد المخصصة (حيّ)</h3>
+                    </div>
+                    <span class="badge badge-blue" style="font-size: 11px;">@DynamicWidgets.Count بطاقات نشطة</span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px;">
+                    @foreach (var w in DynamicWidgets)
+                    {
+                        <div style="padding: 12px 14px; border-radius: 14px; background: rgba(255,255,255,0.85); border: 1px solid @(w.Definition.AccentHex)33; border-right: 3.5px solid @w.Definition.AccentHex; cursor: pointer; transition: transform 0.15s ease;"
+                             @onclick="@(() => State.SetTab(w.TargetTab))">
+                            <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                                <span style="font-size: 12px; font-weight: 700; color: var(--text-secondary);">@w.Definition.Title</span>
+                                <span style="font-size: 16px;">@w.Definition.Icon</span>
+                            </div>
+                            <div class="font-mono dir-ltr" style="font-size: 18px; font-weight: 800; color: @w.Definition.AccentHex;">
+                                @w.DisplayValue
+                            </div>
+                            <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px; line-height: 1.4;">
+                                @w.DetailText
+                            </div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+
+        <!-- بطاقة رادار السيولة المستقبلية (30/60/90 يوماً) وكاشف تآكل الأرباح -->
+        @if (RadarSnapshot != null)
+        {
+            <div class="content-card" style="margin-bottom: 18px; border-color: rgba(37,99,235,0.2);">
+                <div class="card-header-bar" style="margin-bottom: 10px;">
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                        <span style="font-size:16px;">📈</span>
+                        <h3 style="margin:0; font-size:15px;">رادار السيولة المستقبلية وكاشف تآكل الربح</h3>
+                        <span class="badge badge-gray font-mono dir-ltr" style="font-size:11px;">التزام شهري: @CurrencyHelper.FormatIls(RadarSnapshot.MonthlyBurnRate)</span>
+                    </div>
+                    <span class="badge @(RadarSnapshot.CashflowRunwayDays >= 45 ? "badge-green" : "badge-amber")">
+                        تغطية سيولة: @(RadarSnapshot.CashflowRunwayDays >= 365 ? "+365" : RadarSnapshot.CashflowRunwayDays) يوم
+                    </span>
+                </div>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px;">
+                    <div style="padding:10px 12px; border-radius:12px; background:#EFF6FF; border:1px solid #BFDBFE;">
+                        <div style="font-size:11px; color:#1E40AF; font-weight:700;">السيولة المتاحة الآن</div>
+                        <div class="font-mono dir-ltr" style="font-size:15px; font-weight:800; color:@(RadarSnapshot.CurrentLiquidCash >= 0 ? "#1D4ED8" : "#DC2626");">
+                            @CurrencyHelper.FormatIls(RadarSnapshot.CurrentLiquidCash)
+                        </div>
+                    </div>
+                    <div style="padding:10px 12px; border-radius:12px; background:#F8FAFC; border:1px solid #E2E8F0;">
+                        <div style="font-size:11px; color:var(--text-muted);">الرصيد المتوقع (30 يوم)</div>
+                        <div class="font-mono dir-ltr" style="font-size:15px; font-weight:800; color:@(RadarSnapshot.ProjectedCashflow30Days >= 0 ? "#059669" : "#DC2626");">
+                            @CurrencyHelper.FormatIls(RadarSnapshot.ProjectedCashflow30Days)
+                        </div>
+                    </div>
+                    <div style="padding:10px 12px; border-radius:12px; background:#F8FAFC; border:1px solid #E2E8F0;">
+                        <div style="font-size:11px; color:var(--text-muted);">الرصيد المتوقع (60 يوم)</div>
+                        <div class="font-mono dir-ltr" style="font-size:15px; font-weight:800; color:@(RadarSnapshot.ProjectedCashflow60Days >= 0 ? "#059669" : "#DC2626");">
+                            @CurrencyHelper.FormatIls(RadarSnapshot.ProjectedCashflow60Days)
+                        </div>
+                    </div>
+                    <div style="padding:10px 12px; border-radius:12px; background:#F8FAFC; border:1px solid #E2E8F0;">
+                        <div style="font-size:11px; color:var(--text-muted);">الرصيد المتوقع (90 يوم)</div>
+                        <div class="font-mono dir-ltr" style="font-size:15px; font-weight:800; color:@(RadarSnapshot.ProjectedCashflow90Days >= 0 ? "#059669" : "#DC2626");">
+                            @CurrencyHelper.FormatIls(RadarSnapshot.ProjectedCashflow90Days)
+                        </div>
+                    </div>
+                </div>
+                @if (RadarSnapshot.ProfitErosionAlerts.Count > 0)
+                {
+                    <div style="margin-top:10px; padding:8px 12px; border-radius:10px; background:#FFFBEB; border:1px solid #FDE68A; font-size:12px; color:#92400E;">
+                        ⚠️ <strong>إنذار تآكل ربح:</strong> @RadarSnapshot.ProfitErosionAlerts[0]
+                    </div>
+                }
+            </div>
+        }
+
+        <!-- قسم المشاريع الجارية -->
+        <div class="apple-projects-section" style="margin-bottom: 20px;">
+            <div class="apple-section-header">
+                <div>
+                    <h3 class="section-title">المشاريع والعقود الجارية</h3>
+                </div>
+                <div class="section-controls">
+                    <a class="section-link" @onclick="@(() => State.SetTab("Contracts"))">عرض الكل</a>
+
+                    <div class="view-switcher-pill">
+                        <button class="view-btn @(!IsGridView ? "active" : "")" @onclick="@(() => IsGridView = false)" title="عرض جدول">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <line x1="8" y1="6" x2="21" y2="6"></line>
+                                <line x1="8" y1="12" x2="21" y2="12"></line>
+                                <line x1="8" y1="18" x2="21" y2="18"></line>
+                                <line x1="3" y1="6" x2="3.01" y2="6"></line>
+                                <line x1="3" y1="12" x2="3.01" y2="12"></line>
+                                <line x1="3" y1="18" x2="3.01" y2="18"></line>
+                            </svg>
+                        </button>
+                        <button class="view-btn @(IsGridView ? "active" : "")" @onclick="@(() => IsGridView = true)" title="عرض كروت">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                <rect x="3" y="3" width="7" height="7"></rect>
+                                <rect x="14" y="3" width="7" height="7"></rect>
+                                <rect x="14" y="14" width="7" height="7"></rect>
+                                <rect x="3" y="14" width="7" height="7"></rect>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            @if (DisplayProjects.Count == 0)
+            {
+                <div class="apple-empty-state" style="padding: 36px 20px;">
+                    <div class="apple-empty-icon">
+                        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                            <polyline points="2 17 12 22 22 17"></polyline>
+                        </svg>
+                    </div>
+                    <h4>لا توجد عقود ضمن الفترة المحددة</h4>
+                    <p>يمكنك تغيير الفترة الزمنية من الشريط العلوي أو إضافة عقد رسمي جديد.</p>
+                    <button class="apple-btn-pill primary" @onclick="@(() => State.NavigateWithQuickAction("Contracts", "NewContract"))">+ إنشاء عقد جديد</button>
+                </div>
+            }
+            else if (IsGridView)
+            {
+                <div class="projects-grid">
+                    @foreach (var p in DisplayProjects.Take(3))
+                    {
+                        <div class="apple-project-card" @onclick="@(() => State.SetTab("Contracts"))">
+                            <div class="project-card-top">
+                                <div style="display: flex; align-items: center; gap: 10px;">
+                                    <div class="project-category-icon">
+                                        @if (p.IconType == "desktop")
+                                        {
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                                                <line x1="8" y1="21" x2="16" y2="21"></line>
+                                                <line x1="12" y1="17" x2="12" y2="21"></line>
+                                            </svg>
+                                        }
+                                        else if (p.IconType == "pen")
+                                        {
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <path d="M12 19l7-7 3 3-7 7-3-3z"></path>
+                                                <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path>
+                                            </svg>
+                                        }
+                                        else
+                                        {
+                                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                                <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+                                                <line x1="16" y1="2" x2="16" y2="6"></line>
+                                                <line x1="8" y1="2" x2="8" y2="6"></line>
+                                                <line x1="3" y1="10" x2="21" y2="10"></line>
+                                            </svg>
+                                        }
+                                    </div>
+                                    <div class="project-meta-box" style="text-align: right;">
+                                        <h4 class="project-title">@p.Title</h4>
+                                        <span class="project-client-name">@p.ClientName</span>
+                                    </div>
+                                </div>
+                                <button type="button" class="project-menu-btn" title="فتح بوابة العميل" @onclick:stopPropagation="true" @onclick="@(() => State.OpenClientPortal(p.Id))">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                                        <polyline points="15 3 21 3 21 9"></polyline>
+                                        <line x1="10" y1="14" x2="21" y2="3"></line>
+                                    </svg>
+                                </button>
+                            </div>
+
+                            <div class="project-progress-area">
+                                <div class="progress-labels-row">
+                                    <span class="progress-pct font-mono dir-ltr">@(p.Progress)%</span>
+                                    <div class="apple-progress-bar" style="flex: 1; margin: 0 10px;">
+                                        <div class="apple-progress-fill" style="width: @(p.Progress)%;"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="project-fin-split">
+                                <div class="fin-col">
+                                    <div class="fin-title">القيمة</div>
+                                    <div class="fin-num font-mono dir-ltr">@CurrencyHelper.FormatIls(p.Total)</div>
+                                </div>
+                                <div class="fin-col">
+                                    <div class="fin-title">المدفوع</div>
+                                    <div class="fin-num font-mono dir-ltr" style="color: var(--status-success);">@CurrencyHelper.FormatIls(p.Paid)</div>
+                                </div>
+                                <div class="fin-col">
+                                    <div class="fin-title">المتبقي</div>
+                                    <div class="fin-num font-mono dir-ltr" style="color: var(--accent-yellow-dark);">@CurrencyHelper.FormatIls(p.Remaining)</div>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+            else
+            {
+                <div class="content-card">
+                    <div class="data-table-container">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>المشروع والعقد</th>
+                                    <th>العميل</th>
+                                    <th>القيمة (₪)</th>
+                                    <th>المدفوع (₪)</th>
+                                    <th>المتبقي (₪)</th>
+                                    <th>نسبة الإنجاز</th>
+                                    <th>الإجراء</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var c in DisplayProjects)
+                                {
+                                    <tr>
+                                        <td><strong style="color: var(--text-primary);">@c.Title</strong></td>
+                                        <td>@c.ClientName</td>
+                                        <td class="font-mono dir-ltr">@CurrencyHelper.FormatIls(c.Total)</td>
+                                        <td class="font-mono dir-ltr" style="color: var(--status-success); font-weight: 700;">@CurrencyHelper.FormatIls(c.Paid)</td>
+                                        <td class="font-mono dir-ltr">
+                                            @if (c.Remaining > 0)
+                                            {
+                                                <span class="badge badge-yellow">@CurrencyHelper.FormatIls(c.Remaining)</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="badge badge-green">مكتمل</span>
+                                            }
+                                        </td>
+                                        <td>
+                                            <div style="display: flex; align-items: center; gap: 8px;">
+                                                <span class="font-mono" style="font-size: 12px; font-weight: bold; color: var(--primary-blue);">@(c.Progress)%</span>
+                                                <div class="apple-progress-bar" style="width: 80px;">
+                                                    <div class="apple-progress-fill" style="width: @(c.Progress)%;"></div>
+                                                </div>
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <button class="btn btn-secondary btn-xs" @onclick="@(() => State.OpenClientPortal(c.Id))">بوابة العميل</button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            }
+        </div>
+
+        <!-- جدول أحدث سندات القبض والتحصيلات -->
+        <div class="content-card">
+            <div class="card-header-bar">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <div style="width: 28px; height: 28px; border-radius: 8px; background: rgba(5, 150, 105, 0.12); color: #059669; display: flex; align-items: center; justify-content: center;">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <polyline points="20 6 9 17 4 12"></polyline>
+                        </svg>
+                    </div>
+                    <h3 style="margin: 0; font-size: 15px;">أحدث سندات القبض والتحصيلات المسجلة</h3>
+                </div>
+                <a class="section-link" @onclick="@(() => State.SetTab("Clients"))">دفتر المقبوضات الكامل</a>
+            </div>
+            <div class="data-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>العميل</th>
+                            <th>المشروع المرتبط</th>
+                            <th>المبلغ المحصل</th>
+                            <th>طريقة الدفع</th>
+                            <th>تاريخ القبض</th>
+                            <th>حالة السند</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (RecentPayments.Count == 0)
+                        {
+                            <tr>
+                                <td colspan="6" style="text-align: center; padding: 28px; color: var(--text-muted);">
+                                    لا توجد سندات قبض مسجلة في هذه الفترة الزمنية
+                                </td>
+                            </tr>
+                        }
+                        @foreach (var p in RecentPayments)
+                        {
+                            <tr>
+                                <td><strong style="color: var(--text-primary);">@p.ClientName</strong></td>
+                                <td><span style="font-size: 12px; color: var(--text-muted);">@p.ProjectTitle</span></td>
+                                <td><strong class="font-mono dir-ltr" style="color: var(--status-success); font-size: 14px;">@CurrencyHelper.FormatIls(p.Amount)</strong></td>
+                                <td><span class="badge badge-blue">@p.Method</span></td>
+                                <td class="font-mono dir-ltr" style="font-size: 12px; color: var(--text-muted);">@p.Date</td>
+                                <td><span class="badge badge-green">مقبوض ومعتمد</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- سجل النشاط اليومي الموحّد (Live Activity Feed) -->
+        <div class="content-card" style="margin-top: 18px;">
+            <div class="card-header-bar" style="flex-wrap: wrap; gap: 10px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <div style="width: 28px; height: 28px; border-radius: 8px; background: rgba(37, 99, 235, 0.12); color: var(--primary-blue); display: flex; align-items: center; justify-content: center;">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0; font-size: 15px;">سجل النشاط اليومي الموحّد (Live Activity Feed)</h3>
+                        <span style="font-size: 11px; color: var(--text-muted);">تسليمات، دفعات، شيكات، سلف، وتنبيهات البوابة في خط زمني واحد</span>
+                    </div>
+                </div>
+                <div class="filter-segments">
+                    <button class="btn btn-xs @(!ActivityTodayOnly ? "btn-primary" : "btn-secondary")" @onclick="@(() => ActivityTodayOnly = false)">الكل (@ActivityFeed.Count)</button>
+                    <button class="btn btn-xs @(ActivityTodayOnly ? "btn-primary" : "btn-secondary")" @onclick="@(() => ActivityTodayOnly = true)">اليوم فقط</button>
+                </div>
+            </div>
+            <div style="padding: 12px 18px; display: flex; flex-direction: column; gap: 8px; max-height: 310px; overflow-y: auto;">
+                @{
+                    var visibleFeed = ActivityTodayOnly
+                        ? ActivityFeed.Where(f => f.TimestampLocal.Date == DateTime.Today).ToList()
+                        : ActivityFeed;
+                }
+                @if (visibleFeed.Count == 0)
+                {
+                    <div style="padding: 20px; text-align: center; font-size: 12.5px; color: var(--text-muted);">لا توجد أنشطة مسجلة في هذا النطاق.</div>
+                }
+                else
+                {
+                    @foreach (var item in visibleFeed)
+                    {
+                        var badgeCls = item.Tone switch { "green" => "badge-green", "red" => "badge-red", "amber" => "badge-yellow", _ => "badge-blue" };
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,0.65); border: 1px solid rgba(226,232,240,0.7); cursor: pointer;" @onclick="@(() => State.SetTab(item.TargetTab))">
+                            <div style="min-width: 0;">
+                                <div style="font-size: 13px; font-weight: 700; color: var(--text-primary);">@item.Title</div>
+                                <div style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">@item.Subtitle</div>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                                <span class="badge @badgeCls" style="font-size: 10px;">@item.Category</span>
+                                <span class="font-mono dir-ltr" style="font-size: 11px; color: var(--text-muted);">@item.TimestampLocal.ToString("MM/dd HH:mm")</span>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
         </div>
     </div>
 
-    <!-- الجانب الأيسر: تنبيهات استحقاق الشيكات واشتراكات البرامج -->
-    <div class="content-card">
-        <div class="card-header-bar">
-            <h3>التنبيهات والمواعيد الحساسة</h3>
-            <span class="badge badge-yellow">تنبيهات فورية</span>
+    <!-- العمود الأيسر: الاستحقاقات القريبة والفريق والمزامنة ومركز الإجراءات -->
+    <div class="apple-sidebar-widgets">
+        <!-- 1. صندوق استحقاقات قريبة (Due Soon Checks) -->
+        <div class="apple-glass-widget">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                <h4 class="widget-title" style="margin: 0;">استحقاقات الشيكات</h4>
+                <a class="section-link" style="font-size: 11.5px;" @onclick="@(() => State.SetTab("Checks"))">حافظة الشيكات</a>
+            </div>
+            <div class="checks-due-list">
+                @if (DisplayChecks.Count == 0)
+                {
+                    <div style="padding: 16px; text-align: center; font-size: 12px; color: var(--text-muted); background: rgba(255,255,255,0.4); border-radius: 12px;">
+                        لا توجد شيكات مؤجلة في الخزنة حالياً
+                    </div>
+                }
+                else
+                {
+                    @foreach (var chk in DisplayChecks)
+                    {
+                        <div class="check-due-row" style="cursor: pointer; padding: 10px 12px; border-radius: 12px; transition: var(--transition-apple); background: rgba(255, 255, 255, 0.45); border: 1px solid rgba(255, 255, 255, 0.75);" @onclick="@(() => State.SetTab("Checks"))" title="انقر لفتح تفاصيل الشيك">
+                            <div class="check-due-info">
+                                <span class="check-icon-box">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                        <rect x="1" y="4" width="22" height="16" rx="2"></rect>
+                                        <line x1="1" y1="10" x2="23" y2="10"></line>
+                                    </svg>
+                                </span>
+                                <span class="check-bank-title">@chk.BankName</span>
+                            </div>
+                            <div class="check-due-right">
+                                <span class="check-amount font-mono dir-ltr">@CurrencyHelper.FormatIls(chk.Amount)</span>
+                                <span class="due-time-badge @chk.BadgeClass">@chk.DueLabel</span>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
         </div>
-        <div style="padding: 16px;">
-            <!-- تنبيه الشيكات القريبة -->
-            <div style="margin-bottom: 20px;">
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 10px;">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-yellow-dark)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <rect x="2" y="5" width="20" height="14" rx="2"></rect>
-                        <line x1="2" y1="10" x2="22" y2="10"></line>
+
+        <!-- 2. صندوق الفريق اليوم مع مقياس الإنجاز الحقيقي وقائمة المهام -->
+        <div class="apple-glass-widget">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                <h4 class="widget-title" style="margin: 0;">إنجاز الفريق</h4>
+                <a class="section-link" style="font-size: 11.5px;" @onclick="@(() => State.SetTab("Tasks"))">لوحة المهام</a>
+            </div>
+
+            <div class="team-progress-box">
+                <div class="donut-chart-wrapper">
+                    <svg width="60" height="60" viewBox="0 0 36 36">
+                        <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="rgba(226, 232, 240, 0.8)" stroke-width="3.5" />
+                        <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" fill="none" stroke="var(--primary-blue)" stroke-width="3.5" stroke-dasharray="@TeamCompletionPct, 100" stroke-linecap="round" />
                     </svg>
-                    <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary); margin: 0;">
-                        شيكات تستحق الصرف قريباً
-                    </h4>
+                    <span class="donut-pct-text">@TeamCompletionPct%</span>
                 </div>
-                @if (DueSoonChecks.Count == 0)
+                <div class="team-stats-text">
+                    <div class="completed-count">@CompletedTasksCount من @TotalTasksCount مكتملة</div>
+                    <div class="sub">متوسط التقدم الفعلي للمهام</div>
+                </div>
+            </div>
+
+            <div class="team-tasks-preview">
+                @if (TeamTasksPreview.Count == 0)
                 {
-                    <div style="font-size: 12px; color: var(--text-muted); padding: 10px; background: var(--bg-canvas); border-radius: 6px; border: 1px solid var(--border-color);">
-                        لا توجد شيكات تستحق خلال الـ 7 أيام القادمة
+                    <div style="padding: 12px; text-align: center; font-size: 12px; color: var(--text-muted);">
+                        جميع المهام منجزة أو لم تُضف مهام بعد
                     </div>
                 }
-                @foreach (var chk in DueSoonChecks)
+                else
                 {
-                    var isOverdue = chk.DaysUntilDue < 0;
-                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 12px; background: @(isOverdue ? "var(--status-danger-bg)" : "var(--accent-yellow-soft)"); border: 1px solid @(isOverdue ? "var(--status-danger-border)" : "var(--accent-yellow-border)"); border-radius: 8px; margin-bottom: 8px;">
-                        <div>
-                            <div style="font-weight: 700; font-size: 12.5px; color: var(--text-primary);">@chk.BankName - @chk.CheckNumber</div>
-                            <div style="font-size: 11px; color: var(--text-muted);">الساحب: @chk.DrawerName</div>
-                        </div>
-                        <div style="text-align: left;">
-                            <strong style="color: var(--text-primary); font-size: 13px;">@CurrencyHelper.FormatIls(chk.Amount)</strong>
-                            <div style="font-size: 11px; color: @(isOverdue ? "var(--status-danger)" : "var(--accent-yellow-dark)"); font-weight: 700;">
-                                @DateHelper.FormatRelativeDays(chk.DaysUntilDue)
+                    @foreach (var t in TeamTasksPreview)
+                    {
+                        <div class="team-task-row" style="cursor: pointer; padding: 8px 10px; border-radius: 10px; background: rgba(255, 255, 255, 0.45); border: 1px solid rgba(255, 255, 255, 0.75);" @onclick="@(() => State.SetTab("Tasks"))">
+                            <div class="task-dot-title" style="min-width: 0;">
+                                <div class="task-avatar-initial">@t.MemberInitial</div>
+                                <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 140px;" title="@t.Title">@t.Title</span>
+                            </div>
+                            <div class="due-time-badge @t.BadgeClass" style="flex-shrink: 0;">
+                                <span>@t.DueLabel</span>
                             </div>
                         </div>
-                    </div>
+                    }
                 }
             </div>
 
-            <!-- تنبيه اشتراكات الأدوات -->
-            <div style="border-top: 1px solid var(--border-color); padding-top: 16px;">
-                <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 10px;">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--primary-blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <circle cx="12" cy="12" r="10"></circle>
-                        <polyline points="12 6 12 12 16 14"></polyline>
-                    </svg>
-                    <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary); margin: 0;">
-                        تجديد اشتراكات الأدوات والسيرفرات
-                    </h4>
-                </div>
-                @foreach (var sub in UpcomingSubscriptions)
+            <a class="team-view-all-link" @onclick="@(() => State.SetTab("Tasks"))">
+                <span>عرض المهام والتكليفات</span>
+                <span class="dir-ltr">←</span>
+            </a>
+        </div>
+
+        <!-- 3. كرت الإجراءات السريعة (تفتح الشاشات مباشرة مع نافذة الإنشاء) -->
+        <div class="apple-glass-widget">
+            <h4 class="widget-title" style="margin-bottom: 12px;">إجراءات سريعة</h4>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <button class="btn btn-secondary btn-sm" style="font-size: 12px; padding: 9px 10px; width: 100%; border-radius: 12px; background: rgba(255, 255, 255, 0.65); border: 1px solid rgba(255, 255, 255, 0.9);" @onclick="@(() => State.NavigateWithQuickAction("Contracts", "NewContract"))">
+                    <span>+ عقد جديد</span>
+                </button>
+                <button class="btn btn-secondary btn-sm" style="font-size: 12px; padding: 9px 10px; width: 100%; border-radius: 12px; background: rgba(255, 255, 255, 0.65); border: 1px solid rgba(255, 255, 255, 0.9);" @onclick="@(() => State.NavigateWithQuickAction("Clients", "NewPayment"))">
+                    <span>+ سند قبض</span>
+                </button>
+                <button class="btn btn-secondary btn-sm" style="font-size: 12px; padding: 9px 10px; width: 100%; border-radius: 12px; background: rgba(255, 255, 255, 0.65); border: 1px solid rgba(255, 255, 255, 0.9);" @onclick="@(() => State.NavigateWithQuickAction("Checks", "NewCheck"))">
+                    <span>+ قيد شيك</span>
+                </button>
+                <button class="btn btn-secondary btn-sm" style="font-size: 12px; padding: 9px 10px; width: 100%; border-radius: 12px; background: rgba(255, 255, 255, 0.65); border: 1px solid rgba(255, 255, 255, 0.9);" @onclick="@(() => State.NavigateWithQuickAction("Tasks", "NewTask"))">
+                    <span>+ مهمة عمل</span>
+                </button>
+                @if (State.CanAccessTab("CloudAdmin"))
                 {
-                    var isOverdue = sub.DaysUntilRenewal < 0;
-                    var isUrgent = sub.DaysUntilRenewal <= 3;
-                    <div style="display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; padding: 10px 12px; background: var(--bg-surface-elevated); border-radius: 8px; margin-bottom: 8px; border: 1px solid @(isOverdue ? "var(--status-danger-border)" : "var(--border-color)");">
-                        <div>
-                            <div style="font-weight: 700; color: var(--text-primary);">@sub.ServiceName</div>
-                            <div style="font-size: 11px; color: var(--text-muted);">@sub.PaymentCardOrMethod</div>
-                        </div>
-                        <div style="text-align: left;">
-                            <strong style="color: var(--primary-blue); font-size: 13px;">@CurrencyHelper.FormatIls(sub.Cost)</strong>
-                            <div style="font-size: 11px; font-weight: 700; color: @(isOverdue ? "var(--status-danger)" : (isUrgent ? "var(--accent-yellow-dark)" : "var(--text-muted)"));">
-                                @DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)
-                            </div>
-                        </div>
-                    </div>
+                    <button class="btn btn-secondary btn-sm" style="font-size: 12px; padding: 9px 10px; width: 100%; border-radius: 12px; background: rgba(239, 246, 255, 0.85); color: var(--primary-blue); border: 1px solid var(--primary-blue-border);" @onclick="@(() => State.NavigateWithQuickAction("CloudAdmin", "CloudAccounts"))">
+                        <span>+ حساب بوابة</span>
+                    </button>
+                    <button class="btn btn-secondary btn-sm" style="font-size: 12px; padding: 9px 10px; width: 100%; border-radius: 12px; background: rgba(239, 246, 255, 0.85); color: var(--primary-blue); border: 1px solid var(--primary-blue-border);" @onclick="@(() => State.NavigateWithQuickAction("CloudAdmin", "CloudChat"))">
+                        <span>الشات والجروبات</span>
+                    </button>
                 }
             </div>
+        </div>
 
-            <div style="margin-top: 16px;">
-                <button class="btn btn-secondary btn-sm" style="width: 100%;" @onclick="@(() => State.SetTab("Finance"))">
-                    إدارة الاشتراكات والمصاريف الكاملة
+        <!-- 4. مركز إدارة البوابة السحابية -->
+        @if (State.CanAccessTab("CloudAdmin"))
+        {
+            <div class="apple-glass-widget" style="cursor: pointer; border-color: var(--primary-blue-border);" @onclick="@(() => State.SetTab("CloudAdmin"))">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                    <strong style="font-size: 13px; color: var(--text-primary);">مركز البوابة السحابية</strong>
+                    <span class="badge @(CloudSvc.IsConnected ? "badge-green" : "badge-blue")">
+                        @(CloudSvc.IsConnected ? "متصل" : "تأسيس / إدارة")
+                    </span>
+                </div>
+                <div style="font-size: 11.5px; color: var(--text-muted); line-height: 1.5;">
+                    إدارة الحسابات (أدمن، عملاء، فريق)، تفعيل الإيميل دون تأكيد، المراسلة والمزامنة.
+                </div>
+            </div>
+        }
+
+        <!-- 4b. مولّد التقارير الشهرية التلقائية PDF للعملاء -->
+        <div class="apple-glass-widget">
+            <h4 class="widget-title" style="margin-bottom: 8px;">ملخص شهري PDF للعميل</h4>
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+                <select class="form-control" style="font-size: 12px; padding: 7px 10px;" @bind="DigestClientIdStr">
+                    @foreach (var cl in DigestClients)
+                    {
+                        <option value="@cl.Id">@cl.FullName @(string.IsNullOrWhiteSpace(cl.CompanyName) ? "" : $"({cl.CompanyName})")</option>
+                    }
+                </select>
+                <input type="month" class="form-control dir-ltr font-mono" style="font-size: 12px; padding: 7px 10px;" @bind="DigestMonthInput" />
+                <button type="button" class="btn btn-primary btn-sm" style="width: 100%; border-radius: 10px;" disabled="@(DigestClients.Count == 0)" @onclick="ExportMonthlyDigestPdf">
+                    توليد ملخص شهري PDF
                 </button>
             </div>
         </div>
+
+        <!-- 5. مؤشر المزامنة الحية في الأسفل -->
+        <div class="apple-sync-bar" style="cursor: pointer;" @onclick="@(() => State.SetTab("CloudAdmin"))">
+            <span class="live-dot-green"></span>
+            <span>@(CloudSvc.IsConnected ? $"سحابة متصلة • {CloudSvc.AuthenticatedEmail}" : "انقر لإدارة البوابة السحابية • Vivid Pulse")</span>
+        </div>
     </div>
 </div>
+
+<style>
+    .apple-wave-svg {
+        width: 100%;
+        overflow: visible;
+    }
+
+    .wave-month-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--text-muted);
+    }
+
+    .due-time-badge.overdue {
+        background: var(--status-danger-bg);
+        color: var(--status-danger);
+        border: 1px solid var(--status-danger-border);
+    }
+</style>
 
 @code {
     private decimal TotalContractsRevenue;
@@ -246,56 +662,425 @@
     private decimal ChecksInVaultAmount;
     private int ContractsCount;
     private int ChecksCount;
-    private int UnpaidContractsCount;
+    private int CompletedTasksCount;
+    private int TotalTasksCount;
+    private int TeamCompletionPct;
+    private bool IsGridView = true;
+    private ZaidAgencyRadarSnapshot? RadarSnapshot;
 
-    private List<Contract> ActiveContracts = new();
-    private List<BankCheck> DueSoonChecks = new();
-    private List<SubscriptionItem> UpcomingSubscriptions = new();
+    private string WaveFillPath = "M 0,88 L 700,88 L 700,100 L 0,100 Z";
+    private string WaveStrokePath = "M 0,88 L 700,88";
+    private List<WavePointModel> WavePoints = new();
+
+    private List<DashboardProjectModel> DisplayProjects = new();
+    private List<DashboardCheckModel> DisplayChecks = new();
+    private List<RecentPaymentModel> RecentPayments = new();
+    private List<TeamTaskPreviewModel> TeamTasksPreview = new();
+    private List<UnifiedActivityItem> ActivityFeed = new();
+    private List<Client> DigestClients = new();
+    private bool ActivityTodayOnly = false;
+    private string DigestClientIdStr = "";
+    private DateTime DigestMonthInput = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
+
+    private string _lastPeriod = "";
+
+    private string CollectionRateLabel
+    {
+        get
+        {
+            if (TotalContractsRevenue <= 0) return "جاهز للتحصيل";
+            var numerator = State.SelectedPeriod == "all"
+                ? Math.Max(0m, TotalCollectedCash - TotalAdvanceCredit)
+                : TotalCollectedCash;
+            var pct = (int)Math.Min(100, Math.Round((numerator / TotalContractsRevenue) * 100m, MidpointRounding.AwayFromZero));
+            return $"نسبة التحصيل {pct}%";
+        }
+    }
+
+    private decimal TotalAdvanceCredit;
+
+    private List<EvaluatedDashboardWidget> DynamicWidgets = new();
+    private List<UiOverrideDefinition> DynamicBanners = new();
 
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += OnStateChanged;
+        ExtNotifier.OnExtensionsChanged += OnExtensionsChanged;
+        _lastPeriod = State.SelectedPeriod;
         await LoadDashboardData();
+    }
+
+    private void OnExtensionsChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadDynamicDashboardElementsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadDynamicDashboardElementsAsync()
+    {
+        try
+        {
+            DynamicWidgets = await ExtSvc.EvaluateDashboardWidgetsAsync();
+            var overrides = await ExtSvc.GetUiOverridesAsync(includeDisabled: false);
+            DynamicBanners = overrides
+                .Where(o => o.TargetKind.Equals("dashboard_banner", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+        catch { }
+    }
+
+    private void OnStateChanged()
+    {
+        if (_lastPeriod != State.SelectedPeriod)
+        {
+            _lastPeriod = State.SelectedPeriod;
+            InvokeAsync(async () =>
+            {
+                await LoadDashboardData();
+                StateHasChanged();
+            });
+        }
+    }
+
+    private DateTime? GetPeriodStartDate()
+    {
+        var now = DateTime.Now;
+        return State.SelectedPeriod switch
+        {
+            "month" => new DateTime(now.Year, now.Month, 1),
+            "quarter" => new DateTime(now.Year, ((now.Month - 1) / 3) * 3 + 1, 1),
+            "year" => new DateTime(now.Year, 1, 1),
+            _ => null
+        };
     }
 
     private async Task LoadDashboardData()
     {
-        TotalContractsRevenue = await Db.Contracts.SumAsync(c => (decimal?)c.TotalAmount) ?? 0;
-        TotalCollectedCash = await Db.PaymentRecords.SumAsync(p => (decimal?)p.Amount) ?? 0;
-        
-        ChecksInVaultAmount = await Db.BankChecks
-            .Where(c => c.Status == CheckStatus.InVault)
-            .SumAsync(c => (decimal?)c.Amount) ?? 0;
+        Db.ChangeTracker.Clear();
+        await LoadDynamicDashboardElementsAsync();
+        var periodStart = GetPeriodStartDate();
 
-        ContractsCount = await Db.Contracts.CountAsync();
-        ChecksCount = await Db.BankChecks.CountAsync(c => c.Status == CheckStatus.InVault);
-
+        var allClients = await Db.Clients.ToListAsync();
         var allContracts = await Db.Contracts
             .Include(c => c.Client)
             .Include(c => c.Payments)
+            .Include(c => c.GeneratedTasks)
             .OrderByDescending(c => c.CreatedAt)
             .ToListAsync();
 
-        var unpaid = allContracts
-            .Where(c => c.TotalAmount > c.TotalPaid)
-            .ToList();
-            
-        UnpaidContractsCount = unpaid.Count;
-        PendingClientBalances = unpaid.Sum(c => c.RemainingBalance);
-
-        ActiveContracts = allContracts
-            .Take(8)
+        var filteredContracts = (periodStart.HasValue
+            ? allContracts.Where(c => c.StartDate >= periodStart.Value || c.CreatedAt >= periodStart.Value)
+            : allContracts)
+            .Where(c => c.Status != ContractStatus.Cancelled)
             .ToList();
 
-        DueSoonChecks = await Db.BankChecks
-            .Where(c => c.Status == CheckStatus.InVault && c.DueDate <= DateTime.Now.AddDays(7))
+        var allPayments = await Db.PaymentRecords
+            .Include(p => p.Contract!)
+                .ThenInclude(c => c.Client)
+            .Include(p => p.Client)
+            .OrderByDescending(p => p.PaymentDate)
+            .ToListAsync();
+
+        var filteredPayments = periodStart.HasValue
+            ? allPayments.Where(p => p.PaymentDate >= periodStart.Value).ToList()
+            : allPayments;
+
+        var ledger = FinancialLedgerService.Compute(allClients, allContracts, allPayments);
+
+        TotalContractsRevenue = FinancialLedgerService.RoundMoney(filteredContracts.Sum(c => Math.Max(0m, c.TotalAmount)));
+        TotalCollectedCash = FinancialLedgerService.RoundMoney(filteredPayments.Where(p => p.IsConfirmed && p.Amount > 0m).Sum(p => p.Amount));
+        TotalAdvanceCredit = ledger.TotalAdvanceCredit;
+        PendingClientBalances = ledger.TotalOutstandingDebt;
+        ContractsCount = filteredContracts.Count;
+
+        var vaultChecks = await Db.BankChecks
+            .Where(c => c.Status == CheckStatus.InVault || c.Status == CheckStatus.Deposited)
             .OrderBy(c => c.DueDate)
-            .Take(5)
             .ToListAsync();
 
-        UpcomingSubscriptions = await Db.SubscriptionItems
-            .Where(s => s.IsActive)
-            .OrderBy(s => s.NextRenewalDate)
+        ChecksInVaultAmount = FinancialLedgerService.RoundMoney(vaultChecks.Sum(c => c.Amount));
+        ChecksCount = vaultChecks.Count;
+
+        // بناء المنحنى البياني الحقيقي للأشهر الستة الأخيرة من قاعدة البيانات
+        BuildRealWaveChart(allPayments);
+
+        // المشاريع الحقيقية من قاعدة البيانات (بالأرصدة الموحدة)
+        string[] icons = { "desktop", "pen", "calendar" };
+        DisplayProjects = filteredContracts
+            .Take(6)
+            .Select((c, idx) =>
+            {
+                var entry = ledger.GetContract(c.Id);
+                return new DashboardProjectModel
+                {
+                    Id = c.Id,
+                    Title = c.Title,
+                    ClientName = c.Client?.CompanyName ?? c.Client?.FullName ?? "عميل معتمد",
+                    Progress = c.ProgressPercentage,
+                    Total = entry.AgreedAmount,
+                    Paid = entry.EffectivePaid,
+                    Remaining = entry.RemainingBalance,
+                    IconType = icons[idx % icons.Length]
+                };
+            })
+            .ToList();
+
+        // الشيكات المستحقة القادمة (الحقيقية من الخزنة)
+        DisplayChecks = vaultChecks
+            .Take(3)
+            .Select(chk =>
+            {
+                var days = chk.DaysUntilDue;
+                string label = days < 0 ? $"متأخر {Math.Abs(days)}ي"
+                             : days == 0 ? "اليوم"
+                             : days == 1 ? "غداً"
+                             : $"خلال {days}ي";
+                string badgeClass = days < 0 ? "overdue"
+                                  : days == 0 ? "today"
+                                  : days <= 3 ? "tomorrow"
+                                  : "later";
+                return new DashboardCheckModel
+                {
+                    BankName = chk.BankName,
+                    Amount = chk.Amount,
+                    DueLabel = label,
+                    BadgeClass = badgeClass
+                };
+            })
+            .ToList();
+
+        // أحدث سندات القبض الحقيقية المؤكدة فقط (استبعاد الدفعات الملغاة من الشيكات المرتجعة)
+        RecentPayments = filteredPayments.Where(p => p.IsConfirmed && p.Amount > 0m)
             .Take(5)
+            .Select(r => new RecentPaymentModel
+            {
+                ClientName = r.Client?.CompanyName ?? r.Client?.FullName ?? r.Contract?.Client?.CompanyName ?? "عميل معتمد",
+                ProjectTitle = r.Contract?.Title ?? (string.IsNullOrWhiteSpace(r.Notes) ? "دفعة حساب عامة" : r.Notes),
+                Amount = r.Amount,
+                Method = r.Method.ToArabic(),
+                Date = r.PaymentDate.ToString("yyyy/MM/dd")
+            })
+            .ToList();
+
+        // إحصائيات ومهام الفريق الحقيقية
+        var allTasks = await Db.TaskItems
+            .Include(t => t.AssignedToUser)
+            .OrderBy(t => t.Deadline)
             .ToListAsync();
+
+        TotalTasksCount = allTasks.Count;
+        CompletedTasksCount = allTasks.Count(t => t.Status == TaskItemStatus.Completed);
+        TeamCompletionPct = TotalTasksCount > 0
+            ? (int)Math.Round(allTasks.Average(t => t.ProgressPercentage))
+            : 0;
+
+        TeamTasksPreview = allTasks
+            .Where(t => t.Status != TaskItemStatus.Completed)
+            .Take(3)
+            .Select(t =>
+            {
+                var days = (int)Math.Ceiling((t.Deadline.Date - DateTime.Now.Date).TotalDays);
+                string label = days < 0 ? "متأخر"
+                             : days == 0 ? "اليوم"
+                             : days == 1 ? "غداً"
+                             : $"{days} أيام";
+                string badge = days < 0 ? "overdue"
+                             : days <= 1 ? "today"
+                             : days <= 3 ? "tomorrow"
+                             : "later";
+                var memberName = string.IsNullOrWhiteSpace(t.AssignedToUser?.FullName) ? "ف" : t.AssignedToUser!.FullName;
+                return new TeamTaskPreviewModel
+                {
+                    Title = t.Title,
+                    MemberInitial = memberName.Substring(0, 1),
+                    DueLabel = label,
+                    BadgeClass = badge
+                };
+            })
+            .ToList();
+
+        DigestClients = await Db.Clients
+            .Include(c => c.Contracts)
+            .Include(c => c.Payments)
+            .OrderBy(c => c.FullName)
+            .ToListAsync();
+        if (string.IsNullOrEmpty(DigestClientIdStr) && DigestClients.Count > 0)
+        {
+            DigestClientIdStr = DigestClients[0].Id.ToString();
+        }
+
+        var allChecksForFeed = await Db.BankChecks.AsNoTracking().OrderByDescending(ch => ch.DueDate).Take(12).ToListAsync();
+        var recentAdv = new List<CloudAdvanceRequestDto>();
+        if (CloudSvc.IsConnected)
+        {
+            try { recentAdv = await CloudSvc.GetAdvanceRequestsAsync(); } catch { }
+        }
+        RadarSnapshot = ZaidIntelligenceService.Analyze(Db);
+        ActivityFeed = AgencyOperationsHelper.BuildUnifiedActivityFeed(
+            allTasks,
+            allPayments,
+            allChecksForFeed,
+            recentAdv,
+            string.IsNullOrWhiteSpace(CloudSvc.LatestIncomingMessagePreview) ? null : CloudSvc.LatestIncomingMessagePreview);
+    }
+
+    private async Task ExportMonthlyDigestPdf()
+    {
+        if (!Guid.TryParse(DigestClientIdStr, out var cid)) return;
+        var client = DigestClients.FirstOrDefault(c => c.Id == cid);
+        if (client == null) return;
+
+        var yr = DigestMonthInput.Year;
+        var mo = DigestMonthInput.Month;
+        var clientContractIds = client.Contracts.Select(c => c.Id).ToHashSet();
+
+        var monthTasks = await Db.TaskItems
+            .Where(t => t.ContractId.HasValue && clientContractIds.Contains(t.ContractId.Value) &&
+                        ((t.CompletedAt.HasValue && t.CompletedAt.Value.Year == yr && t.CompletedAt.Value.Month == mo) ||
+                         (t.Deadline.Year == yr && t.Deadline.Month == mo)))
+            .ToListAsync();
+
+        var monthPayments = client.Payments
+            .Where(p => p.IsConfirmed && p.PaymentDate.Year == yr && p.PaymentDate.Month == mo)
+            .ToList();
+
+        var bytes = PdfSvc.GenerateMonthlyClientDigestPdf(State.BuildDocumentInfo(), client, yr, mo, monthTasks, monthPayments);
+        var b64 = Convert.ToBase64String(bytes);
+        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"VividPulse_Monthly_{yr}_{mo:00}_{client.FullName}.pdf", "application/pdf", b64);
+        State.ShowNotification($"تم توليد الملخص الشهري PDF للعميل {client.FullName} ({yr}/{mo:00})");
+    }
+
+    private void BuildRealWaveChart(List<PaymentRecord> payments)
+    {
+        var now = DateTime.Now;
+        var points = new List<WavePointModel>();
+        decimal maxVal = 0;
+
+        for (int i = 5; i >= 0; i--)
+        {
+            var m = now.AddMonths(-i);
+            var sum = payments
+                .Where(p => p.IsConfirmed && p.PaymentDate.Year == m.Year && p.PaymentDate.Month == m.Month)
+                .Sum(p => p.Amount);
+            if (sum > maxVal) maxVal = sum;
+
+            points.Add(new WavePointModel
+            {
+                MonthLabel = GetArabicMonthName(m.Month),
+                Amount = sum
+            });
+        }
+
+        const double width = 700.0;
+        const double topPad = 14.0;
+        const double bottomY = 86.0;
+        double spanX = width / Math.Max(1, points.Count - 1);
+
+        for (int i = 0; i < points.Count; i++)
+        {
+            points[i].X = i * spanX;
+            if (maxVal <= 0)
+            {
+                points[i].Y = bottomY;
+            }
+            else
+            {
+                var ratio = (double)(points[i].Amount / maxVal);
+                points[i].Y = bottomY - (ratio * (bottomY - topPad));
+                points[i].IsPeak = points[i].Amount == maxVal && maxVal > 0;
+            }
+        }
+
+        if (points.Count >= 2)
+        {
+            var sb = new System.Text.StringBuilder();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            sb.Append($"M {points[0].X.ToString("0.##", inv)},{points[0].Y.ToString("0.##", inv)}");
+
+            for (int i = 0; i < points.Count - 1; i++)
+            {
+                var p0 = points[i];
+                var p1 = points[i + 1];
+                var midX = (p0.X + p1.X) / 2.0;
+                sb.Append($" C {midX.ToString("0.##", inv)},{p0.Y.ToString("0.##", inv)} {midX.ToString("0.##", inv)},{p1.Y.ToString("0.##", inv)} {p1.X.ToString("0.##", inv)},{p1.Y.ToString("0.##", inv)}");
+            }
+
+            WaveStrokePath = sb.ToString();
+            WaveFillPath = $"{WaveStrokePath} L {width.ToString("0.##", inv)},100 L 0,100 Z";
+        }
+
+        WavePoints = points;
+    }
+
+    private static string GetArabicMonthName(int month) => month switch
+    {
+        1 => "يناير",
+        2 => "فبراير",
+        3 => "مارس",
+        4 => "أبريل",
+        5 => "مايو",
+        6 => "يونيو",
+        7 => "يوليو",
+        8 => "أغسطس",
+        9 => "سبتمبر",
+        10 => "أكتوبر",
+        11 => "نوفمبر",
+        12 => "ديسمبر",
+        _ => ""
+    };
+
+    public void Dispose()
+    {
+        State.OnChange -= OnStateChanged;
+        ExtNotifier.OnExtensionsChanged -= OnExtensionsChanged;
+    }
+
+    private class WavePointModel
+    {
+        public string MonthLabel { get; set; } = "";
+        public decimal Amount { get; set; }
+        public double X { get; set; }
+        public double Y { get; set; }
+        public bool IsPeak { get; set; }
+    }
+
+    public class DashboardProjectModel
+    {
+        public Guid Id { get; set; }
+        public string Title { get; set; } = "";
+        public string ClientName { get; set; } = "";
+        public int Progress { get; set; }
+        public decimal Total { get; set; }
+        public decimal Paid { get; set; }
+        public decimal Remaining { get; set; }
+        public string IconType { get; set; } = "desktop";
+    }
+
+    public class DashboardCheckModel
+    {
+        public string BankName { get; set; } = "";
+        public decimal Amount { get; set; }
+        public string DueLabel { get; set; } = "";
+        public string BadgeClass { get; set; } = "later";
+    }
+
+    public class RecentPaymentModel
+    {
+        public string ClientName { get; set; } = "";
+        public string ProjectTitle { get; set; } = "";
+        public decimal Amount { get; set; }
+        public string Method { get; set; } = "";
+        public string Date { get; set; } = "";
+    }
+
+    private class TeamTaskPreviewModel
+    {
+        public string Title { get; set; } = "";
+        public string MemberInitial { get; set; } = "ف";
+        public string DueLabel { get; set; } = "";
+        public string BadgeClass { get; set; } = "later";
     }
 }

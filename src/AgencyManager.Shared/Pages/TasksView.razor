@@ -1,235 +1,645 @@
 @inject AppDbContext Db
 @inject AppState State
+@inject AgencyDynamicExtensionService ExtSvc
+@inject DynamicExtensionNotifier ExtNotifier
+@inject IJSRuntime JS
+@implements IDisposable
 
-<div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="9 11 12 14 22 4"></polyline>
-                    <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-                </svg>
-                <h3 style="margin: 0;">متابعة وتكليف مهام الفريق والأوقات المستغرقة</h3>
+<!-- شريط إحصائيات الفريق والمهام بنظام أبل (Apple KPI Summary Grid) -->
+<div class="kpi-grid">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => { ActiveTab = "tasks"; FilterByStatus(TaskItemStatus.InProgress); })">
+        <div class="kpi-info">
+            <div class="kpi-label">مهام قيد العمل والتنفيذ</div>
+            <div class="kpi-value blue">@InProgressCount</div>
+            <div class="kpi-subtext">
+                <span>جاري إنجازها بواسطة كوادر الوكالة</span>
             </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                متابعة مهام العمل ومواعيد التسليم وساعات التنفيذ الفعلية لحساب تكلفة المشاريع بدقة
-            </p>
         </div>
-        @if (State.IsAdmin)
-        {
-            <button class="btn btn-primary btn-sm" @onclick="OpenNewTaskModal">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19"></line>
-                    <line x1="5" y1="12" x2="19" y2="12"></line>
-                </svg>
-                <span>مهمة جديدة</span>
-            </button>
-        }
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+            </svg>
+        </div>
     </div>
 
-    <!-- شريط تصفية موحد يجمع التبويبات وفلتر الأعضاء معاً -->
-    <div class="filter-toolbar">
-        <div class="filter-segments">
-            <button class="btn btn-sm @(SelectedStatusFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(null))">
-                الكل (@Tasks.Count)
-            </button>
-            <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.InProgress ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.InProgress))">
-                جاري العمل (@Tasks.Count(t => t.Status == TaskItemStatus.InProgress))
-            </button>
-            <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.UnderReview ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.UnderReview))">
-                قيد المراجعة (@Tasks.Count(t => t.Status == TaskItemStatus.UnderReview))
-            </button>
-            <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.Pending ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.Pending))">
-                قيد الانتظار (@Tasks.Count(t => t.Status == TaskItemStatus.Pending))
-            </button>
-            <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.Completed ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.Completed))">
-                مكتملة (@Tasks.Count(t => t.Status == TaskItemStatus.Completed))
-            </button>
-        </div>
-
-        @if (State.IsAdmin)
-        {
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-size: 12px; color: var(--text-muted);">عضو الفريق:</span>
-                <select class="form-control" style="width: 170px; padding: 5px 10px; font-size: 12px;" @bind="SelectedMemberFilter">
-                    <option value="">جميع أعضاء الفريق</option>
-                    @foreach (var member in TeamMembers)
-                    {
-                        <option value="@member.Id">@member.FullName</option>
-                    }
-                </select>
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => { ActiveTab = "tasks"; FilterByStatus(TaskItemStatus.UnderReview); })">
+        <div class="kpi-info">
+            <div class="kpi-label">مهام قيد المراجعة وضبط الجودة</div>
+            <div class="kpi-value yellow">@UnderReviewCount</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--accent-yellow-dark); font-weight: 700;">بانتظار الاعتماد من الإدارة أو الزبون</span>
             </div>
-        }
+        </div>
+        <div class="kpi-icon-badge yellow">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+        </div>
     </div>
 
-    <div class="data-table-container">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th style="min-width: 240px;">المهمة والتفاصيل</th>
-                    <th>المسؤول</th>
-                    <th>الأولوية والموعد</th>
-                    <th>ساعات العمل</th>
-                    <th>جولات التعديل</th>
-                    <th style="min-width: 130px;">نسبة الإنجاز</th>
-                    <th>الحالة</th>
-                    <th style="width: 120px;">الإجراء</th>
-                </tr>
-            </thead>
-            <tbody>
-                @if (FilteredTasks.Count == 0)
-                {
-                    <tr>
-                        <td colspan="8" style="text-align: center; padding: 40px; color: var(--text-muted);">
-                            لا توجد مهام مطابقة لخيارات الفلترة الحالية
-                        </td>
-                    </tr>
-                }
-                @foreach (var task in FilteredTasks)
-                {
-                    <tr>
-                        <td>
-                            <strong style="color: var(--text-primary); font-size: 13.5px;">@task.Title</strong>
-                            <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.4;">
-                                @task.Description
-                            </div>
-                            @if (!string.IsNullOrEmpty(task.DeliverableLinkOrNotes))
-                            {
-                                <div style="font-size: 11px; color: var(--primary-blue); margin-top: 4px; display: flex; align-items: center; gap: 4px;">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
-                                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
-                                    </svg>
-                                    <span class="dir-ltr font-mono">@task.DeliverableLinkOrNotes</span>
-                                </div>
-                            }
-                        </td>
-                        <td>
-                            <div style="font-weight: 700; font-size: 13px;">@(task.AssignedToUser?.FullName ?? "غير محدد")</div>
-                            <div style="font-size: 11px; color: var(--text-muted);">@(task.AssignedToUser?.Role.ToArabic())</div>
-                        </td>
-                        <td>
-                            <div style="display: flex; flex-direction: column; gap: 3px;">
-                                <span class="badge @GetPriorityBadge(task.Priority)">
-                                    @task.Priority.ToArabic()
-                                </span>
-                                <div style="font-size: 11px; color: @(task.Deadline < DateTime.Now.AddDays(2) && task.Status != TaskItemStatus.Completed ? "var(--status-danger)" : "var(--text-muted)"); font-weight: 600;">
-                                    @task.Deadline.ToString("yyyy/MM/dd")
-                                </div>
-                            </div>
-                        </td>
-                        <td>
-                            <div style="display: flex; flex-direction: column; gap: 4px;">
-                                <div style="font-size: 12px;">
-                                    <strong>@task.ActualHoursSpent</strong> / <span style="color: var(--text-muted);">@task.EstimatedHours س</span>
-                                </div>
-                                <div>
-                                    @if (task.IsTimerRunning)
-                                    {
-                                        <button class="btn btn-secondary btn-xs" style="color: var(--primary-blue); border-color: var(--primary-blue); font-weight: 700;" @onclick="@(() => ToggleTimer(task))">
-                                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
-                                                <rect x="6" y="4" width="4" height="16"></rect>
-                                                <rect x="14" y="4" width="4" height="16"></rect>
-                                            </svg>
-                                            <span>إيقاف العداد</span>
-                                        </button>
-                                    }
-                                    else
-                                    {
-                                        <button class="btn btn-ghost btn-xs" @onclick="@(() => ToggleTimer(task))">
-                                            <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor">
-                                                <polygon points="5 3 19 12 5 21 5 3"></polygon>
-                                            </svg>
-                                            <span>بدء العمل</span>
-                                        </button>
-                                    }
-                                </div>
-                            </div>
-                        </td>
-                        <td>
-                            <div style="display: flex; align-items: center; gap: 4px;">
-                                <span class="badge @(task.IsRevisionLimitExceeded ? "badge-red" : "badge-gray")">
-                                    جولة @task.CurrentRevisionsCount / @task.MaxFreeRevisions
-                                </span>
-                                <button class="btn btn-ghost btn-xs" title="تسجيل جولة تعديل جديدة" @onclick="@(() => AddRevision(task))">
-                                    + تعديل
-                                </button>
-                            </div>
-                        </td>
-                        <td>
-                            <!-- شريط تقدم ناعم غير مشوه ولا يسحب عشوائياً من الجدول -->
-                            <div style="display: flex; flex-direction: column; gap: 4px;">
-                                <div style="display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 700;">
-                                    <span style="color: var(--text-muted);">التقدم</span>
-                                    <span class="dir-ltr font-mono" style="color: var(--primary-blue);">@task.ProgressPercentage%</span>
-                                </div>
-                                <div class="progress-track" style="cursor: pointer;" title="انقر لتحديث الإنجاز سريعاً" @onclick="@(() => CycleProgress(task))">
-                                    <div class="progress-fill @(task.ProgressPercentage == 100 ? "green" : "")" style="width: @task.ProgressPercentage%;"></div>
-                                </div>
-                            </div>
-                        </td>
-                        <td>
-                            <select class="form-control" style="padding: 4px 6px; font-size: 11.5px; font-weight: 600; width: 110px;"
-                                    value="@task.Status"
-                                    @onchange="@(e => UpdateStatus(task, e.Value?.ToString()))">
-                                <option value="@TaskItemStatus.Pending">قيد الانتظار</option>
-                                <option value="@TaskItemStatus.InProgress">جاري العمل</option>
-                                <option value="@TaskItemStatus.UnderReview">قيد المراجعة</option>
-                                <option value="@TaskItemStatus.Completed">مكتملة</option>
-                                <option value="@TaskItemStatus.Blocked">معلقة</option>
-                            </select>
-                        </td>
-                        <td>
-                            <div style="display: flex; gap: 4px;">
-                                @if (task.Status != TaskItemStatus.Completed)
-                                {
-                                    <button class="btn btn-secondary btn-xs" title="إنهاء المهمة" @onclick="@(() => CompleteTask(task))">
-                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                            <polyline points="20 6 9 17 4 12"></polyline>
-                                        </svg>
-                                        <span>إنهاء</span>
-                                    </button>
-                                }
-                                else
-                                {
-                                    <span class="badge badge-green">مكتملة</span>
-                                }
-                            </div>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </table>
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => { ActiveTab = "tasks"; FilterByStatus(TaskItemStatus.Completed); })">
+        <div class="kpi-info">
+            <div class="kpi-label">مهام مكتملة بنجاح</div>
+            <div class="kpi-value" style="color: var(--status-success);">@CompletedCount</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--status-success); font-weight: 700;">تم إنهاؤها وتسليمها بالكامل</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge green">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => ActiveTab = "team")">
+        <div class="kpi-info">
+            <div class="kpi-label">كوادر الفريق وساعات التنفيذ</div>
+            <div class="kpi-value">@TeamMembers.Count <span style="font-size: 14px; font-weight: 600; color: var(--text-muted);">أعضاء</span></div>
+            <div class="kpi-subtext">
+                <span>@TotalActualHoursSpent س عمل فعلية مسجلة</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge gray">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+        </div>
     </div>
 </div>
 
-<!-- مودال إضافة مهمة جديدة -->
+<!-- بطاقة العمل الرئيسية مع محول التبويبات بنظام أبل -->
+<div class="content-card">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 14px;">
+        <div class="apple-segmented-control">
+            <button type="button" class="apple-seg-btn @(ActiveTab == "tasks" ? "active" : "")" @onclick="@(() => ActiveTab = "tasks")">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="9 11 12 14 22 4"></polyline>
+                    <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+                </svg>
+                <span>مهام العمل والتنفيذ (@Tasks.Count)</span>
+            </button>
+            <button type="button" data-zaid-subtab="team" class="apple-seg-btn @(ActiveTab == "team" ? "active" : "")" @onclick="@(() => ActiveTab = "team")">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                    <circle cx="9" cy="7" r="4"></circle>
+                </svg>
+                <span>دليل الفريق والكوادر (@TeamMembers.Count)</span>
+            </button>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 10px;">
+            @if (ActiveTab == "tasks")
+            {
+                <div class="view-switcher-pill">
+                    <button class="view-btn @(!IsBoardView ? "active" : "")" @onclick="@(() => IsBoardView = false)" title="عرض جدول">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                    </button>
+                    <button class="view-btn @(IsBoardView ? "active" : "")" @onclick="@(() => IsBoardView = true)" title="عرض لوحة المهام (Board)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="18" rx="1"></rect><rect x="14" y="3" width="7" height="12" rx="1"></rect></svg>
+                    </button>
+                </div>
+
+                @if (State.IsAdmin)
+                {
+                    <button class="apple-btn-pill primary" data-zaid-open="add-task" @onclick="OpenNewTaskModal">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>
+                        </svg>
+                        <span>مهمة جديدة</span>
+                    </button>
+                }
+            }
+            else if (ActiveTab == "team" && State.IsAdmin)
+            {
+                <button class="apple-btn-pill primary" data-zaid-open="add-member" @onclick="OpenNewMemberModal">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                        <line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>
+                    </svg>
+                    <span>إضافة عضو للفريق</span>
+                </button>
+            }
+        </div>
+    </div>
+
+    @if (ActiveTab == "tasks")
+    {
+        <div class="filter-toolbar">
+            <div class="filter-segments">
+                <button class="btn btn-sm @(SelectedStatusFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(null))">
+                    الكل (@Tasks.Count)
+                </button>
+                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.InProgress ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.InProgress))">
+                    جاري العمل (@InProgressCount)
+                </button>
+                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.UnderReview ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.UnderReview))">
+                    قيد المراجعة (@UnderReviewCount)
+                </button>
+                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.Pending ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.Pending))">
+                    قيد الانتظار (@Tasks.Count(t => t.Status == TaskItemStatus.Pending))
+                </button>
+                <button class="btn btn-sm @(SelectedStatusFilter == TaskItemStatus.Completed ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterByStatus(TaskItemStatus.Completed))">
+                    مكتملة (@CompletedCount)
+                </button>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                @if (State.IsAdmin)
+                {
+                    <select class="form-control" style="width: 165px; padding: 6px 12px; font-size: 12px; border-radius: var(--radius-pill);" @bind="SelectedMemberFilter">
+                        <option value="">جميع أعضاء الفريق</option>
+                        @foreach (var member in TeamMembers)
+                        {
+                            <option value="@member.Id">@member.FullName</option>
+                        }
+                    </select>
+                }
+
+                <div class="apple-toolbar-search" style="min-width: 200px;">
+                    <span class="search-svg">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                    </span>
+                    <input type="text" placeholder="بحث في المهام..." data-zaid-search="tasks" @bind="SearchQuery" @bind:event="oninput" />
+                    @if (!string.IsNullOrEmpty(SearchQuery))
+                    {
+                        <button type="button" class="clear-btn" @onclick="@(() => SearchQuery = string.Empty)">✕</button>
+                    }
+                </div>
+            </div>
+        </div>
+
+        @if (State.IsAdmin && TeamMembers.Count > 0)
+        {
+            var workloads = AgencyOperationsHelper.ComputeMemberWorkloads(TeamMembers, Tasks);
+            <div style="display: flex; gap: 10px; overflow-x: auto; padding: 10px 16px; border-bottom: 1px solid rgba(226,232,240,0.65); background: rgba(255,255,255,0.45);">
+                <div style="font-size: 11.5px; font-weight: 800; color: var(--text-muted); display: flex; align-items: center; white-space: nowrap;">مؤشر ضغط العمل:</div>
+                @foreach (var wl in workloads)
+                {
+                    var loadColor = wl.LoadPercent >= 85 ? "var(--status-danger)" : (wl.LoadPercent >= 60 ? "var(--accent-yellow-dark)" : "var(--primary-blue)");
+                    <div style="min-width: 155px; padding: 7px 10px; border-radius: 12px; background: rgba(255,255,255,0.85); border: 1px solid rgba(226,232,240,0.85); cursor: pointer;" @onclick="@(() => SelectedMemberFilter = wl.MemberId)" title="اضغط للتصفية حسب العضو">
+                        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 11.5px; font-weight: 700;">
+                            <span>@wl.FullName</span>
+                            <span class="font-mono dir-ltr" style="color: @loadColor;">@wl.EstimatedOpenHours.ToString("0.#")h</span>
+                        </div>
+                        <div class="progress-track" style="height: 4px; margin: 5px 0 3px 0;">
+                            <div class="progress-fill" style="width: @wl.LoadPercent%; background: @loadColor;"></div>
+                        </div>
+                        <div style="font-size: 10px; color: var(--text-muted);">@wl.OpenTasksCount مهام مفتوحة • %@wl.LoadPercent</div>
+                    </div>
+                }
+            </div>
+        }
+
+        @if (IsBoardView)
+        {
+            <!-- لوحة مهام أبل (Apple Glass Kanban Columns) -->
+            <div class="apple-board-grid">
+                @foreach (var col in BoardColumns)
+                {
+                    var colTasks = FilteredTasks.Where(t => t.Status == col.Status).ToList();
+                    <div class="apple-board-col">
+                        <div class="board-col-header">
+                            <div style="display: flex; align-items: center; gap: 8px;">
+                                <span class="board-col-dot @col.Tone"></span>
+                                <span style="font-size: 13px; font-weight: 800; color: var(--text-primary);">@col.Label</span>
+                            </div>
+                            <span class="badge badge-gray font-mono">@colTasks.Count</span>
+                        </div>
+
+                        <div class="board-col-body">
+                            @if (colTasks.Count == 0)
+                            {
+                                <div style="padding: 18px; text-align: center; font-size: 12px; color: var(--text-subtle);">
+                                    لا توجد مهام
+                                </div>
+                            }
+                            @foreach (var task in colTasks)
+                            {
+                                var isDone = task.Status == TaskItemStatus.Completed;
+                                <div class="apple-board-card">
+                                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+                                        <div style="display: flex; align-items: flex-start; gap: 8px;">
+                                            <button type="button" class="apple-task-check @(isDone ? "checked" : "")" @onclick="@(() => ToggleTaskComplete(task))">
+                                                @if (isDone)
+                                                {
+                                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                                }
+                                            </button>
+                                            <strong style="font-size: 13px; color: var(--text-primary); line-height: 1.35; text-decoration: @(isDone ? "line-through" : "none");">
+                                                @task.Title
+                                            </strong>
+                                        </div>
+                                        <span class="badge @GetPriorityBadge(task.Priority)" style="font-size: 10px;">@task.Priority.ToArabic()</span>
+                                    </div>
+
+                                    @if (!string.IsNullOrWhiteSpace(task.Description))
+                                    {
+                                        <p style="font-size: 11.5px; color: var(--text-muted); line-height: 1.45; margin: 0;">@task.Description</p>
+                                    }
+
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <div class="progress-track" style="flex: 1; cursor: pointer;" @onclick="@(() => CycleProgress(task))">
+                                            <div class="progress-fill @(task.ProgressPercentage == 100 ? "green" : "")" style="width: @task.ProgressPercentage%;"></div>
+                                        </div>
+                                        <span class="font-mono dir-ltr" style="font-size: 11px; font-weight: 700; color: var(--primary-blue);">@task.ProgressPercentage%</span>
+                                    </div>
+
+                                    <div style="display: flex; justify-content: space-between; align-items: center; padding-top: 8px; border-top: 1px solid rgba(226,232,240,0.6);">
+                                        <div style="display: flex; align-items: center; gap: 6px;">
+                                            <div class="team-mini-avatar" style="width: 24px; height: 24px; font-size: 11px; @GetMemberGradient(task.AssignedToUser?.FullName)">
+                                                <span>@(string.IsNullOrWhiteSpace(task.AssignedToUser?.FullName) ? "ف" : task.AssignedToUser.FullName.Substring(0, 1))</span>
+                                            </div>
+                                            <span style="font-size: 11px; color: var(--text-secondary); font-weight: 600;">@(task.AssignedToUser?.FullName ?? "-")</span>
+                                        </div>
+
+                                        <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                                            <button class="btn @(task.IsTimerRunning ? "btn-primary" : "btn-ghost") btn-xs" @onclick="@(() => ToggleTimer(task))">
+                                                @(task.IsTimerRunning ? $"إيقاف ({GetLiveTimerDisplay(task)})" : "بدء")
+                                            </button>
+                                            <button class="btn btn-ghost btn-xs" @onclick="@(() => AddRevision(task))" title="تسجيل جولة تعديل">
+                                                @task.CurrentRevisionsCount/@task.MaxFreeRevisions
+                                            </button>
+                                            @if (CanManageTasks)
+                                            {
+                                                <button class="btn btn-ghost btn-xs" title="تعديل" @onclick="@(() => OpenEditTaskModal(task))">تعديل</button>
+                                                @if (ConfirmDeleteTaskId == task.Id)
+                                                {
+                                                    <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteTask(task))">تأكيد</button>
+                                                    <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteTaskId = null)">✕</button>
+                                                }
+                                                else
+                                                {
+                                                    <button class="btn btn-danger-ghost btn-xs" title="حذف" @onclick="@(() => ConfirmDeleteTaskId = task.Id)">حذف</button>
+                                                }
+                                            }
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="data-table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th style="min-width: 260px;">المهمة والتفاصيل</th>
+                            <th>المسؤول</th>
+                            <th>الأولوية والموعد</th>
+                            <th>عداد الساعات</th>
+                            <th>جولات التعديل</th>
+                            <th style="min-width: 140px;">نسبة الإنجاز</th>
+                            <th>الحالة</th>
+                            <th style="width: 110px;">الإجراء</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @if (FilteredTasks.Count == 0)
+                        {
+                            <tr>
+                                <td colspan="8" style="text-align: center; padding: 40px; color: var(--text-muted);">
+                                    لا توجد مهام مطابقة لخيارات الفلترة الحالية
+                                </td>
+                            </tr>
+                        }
+                        @foreach (var task in FilteredTasks)
+                        {
+                            var isDone = task.Status == TaskItemStatus.Completed;
+                            <tr>
+                                <td>
+                                    <div style="display: flex; align-items: flex-start; gap: 10px;">
+                                        <button type="button" class="apple-task-check @(isDone ? "checked" : "")" @onclick="@(() => ToggleTaskComplete(task))" title="@(isDone ? "إعادة فتح المهمة" : "تعليم كمكتملة")">
+                                            @if (isDone)
+                                            {
+                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                                                    <polyline points="20 6 9 17 4 12"></polyline>
+                                                </svg>
+                                            }
+                                        </button>
+
+                                        <div style="flex: 1;">
+                                            <strong style="color: var(--text-primary); font-size: 13.5px; text-decoration: @(isDone ? "line-through" : "none"); opacity: @(isDone ? "0.7" : "1");">
+                                                @task.Title
+                                            </strong>
+                                            <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.4;">
+                                                @task.Description
+                                            </div>
+                                            @if (!string.IsNullOrEmpty(task.DeliverableLinkOrNotes))
+                                            {
+                                                <div style="font-size: 11px; color: var(--primary-blue); margin-top: 5px; display: inline-flex; align-items: center; gap: 4px; background: var(--primary-blue-soft); padding: 2px 8px; border-radius: 6px;">
+                                                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"></path>
+                                                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"></path>
+                                                    </svg>
+                                                    <span class="dir-ltr font-mono">@task.DeliverableLinkOrNotes</span>
+                                                </div>
+                                            }
+                                        </div>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; align-items: center; gap: 8px;">
+                                        <div class="team-mini-avatar" style="@GetMemberGradient(task.AssignedToUser?.FullName)">
+                                            <span>@(string.IsNullOrWhiteSpace(task.AssignedToUser?.FullName) ? "ف" : task.AssignedToUser.FullName.Substring(0, 1))</span>
+                                        </div>
+                                        <div>
+                                            <div style="font-weight: 700; font-size: 12.5px; color: var(--text-primary);">@(task.AssignedToUser?.FullName ?? "غير محدد")</div>
+                                            <div style="font-size: 10.5px; color: var(--text-muted);">@(task.AssignedToUser?.Role.ToArabic() ?? "عضو")</div>
+                                        </div>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; flex-direction: column; gap: 3px;">
+                                        <span class="badge @GetPriorityBadge(task.Priority)">@task.Priority.ToArabic()</span>
+                                        <div style="font-size: 11px; color: @(task.Deadline < DateTime.Now.AddDays(2) && !isDone ? "var(--status-danger)" : "var(--text-muted)"); font-weight: 600;">
+                                            @task.Deadline.ToString("yyyy/MM/dd")
+                                        </div>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                                        <div style="font-size: 12px; font-weight: 700;">
+                                            <span class="dir-ltr font-mono">@task.ActualHoursSpent</span> / <span style="color: var(--text-muted);" class="dir-ltr font-mono">@task.EstimatedHours س</span>
+                                        </div>
+                                        <div>
+                                            @if (task.IsTimerRunning)
+                                            {
+                                                <button class="btn btn-secondary btn-xs" style="color: var(--primary-blue); border-color: var(--primary-blue); font-weight: 700;" @onclick="@(() => ToggleTimer(task))">
+                                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
+                                                    <span class="font-mono dir-ltr">@GetLiveTimerDisplay(task)</span>
+                                                    <span>إيقاف</span>
+                                                </button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-ghost btn-xs" @onclick="@(() => ToggleTimer(task))">
+                                                    <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                                                    <span>بدء العمل</span>
+                                                </button>
+                                            }
+                                        </div>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; align-items: center; gap: 4px;">
+                                        <span class="badge @(task.IsRevisionLimitExceeded ? "badge-red" : "badge-gray")">
+                                            جولة @task.CurrentRevisionsCount / @task.MaxFreeRevisions
+                                        </span>
+                                        <button class="btn btn-ghost btn-xs" title="تسجيل جولة تعديل جديدة" @onclick="@(() => AddRevision(task))">+ تعديل</button>
+                                    </div>
+                                </td>
+                                <td>
+                                    <div style="display: flex; flex-direction: column; gap: 4px;">
+                                        <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700;">
+                                            <span style="color: var(--text-muted);">التقدم</span>
+                                            <span class="dir-ltr font-mono" style="color: var(--primary-blue);">@task.ProgressPercentage%</span>
+                                        </div>
+                                        <div class="progress-track" style="cursor: pointer;" title="انقر لتحديث الإنجاز سريعاً" @onclick="@(() => CycleProgress(task))">
+                                            <div class="progress-fill @(task.ProgressPercentage == 100 ? "green" : "")" style="width: @task.ProgressPercentage%;"></div>
+                                        </div>
+                                    </div>
+                                </td>
+                                <td>
+                                    <select class="form-control" style="padding: 4px 6px; font-size: 11.5px; font-weight: 600; width: 115px;"
+                                            value="@task.Status"
+                                            @onchange="@(e => UpdateStatus(task, e.Value?.ToString()))">
+                                        <option value="@TaskItemStatus.Pending">قيد الانتظار</option>
+                                        <option value="@TaskItemStatus.InProgress">جاري العمل</option>
+                                        <option value="@TaskItemStatus.UnderReview">قيد المراجعة</option>
+                                        <option value="@TaskItemStatus.Completed">مكتملة</option>
+                                        <option value="@TaskItemStatus.Blocked">معلقة</option>
+                                    </select>
+                                </td>
+                                <td>
+                                    <div style="display: flex; gap: 4px; flex-wrap: wrap; align-items: center;">
+                                        @if (!isDone)
+                                        {
+                                            <button class="btn btn-secondary btn-xs" @onclick="@(() => CompleteTask(task))">
+                                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                                <span>إنهاء</span>
+                                            </button>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge badge-green">
+                                                <span class="live-dot-green" style="width: 6px; height: 6px; box-shadow: none;"></span>
+                                                <span>مكتملة</span>
+                                            </span>
+                                        }
+                                        @if (CanManageTasks)
+                                        {
+                                            <button class="btn btn-ghost btn-xs" title="تعديل المهمة" @onclick="@(() => OpenEditTaskModal(task))">تعديل</button>
+                                            @if (ConfirmDeleteTaskId == task.Id)
+                                            {
+                                                <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteTask(task))">تأكيد</button>
+                                                <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteTaskId = null)">إلغاء</button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-danger-ghost btn-xs" title="حذف المهمة" @onclick="@(() => ConfirmDeleteTaskId = task.Id)">حذف</button>
+                                            }
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+    else
+    {
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 18px 0 18px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn @(string.IsNullOrEmpty(SelectedRoleFilterKey) ? "btn-primary" : "btn-secondary") btn-xs" @onclick="@(() => SelectedRoleFilterKey = string.Empty)">
+                    كافة المناصب (@AllTeamMembers.Count(m => ShowInactiveMembers || m.IsActive))
+                </button>
+                @foreach (var roleDef in AllRoles.Where(r => r.IsEnabled))
+                {
+                    var roleKey = roleDef.Key;
+                    var count = AllTeamMembers.Count(m => (ShowInactiveMembers || m.IsActive) && MemberMatchesRoleFilter(m, roleDef));
+                    if (count > 0 || !roleDef.IsBuiltIn)
+                    {
+                        var isSel = SelectedRoleFilterKey.Equals(roleKey, StringComparison.OrdinalIgnoreCase);
+                        <button type="button"
+                                class="btn @(isSel ? "btn-primary" : "btn-secondary") btn-xs"
+                                style="@(isSel ? "" : $"border-color: {roleDef.ColorHex}44; color: {roleDef.ColorHex};")"
+                                @onclick="@(() => SelectedRoleFilterKey = roleKey)">
+                            @roleDef.Icon @roleDef.TitleAr (@count)
+                        </button>
+                    }
+                }
+            </div>
+            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer;">
+                <input type="checkbox" @bind="ShowInactiveMembers" />
+                <span>عرض الكوادر المعطّلة (@AllTeamMembers.Count(m => !m.IsActive))</span>
+            </label>
+        </div>
+        <!-- دليل الفريق والكوادر بنظام بطاقات أبل -->
+        <div class="team-cards-grid">
+            @foreach (var member in FilteredTeamMembers)
+            {
+                var activeTasks = Tasks.Count(t => t.AssignedToUserId == member.Id && t.Status != TaskItemStatus.Completed);
+                var roleVis = AgencyDynamicExtensionService.ResolveMemberRoleVisual(member, AllRoles);
+                MemberCustomValues.TryGetValue(member.Id, out var memCustomVals);
+
+                <div class="apple-team-card" style="@(member.IsActive ? "" : "opacity: 0.68;")">
+                    <div class="member-top-row">
+                        <div class="member-avatar-large" style="@GetMemberGradient(member.FullName)">
+                            <span>@(string.IsNullOrWhiteSpace(member.FullName) ? "ع" : member.FullName.Substring(0, 1))</span>
+                        </div>
+                        <div class="member-status-pill" style="@(member.IsActive ? "" : "background: rgba(148,163,184,0.18); color: #64748B;")">
+                            <span class="dot-green" style="@(member.IsActive ? "" : "background: #94A3B8; box-shadow: none;")"></span>
+                            <span>@(member.IsActive ? "نشط بالمنظومة" : "معطّل حالياً")</span>
+                        </div>
+                    </div>
+
+                    <div class="member-info-block">
+                        <h4 class="member-name">@member.FullName</h4>
+                        <span class="member-role-badge" style="background: @(roleVis.ColorHex)18; color: @roleVis.ColorHex; border: 1px solid @(roleVis.ColorHex)44;">
+                            @roleVis.Icon @roleVis.Title
+                        </span>
+                    </div>
+
+                    @if (memCustomVals != null && MemberCustomFields.Any(f => f.ShowInCard && memCustomVals.TryGetValue(f.Key, out var fv) && !string.IsNullOrWhiteSpace(fv)))
+                    {
+                        <div style="display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px;">
+                            @foreach (var cf in MemberCustomFields.Where(f => f.ShowInCard))
+                            {
+                                if (memCustomVals.TryGetValue(cf.Key, out var fv) && !string.IsNullOrWhiteSpace(fv))
+                                {
+                                    <span class="badge badge-gray" style="font-size: 10.5px;">@cf.Label: @fv</span>
+                                }
+                            }
+                        </div>
+                    }
+
+                    <div class="member-stats-box">
+                        @if (State.IsAdmin)
+                        {
+                            <div class="stat-cell">
+                                <span class="stat-lbl">الراتب الشهري</span>
+                                <strong class="stat-val dir-ltr font-mono">@CurrencyHelper.FormatIls(member.MonthlyRateOrSalary)</strong>
+                            </div>
+                            <div class="stat-cell">
+                                <span class="stat-lbl">تكلفة الساعة</span>
+                                <strong class="stat-val dir-ltr font-mono">@CurrencyHelper.FormatIls(member.HourlyRate)/س</strong>
+                            </div>
+                        }
+                        <div class="stat-cell">
+                            <span class="stat-lbl">مهام نشطة</span>
+                            <strong class="stat-val" style="color: var(--primary-blue);">@activeTasks</strong>
+                        </div>
+                    </div>
+
+                    <div class="member-contact-bar">
+                        @if (!string.IsNullOrEmpty(member.Phone))
+                        {
+                            <a href="tel:@member.Phone" class="contact-action-btn" title="اتصال">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+                                </svg>
+                                <span class="dir-ltr font-mono">@member.Phone</span>
+                            </a>
+                        }
+                        @if (!string.IsNullOrEmpty(member.Email))
+                        {
+                            <span class="contact-email-chip dir-ltr font-mono" title="@member.Email">@member.Email</span>
+                        }
+                    </div>
+
+                    @if (CanManageTasks || State.IsAdmin)
+                    {
+                        <div style="margin-top: 14px; display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap;">
+                            @if (State.CanAccessTab("CloudAdmin") && member.Role != RoleType.Admin)
+                            {
+                                <button class="btn btn-secondary btn-xs" style="color: var(--primary-blue); border-color: var(--primary-blue-border);" @onclick="@(() => State.NavigateWithQuickAction("CloudAdmin", $"ProvisionMember:{member.Id}"))">
+                                    <span>حساب بوابة الويب</span>
+                                </button>
+                            }
+                            @if (CanManageTasks)
+                            {
+                                <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenTaskForMember(member))">+ تكليف مهمة</button>
+                            }
+                            @if (State.IsAdmin)
+                            {
+                                <button class="btn btn-ghost btn-xs" @onclick="@(() => OpenEditMemberModal(member))">تعديل</button>
+                                @if (member.Role == RoleType.Admin)
+                                {
+                                    <span class="badge badge-blue" style="font-size: 11px; align-self: center;">حساب محمي (الإدارة)</span>
+                                }
+                                @if (CanDeactivateMember(member))
+                                {
+                                    <button class="btn btn-ghost btn-xs" disabled="@IsBusy" @onclick="@(() => ToggleMemberActive(member))">
+                                        @(member.IsActive ? "تعطيل" : "تفعيل")
+                                    </button>
+                                }
+                                @if (CanDeleteMember(member))
+                                {
+                                    @if (ConfirmDeleteMemberId == member.Id)
+                                    {
+                                        <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteMember(member))">تأكيد الحذف</button>
+                                        <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteMemberId = null)">إلغاء</button>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-danger-ghost btn-xs" @onclick="@(() => ConfirmDeleteMemberId = member.Id)">حذف</button>
+                                    }
+                                }
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</div>
+
+<!-- مودال تكليف مهمة جديدة -->
 @if (ShowModal)
 {
     <div class="modal-overlay" @onclick="CloseModal">
-        <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-content" style="max-width: 650px;" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>تكليف مهمة جديدة لفريق العمل</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModal">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">@(EditingTaskId.HasValue ? "تعديل بيانات المهمة" : "تكليف مهمة جديدة لفريق العمل")</h3>
+                        <p class="modal-subtitle">تحديد المسؤول والديدلاين وساعات العمل المقدرة</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModal">✕</button>
             </div>
-            
+
             <div class="form-group">
                 <label>عنوان المهمة المطلوبة</label>
-                <input class="form-control" placeholder="مثال: برمجة واجهة الدفع، تصميم بروفايل الشركة، مونتاج ريلز..." @bind="NewTask.Title" />
+                <input class="form-control" data-zaid-field="task-title" placeholder="مثال: برمجة واجهة الدفع، تصميم بروفايل الشركة، مونتاج ريلز..." @bind="NewTask.Title" />
             </div>
 
             <div class="form-group">
                 <label>الوصف والمخرجات المطلوبة بدقة</label>
-                <textarea class="form-control" rows="3" placeholder="اكتب المطلوب بالتفصيل حتى تكون المخرجات واضحة للمسؤول..." @bind="NewTask.Description"></textarea>
+                <textarea class="form-control" data-zaid-field="task-desc" rows="3" placeholder="اكتب المطلوب بالتفصيل حتى تكون المخرجات واضحة للمسؤول..." @bind="NewTask.Description"></textarea>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
-                    <label>تكليف العضو المسؤول (مبرمج، مصمم، مونتير)</label>
+                    <label>تكليف العضو المسؤول</label>
                     <select class="form-control" @bind="NewTask.AssignedToUserId">
                         @foreach (var m in TeamMembers)
                         {
-                            <option value="@m.Id">@m.FullName (@m.Role.ToArabic())</option>
+                            <option value="@m.Id">@m.FullName (@m.DisplayRoleTitle)</option>
                         }
                     </select>
                 </div>
@@ -251,71 +661,621 @@
                 </div>
                 <div class="form-group">
                     <label>الساعات المتوقعة للمهمة</label>
-                    <input type="number" step="0.5" class="form-control" @bind="NewTask.EstimatedHours" />
+                    <input type="number" min="0" step="0.5" class="form-control font-mono dir-ltr" data-zaid-field="task-hours" @bind="NewTask.EstimatedHours" />
                 </div>
             </div>
 
+            @if (EditingTaskId.HasValue)
+            {
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>الحالة</label>
+                        <select class="form-control" @bind="NewTask.Status">
+                            <option value="@TaskItemStatus.Pending">قيد الانتظار</option>
+                            <option value="@TaskItemStatus.InProgress">جاري العمل</option>
+                            <option value="@TaskItemStatus.UnderReview">قيد المراجعة</option>
+                            <option value="@TaskItemStatus.Completed">مكتملة</option>
+                            <option value="@TaskItemStatus.Blocked">معلقة / متوقفة</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>نسبة الإنجاز (%)</label>
+                        <input type="number" min="0" max="100" step="5" class="form-control font-mono dir-ltr" @bind="NewTask.ProgressPercentage" />
+                    </div>
+                </div>
+            }
+
             <div class="form-group">
                 <label>رابط الملفات أو المراجع (Google Drive, Figma, GitHub)</label>
-                <input class="form-control" placeholder="اختياري - روابط المواد الخام أو الملفات المطلوبة" @bind="NewTask.DeliverableLinkOrNotes" />
+                <input class="form-control dir-ltr" placeholder="اختياري - روابط المواد الخام أو الملفات المطلوبة" @bind="NewTask.DeliverableLinkOrNotes" />
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <DynamicCustomFieldsEditor Fields="TaskCustomFields" @bind-Values="EditTaskCustomValues" />
+
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModal">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveNewTask">حفظ وتكليف المهمة</button>
+                <button class="btn btn-primary" data-zaid-submit="save-task" disabled="@IsBusy" @onclick="SaveNewTask">@(EditingTaskId.HasValue ? "حفظ تعديل المهمة" : "حفظ وتكليف المهمة")</button>
             </div>
         </div>
     </div>
 }
+
+<!-- مودال إضافة كادر / عضو جديد لفريق العمل -->
+@if (ShowMemberModal)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" style="max-width: 600px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">@(EditingMemberId.HasValue ? "تعديل بيانات عضو الفريق" : "إضافة عضو / كادر جديد لفريق العمل")</h3>
+                        <p class="modal-subtitle">إدراج أو تحديث بيانات الكادر مع احتساب تكلفة الساعة التلقائي على المشاريع</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModal">✕</button>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label>الاسم الكامل</label>
+                    <input class="form-control" data-zaid-field="member-name" placeholder="مثال: رامي إبراهيم" @bind="NewMember.FullName" />
+                </div>
+                <div class="form-group">
+                    <label>الدور / المنصب الوظيفي (يدعم المناصب الحية)</label>
+                    <select class="form-control" disabled="@EditingMemberIsAdmin" value="@SelectedMemberRoleKey" @onchange="OnMemberRoleSelectionChanged">
+                        @if (EditingMemberIsAdmin)
+                        {
+                            <option value="Admin">👑 مدير النظام العام (محمي)</option>
+                        }
+                        @foreach (var roleDef in AllRoles.Where(r => r.IsEnabled && r.BasePermissionRole != RoleType.Admin))
+                        {
+                            <option value="@roleDef.Key">@roleDef.Icon @roleDef.TitleAr @(roleDef.IsBuiltIn ? "" : "✦ (منصب مخصص)")</option>
+                        }
+                    </select>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label>الراتب أو المكافأة الشهرية (₪)</label>
+                    <input type="number" min="0" step="100" class="form-control font-mono dir-ltr" data-zaid-field="member-salary" @bind="NewMember.MonthlyRateOrSalary" />
+                </div>
+                <div class="form-group">
+                    <label>رقم الهاتف</label>
+                    <input class="form-control dir-ltr" data-zaid-field="member-phone" placeholder="059-..." @bind="NewMember.Phone" />
+                </div>
+            </div>
+
+            <div class="form-group">
+                <label>البريد الإلكتروني المهني</label>
+                <input class="form-control dir-ltr" data-zaid-field="member-email" placeholder="name@agency.com" @bind="NewMember.Email" />
+            </div>
+
+            <DynamicCustomFieldsEditor Fields="MemberCustomFields" @bind-Values="EditMemberCustomValues" />
+
+            <div class="apple-modal-footer">
+                <button class="btn btn-secondary" @onclick="CloseModal">إلغاء</button>
+                <button class="btn btn-primary" data-zaid-submit="save-member" disabled="@IsBusy" @onclick="SaveNewMember">@(EditingMemberId.HasValue ? "حفظ التعديلات" : "حفظ وإضافة العضو")</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (ShowOutageStopwatchModal && OutageConfirmTask != null)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" style="max-width: 520px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle" style="background: rgba(245, 158, 11, 0.14); color: #D97706;">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">حماية الساعات عند انقطاع الكهرباء / التوقف الطويل</h3>
+                        <p class="modal-subtitle">@OutageConfirmTask.Title</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" @onclick="CloseModal">✕</button>
+            </div>
+
+            <div class="apple-modal-section" style="padding: 14px; font-size: 13px; line-height: 1.7;">
+                سجّل العداد مدة طويلة متواصلة بلغت <strong class="font-mono dir-ltr">@OutageRecordedHours.ToString("0.##") ساعة</strong> (تجاوزت حد الأمان 8 ساعات). اختر الساعات المعتمدة لاحتساب تكلفة العمل بدقة:
+            </div>
+
+            <div class="form-group">
+                <label>اعتماد ساعات يدوية مخصصة</label>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="number" min="0" step="0.25" class="form-control font-mono dir-ltr" style="max-width: 140px;" @bind="OutageCustomHours" />
+                    <button type="button" class="btn btn-primary btn-sm" disabled="@IsBusy" @onclick="@(() => ConfirmOutageStopwatch(OutageCustomHours))">اعتماد القيمة اليدوية</button>
+                </div>
+            </div>
+
+            <div class="apple-modal-footer" style="flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="@(() => ConfirmOutageStopwatch(8m))">اعتماد 8 ساعات (سقف آمن)</button>
+                <button type="button" class="btn btn-secondary btn-sm" disabled="@IsBusy" @onclick="@(() => ConfirmOutageStopwatch(OutageRecordedHours))">اعتماد كامل المدة (@OutageRecordedHours.ToString("0.#") س)</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" disabled="@IsBusy" @onclick="@(() => ConfirmOutageStopwatch(0m))">إلغاء الجلسة (0 س)</button>
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .apple-board-grid {
+        display: grid;
+        grid-template-columns: repeat(5, minmax(210px, 1fr));
+        gap: 14px;
+        padding: 18px;
+        overflow-x: auto;
+    }
+
+    .apple-board-col {
+        background: rgba(248, 250, 252, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.9);
+        border-radius: 18px;
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .board-col-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 4px 6px 8px 6px;
+        border-bottom: 1px solid rgba(226, 232, 240, 0.6);
+    }
+
+    .board-col-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+    }
+    .board-col-dot.gray { background: #94A3B8; }
+    .board-col-dot.blue { background: var(--primary-blue); }
+    .board-col-dot.amber { background: #F59E0B; }
+    .board-col-dot.green { background: #059669; }
+    .board-col-dot.red { background: #DC2626; }
+
+    .board-col-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+    }
+
+    .apple-board-card {
+        background: rgba(255, 255, 255, 0.82);
+        border: 1px solid rgba(255, 255, 255, 0.98);
+        border-radius: 14px;
+        padding: 12px;
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.03);
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        transition: var(--transition-apple);
+    }
+
+    .apple-board-card:hover {
+        transform: translateY(-2px);
+        box-shadow: var(--shadow-apple-hover);
+    }
+
+    .apple-task-check {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        border: 2px solid #CBD5E1;
+        background: transparent;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        color: #FFFFFF;
+        padding: 0;
+        flex-shrink: 0;
+        margin-top: 2px;
+        transition: all 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+    }
+
+    .apple-task-check:hover {
+        border-color: var(--primary-blue);
+        transform: scale(1.15);
+    }
+
+    .apple-task-check.checked {
+        background: var(--status-success);
+        border-color: var(--status-success);
+        box-shadow: 0 2px 6px rgba(5, 150, 105, 0.35);
+    }
+
+    .team-mini-avatar {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        color: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 12px;
+        font-weight: 700;
+        flex-shrink: 0;
+    }
+
+    .team-cards-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+        gap: 16px;
+        padding: 18px;
+    }
+
+    .apple-team-card {
+        background: rgba(255, 255, 255, 0.85);
+        border: 1px solid rgba(255, 255, 255, 0.95);
+        border-radius: 18px;
+        padding: 18px;
+        box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        transition: var(--transition-apple);
+    }
+
+    .apple-team-card:hover {
+        transform: translateY(-2px);
+        box-shadow: var(--shadow-apple-hover);
+        border-color: var(--primary-blue-border);
+    }
+
+    .member-top-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+    }
+
+    .member-avatar-large {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        color: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 22px;
+        font-weight: 800;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    }
+
+    .member-status-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        background: var(--status-success-bg);
+        color: var(--status-success);
+        border: 1px solid var(--status-success-border);
+        padding: 3px 8px;
+        border-radius: 20px;
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+    .member-status-pill .dot-green {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--status-success);
+    }
+
+    .member-info-block {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .member-name {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 800;
+        color: var(--text-primary);
+    }
+
+    .member-role-badge {
+        font-size: 12px;
+        font-weight: 700;
+        color: var(--primary-blue);
+    }
+
+    .member-stats-box {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 6px;
+        background: rgba(15, 23, 42, 0.03);
+        border-radius: 10px;
+        padding: 8px 10px;
+    }
+
+    .stat-cell {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .stat-lbl {
+        font-size: 10.5px;
+        color: var(--text-muted);
+    }
+
+    .stat-val {
+        font-size: 13px;
+        font-weight: 700;
+        color: var(--text-primary);
+    }
+
+    .member-contact-bar {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 11.5px;
+    }
+
+    .contact-action-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        color: var(--primary-blue);
+        text-decoration: none;
+        font-weight: 600;
+    }
+
+    .contact-action-btn:hover {
+        text-decoration: underline;
+    }
+
+    .contact-email-chip {
+        color: var(--text-muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+</style>
 
 @code {
     private List<TaskItem> Tasks = new();
     private List<TeamMember> TeamMembers = new();
     private Guid? SelectedMemberFilter;
     private TaskItemStatus? SelectedStatusFilter;
+    private string SearchQuery = "";
+    private string ActiveTab = "tasks"; // tasks, team
+    private bool IsBoardView = false;
 
     private bool ShowModal = false;
+    private bool ShowMemberModal = false;
+    private bool ShowInactiveMembers = false;
+    private bool IsBusy = false;
+    private bool _isLoading = false;
+    private bool _disposed = false;
+    private System.Threading.Timer? _liveTickTimer;
+
+    private Guid? EditingTaskId = null;
+    private Guid? ConfirmDeleteTaskId = null;
+    private Guid? EditingMemberId = null;
+    private Guid? ConfirmDeleteMemberId = null;
+
+    private bool ShowOutageStopwatchModal = false;
+    private TaskItem? OutageConfirmTask = null;
+    private bool OutageThenCompleteTask = false;
+    private decimal OutageRecordedHours = 0m;
+    private decimal OutageCustomHours = 2m;
+    private List<TeamMember> AllTeamMembers = new();
+
     private TaskItem NewTask = new();
+    private TeamMember NewMember = new();
+
+    private readonly (TaskItemStatus Status, string Label, string Tone)[] BoardColumns = new[]
+    {
+        (TaskItemStatus.Pending, "قيد الانتظار", "gray"),
+        (TaskItemStatus.InProgress, "جاري العمل", "blue"),
+        (TaskItemStatus.UnderReview, "قيد المراجعة", "amber"),
+        (TaskItemStatus.Blocked, "معلقة / متوقفة", "red"),
+        (TaskItemStatus.Completed, "مكتملة", "green")
+    };
+
+    private int InProgressCount => Tasks.Count(t => t.Status == TaskItemStatus.InProgress);
+    private int UnderReviewCount => Tasks.Count(t => t.Status == TaskItemStatus.UnderReview);
+    private int CompletedCount => Tasks.Count(t => t.Status == TaskItemStatus.Completed);
+    private decimal TotalActualHoursSpent => Math.Round(Tasks.Sum(t => t.ActualHoursSpent), 1);
+
+    private List<CustomRoleDefinition> AllRoles = new();
+    private string SelectedRoleFilterKey = string.Empty;
+    private string SelectedMemberRoleKey = "Developer";
+    private List<CustomFieldDefinition> MemberCustomFields = new();
+    private Dictionary<Guid, Dictionary<string, string>> MemberCustomValues = new();
+    private Dictionary<string, string> EditMemberCustomValues = new(StringComparer.OrdinalIgnoreCase);
+    private List<CustomFieldDefinition> TaskCustomFields = new();
+    private Dictionary<Guid, Dictionary<string, string>> TaskCustomValues = new();
+    private Dictionary<string, string> EditTaskCustomValues = new(StringComparer.OrdinalIgnoreCase);
+
+    private IEnumerable<TeamMember> FilteredTeamMembers
+    {
+        get
+        {
+            var baseList = AllTeamMembers.Where(m => (ShowInactiveMembers || m.IsActive) && !State.IsZaidEntityHidden(m.Id));
+            if (string.IsNullOrWhiteSpace(SelectedRoleFilterKey)) return baseList;
+            var roleDef = AllRoles.FirstOrDefault(r => r.Key.Equals(SelectedRoleFilterKey, StringComparison.OrdinalIgnoreCase));
+            return roleDef == null ? baseList : baseList.Where(m => MemberMatchesRoleFilter(m, roleDef));
+        }
+    }
+
+    private static bool MemberMatchesRoleFilter(TeamMember member, CustomRoleDefinition roleDef)
+    {
+        if (!roleDef.IsBuiltIn)
+            return !string.IsNullOrWhiteSpace(member.CustomRoleKey) &&
+                   member.CustomRoleKey.Equals(roleDef.Key, StringComparison.OrdinalIgnoreCase);
+        return string.IsNullOrWhiteSpace(member.CustomRoleKey) && member.Role == roleDef.BasePermissionRole;
+    }
+
+    private void OnMemberRoleSelectionChanged(ChangeEventArgs e)
+    {
+        var key = e.Value?.ToString() ?? "Developer";
+        SelectedMemberRoleKey = key;
+        var def = AllRoles.FirstOrDefault(r => r.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        if (def == null) return;
+        if (def.IsBuiltIn)
+        {
+            if (def.BasePermissionRole != RoleType.Admin) NewMember.Role = def.BasePermissionRole;
+            NewMember.CustomRoleKey = string.Empty;
+            NewMember.CustomRoleTitle = string.Empty;
+        }
+        else
+        {
+            NewMember.Role = def.BasePermissionRole == RoleType.Admin ? RoleType.ProjectManager : def.BasePermissionRole;
+            NewMember.CustomRoleKey = def.Key;
+            NewMember.CustomRoleTitle = def.TitleAr;
+            if (!EditingMemberId.HasValue && def.DefaultMonthlySalary > 0m)
+                NewMember.MonthlyRateOrSalary = def.DefaultMonthlySalary;
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += HandleExternalRefresh;
+        ExtNotifier.OnExtensionsChanged += HandleExternalRefresh;
         await LoadTasksAsync();
-        TeamMembers = await Db.TeamMembers.Where(m => m.IsActive).ToListAsync();
-        State.OnChange += OnStateChanged;
-    }
 
-    private void OnStateChanged()
-    {
-        InvokeAsync(async () =>
+        if (State.ConsumeQuickAction("NewTask") != null)
         {
-            await LoadTasksAsync();
-            StateHasChanged();
-        });
+            OpenNewTaskModal();
+        }
     }
 
     private async Task LoadTasksAsync()
     {
-        var query = Db.TaskItems
-            .Include(t => t.AssignedToUser)
-            .Include(t => t.Contract)
-            .AsQueryable();
-
-        if (!State.IsAdmin && State.CurrentUser != null)
+        if (_isLoading) return;
+        _isLoading = true;
+        try
         {
-            query = query.Where(t => t.AssignedToUserId == State.CurrentUser.Id);
-        }
+            Db.ChangeTracker.Clear();
+            AllRoles = await ExtSvc.GetAllRolesAsync(includeAdmin: true, includeDisabled: false);
+            MemberCustomFields = await ExtSvc.GetCustomFieldsAsync("team_member");
+            MemberCustomValues = await ExtSvc.GetAllCustomValuesForEntityTypeAsync("team_member");
+            TaskCustomFields = await ExtSvc.GetCustomFieldsAsync("task");
+            TaskCustomValues = await ExtSvc.GetAllCustomValuesForEntityTypeAsync("task");
 
-        Tasks = await query.OrderByDescending(t => t.Priority).ThenBy(t => t.Deadline).ToListAsync();
+            var query = Db.TaskItems
+                .Include(t => t.AssignedToUser)
+                .Include(t => t.Contract)
+                .AsQueryable();
+
+            if (!State.IsAdmin && State.CurrentUser != null)
+            {
+                query = query.Where(t => t.AssignedToUserId == State.CurrentUser.Id);
+            }
+
+            Tasks = await query.OrderByDescending(t => t.Priority).ThenBy(t => t.Deadline).ToListAsync();
+            AllTeamMembers = await Db.TeamMembers.OrderByDescending(m => m.IsActive).ThenBy(m => m.FullName).ToListAsync();
+            TeamMembers = AllTeamMembers.Where(m => m.IsActive).ToList();
+            SyncLiveTimer();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
     }
 
-    private List<TaskItem> FilteredTasks => Tasks
-        .Where(t => SelectedMemberFilter == null || t.AssignedToUserId == SelectedMemberFilter)
-        .Where(t => SelectedStatusFilter == null || t.Status == SelectedStatusFilter)
-        .ToList();
-
-    private void FilterByStatus(TaskItemStatus? status)
+    private void SyncLiveTimer()
     {
-        SelectedStatusFilter = status;
+        if (_disposed) return;
+        if (Tasks.Any(t => t.IsTimerRunning))
+        {
+            _liveTickTimer ??= new System.Threading.Timer(_ =>
+            {
+                if (_disposed) return;
+                try { _ = InvokeAsync(StateHasChanged); }
+                catch { }
+            }, null, 1000, 1000);
+        }
+        else
+        {
+            _liveTickTimer?.Dispose();
+            _liveTickTimer = null;
+        }
+    }
+
+    private string GetLiveTimerDisplay(TaskItem task)
+    {
+        var totalSeconds = (double)(task.ActualHoursSpent * 3600m);
+        if (task.IsTimerRunning && task.TimerStartedAt.HasValue)
+        {
+            totalSeconds += Math.Max(0, (DateTime.UtcNow - task.TimerStartedAt.Value).TotalSeconds);
+        }
+        var ts = TimeSpan.FromSeconds(totalSeconds);
+        return $"{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}";
+    }
+
+    private List<TaskItem> FilteredTasks
+    {
+        get
+        {
+            var list = Tasks.Where(t => !State.IsZaidEntityHidden(t.Id));
+
+            if (SelectedMemberFilter.HasValue && SelectedMemberFilter.Value != Guid.Empty)
+            {
+                list = list.Where(t => t.AssignedToUserId == SelectedMemberFilter.Value);
+            }
+
+            if (SelectedStatusFilter.HasValue)
+            {
+                list = list.Where(t => t.Status == SelectedStatusFilter.Value);
+            }
+
+            if (!string.IsNullOrWhiteSpace(SearchQuery))
+            {
+                var q = SearchQuery.Trim().ToLower();
+                list = list.Where(t =>
+                    (t.Title != null && t.Title.ToLower().Contains(q)) ||
+                    (t.Description != null && t.Description.ToLower().Contains(q)) ||
+                    (t.AssignedToUser != null && t.AssignedToUser.FullName.ToLower().Contains(q))
+                );
+            }
+
+            return list.ToList();
+        }
+    }
+
+    private void FilterByStatus(TaskItemStatus? status) => SelectedStatusFilter = status;
+
+    private string GetMemberGradient(string? name)
+    {
+        if (string.IsNullOrEmpty(name)) return "background: linear-gradient(135deg, #2563EB, #3B82F6);";
+        var hash = Math.Abs(name.GetHashCode());
+        var palettes = new[]
+        {
+            "background: linear-gradient(135deg, #2563EB, #3B82F6);",
+            "background: linear-gradient(135deg, #5856D6, #7D7AFF);",
+            "background: linear-gradient(135deg, #059669, #34D399);",
+            "background: linear-gradient(135deg, #EA580C, #FB923C);",
+            "background: linear-gradient(135deg, #AF52DE, #C770F0);",
+            "background: linear-gradient(135deg, #0284C7, #38BDF8);"
+        };
+        return palettes[hash % palettes.Length];
+    }
+
+    private async Task ToggleTaskComplete(TaskItem task)
+    {
+        if (task.Status == TaskItemStatus.Completed)
+        {
+            task.Status = TaskItemStatus.InProgress;
+            task.ProgressPercentage = 50;
+            task.CompletedAt = null;
+            await Db.SaveChangesAsync();
+            State.ShowNotification($"تمت إعادة فتح المهمة: {task.Title}");
+        }
+        else
+        {
+            await CompleteTask(task);
+        }
     }
 
     private async Task CycleProgress(TaskItem task)
@@ -339,58 +1299,137 @@
 
     private async Task UpdateStatus(TaskItem task, string? value)
     {
+        if (IsBusy) return;
         if (Enum.TryParse<TaskItemStatus>(value, out var status))
         {
-            task.Status = status;
-            if (status == TaskItemStatus.Completed)
+            if (status == TaskItemStatus.Completed && task.IsTimerRunning)
             {
-                task.ProgressPercentage = 100;
-                task.CompletedAt = DateTime.Now;
+                var eval = AgencyOperationsHelper.EvaluateStopwatchStop(task.TimerStartedAt, DateTime.UtcNow);
+                if (eval.RequiresOutageConfirmation)
+                {
+                    OutageConfirmTask = task;
+                    OutageRecordedHours = eval.ElapsedHours;
+                    OutageCustomHours = 2m;
+                    OutageThenCompleteTask = true;
+                    ShowOutageStopwatchModal = true;
+                    return;
+                }
+                AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow);
             }
-            await Db.SaveChangesAsync();
-            State.ShowNotification($"تم تحديث حالة المهمة إلى: {status.ToArabic()}");
+
+            IsBusy = true;
+            try
+            {
+                task.Status = status;
+                if (status == TaskItemStatus.Completed)
+                {
+                    task.ProgressPercentage = 100;
+                    task.CompletedAt = DateTime.Now;
+                }
+                else if (task.CompletedAt.HasValue)
+                {
+                    task.CompletedAt = null;
+                }
+                await Db.SaveChangesAsync();
+                SyncLiveTimer();
+                State.ShowNotification($"تم تحديث حالة المهمة إلى: {status.ToArabic()}");
+            }
+            finally { IsBusy = false; }
         }
     }
 
     private async Task CompleteTask(TaskItem task)
     {
-        task.Status = TaskItemStatus.Completed;
-        task.ProgressPercentage = 100;
-        task.CompletedAt = DateTime.Now;
+        if (IsBusy) return;
         if (task.IsTimerRunning)
         {
-            await ToggleTimer(task);
+            var eval = AgencyOperationsHelper.EvaluateStopwatchStop(task.TimerStartedAt, DateTime.UtcNow);
+            if (eval.RequiresOutageConfirmation)
+            {
+                OutageConfirmTask = task;
+                OutageRecordedHours = eval.ElapsedHours;
+                OutageCustomHours = 2m;
+                OutageThenCompleteTask = true;
+                ShowOutageStopwatchModal = true;
+                return;
+            }
+            AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow);
         }
-        await Db.SaveChangesAsync();
-        State.ShowNotification("تم إكمال المهمة بنجاح");
+
+        IsBusy = true;
+        try
+        {
+            task.Status = TaskItemStatus.Completed;
+            task.ProgressPercentage = 100;
+            task.CompletedAt = DateTime.Now;
+            await Db.SaveChangesAsync();
+            SyncLiveTimer();
+            State.ShowNotification("تم إكمال المهمة بنجاح");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task ToggleTimer(TaskItem task)
     {
+        if (IsBusy) return;
         if (!task.IsTimerRunning)
         {
-            task.IsTimerRunning = true;
-            task.TimerStartedAt = DateTime.Now;
-            if (task.Status == TaskItemStatus.Pending)
+            IsBusy = true;
+            try
             {
-                task.Status = TaskItemStatus.InProgress;
+                AgencyOperationsHelper.StartTaskStopwatch(task, DateTime.UtcNow);
+                await Db.SaveChangesAsync();
+                SyncLiveTimer();
+                State.ShowNotification($"تم بدء عداد وقت العمل على: {task.Title}");
             }
-            State.ShowNotification($"تم بدء عداد وقت العمل على: {task.Title}");
+            finally { IsBusy = false; }
         }
         else
         {
-            task.IsTimerRunning = false;
-            if (task.TimerStartedAt.HasValue)
+            var eval = AgencyOperationsHelper.EvaluateStopwatchStop(task.TimerStartedAt, DateTime.UtcNow);
+            if (eval.RequiresOutageConfirmation)
             {
-                var duration = DateTime.Now - task.TimerStartedAt.Value;
-                var addedHours = Math.Round((decimal)duration.TotalHours, 2);
-                if (addedHours < 0.05m) addedHours = 0.1m;
-                task.ActualHoursSpent += addedHours;
+                OutageConfirmTask = task;
+                OutageRecordedHours = eval.ElapsedHours;
+                OutageCustomHours = 2m;
+                OutageThenCompleteTask = false;
+                ShowOutageStopwatchModal = true;
+                return;
             }
-            task.TimerStartedAt = null;
-            State.ShowNotification("تم إيقاف العداد وحفظ الساعات المستغرقة");
+
+            IsBusy = true;
+            try
+            {
+                var added = AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow);
+                await Db.SaveChangesAsync();
+                SyncLiveTimer();
+                State.ShowNotification($"تم إيقاف العداد وإضافة {added:0.##} ساعة");
+            }
+            finally { IsBusy = false; }
         }
-        await Db.SaveChangesAsync();
+    }
+
+    private async Task ConfirmOutageStopwatch(decimal approvedHours)
+    {
+        if (IsBusy || OutageConfirmTask == null) return;
+        IsBusy = true;
+        try
+        {
+            var task = OutageConfirmTask;
+            var completeAfter = OutageThenCompleteTask;
+            var added = AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow, Math.Max(0m, approvedHours));
+            if (completeAfter)
+            {
+                task.Status = TaskItemStatus.Completed;
+                task.ProgressPercentage = 100;
+                task.CompletedAt = DateTime.Now;
+            }
+            await Db.SaveChangesAsync();
+            CloseModal();
+            await LoadTasksAsync();
+            State.ShowNotification($"تم إيقاف العداد واعتماد {added:0.##} ساعة{(completeAfter ? " وإكمال المهمة" : "")}");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task AddRevision(TaskItem task)
@@ -407,28 +1446,348 @@
         }
     }
 
+    private bool CanManageTasks => State.IsAdmin || State.CurrentRole == RoleType.ProjectManager;
+
     private void OpenNewTaskModal()
     {
+        if (!CanManageTasks) return;
+        EditingTaskId = null;
         NewTask = new TaskItem
         {
             Deadline = DateTime.Now.AddDays(5),
             EstimatedHours = 4,
             AssignedToUserId = TeamMembers.FirstOrDefault()?.Id ?? Guid.Empty
         };
+        EditTaskCustomValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ShowModal = true;
     }
 
-    private void CloseModal() => ShowModal = false;
+    private void OpenEditTaskModal(TaskItem task)
+    {
+        if (!CanManageTasks) return;
+        EditingTaskId = task.Id;
+        NewTask = new TaskItem
+        {
+            Id = task.Id,
+            Title = task.Title,
+            Description = task.Description,
+            AssignedToUserId = task.AssignedToUserId,
+            Priority = task.Priority,
+            Deadline = task.Deadline,
+            EstimatedHours = task.EstimatedHours,
+            DeliverableLinkOrNotes = task.DeliverableLinkOrNotes,
+            Status = task.Status,
+            ProgressPercentage = task.ProgressPercentage,
+            ContractId = task.ContractId
+        };
+        EditTaskCustomValues = TaskCustomValues.TryGetValue(task.Id, out var existingTaskVals)
+            ? new Dictionary<string, string>(existingTaskVals, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ShowModal = true;
+    }
+
+    private void OpenTaskForMember(TeamMember member)
+    {
+        if (!CanManageTasks) return;
+        EditingTaskId = null;
+        NewTask = new TaskItem
+        {
+            Deadline = DateTime.Now.AddDays(5),
+            EstimatedHours = 4,
+            AssignedToUserId = member.Id
+        };
+        EditTaskCustomValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ActiveTab = "tasks";
+        ShowModal = true;
+    }
+
+    private bool EditingMemberIsAdmin => EditingMemberId.HasValue && NewMember.Role == RoleType.Admin;
+
+    private bool CanDeactivateMember(TeamMember member) =>
+        State.IsAdmin &&
+        (!member.IsActive ||
+        AgencyOperationsHelper.EvaluateTeamMemberProtection(AllTeamMembers, member, TeamMemberMutationKind.Deactivate, State.CurrentUser?.Id).Allowed);
+
+    private bool CanDeleteMember(TeamMember member) =>
+        State.IsAdmin &&
+        AgencyOperationsHelper.EvaluateTeamMemberProtection(AllTeamMembers, member, TeamMemberMutationKind.Delete, State.CurrentUser?.Id).Allowed;
+
+    private void OpenNewMemberModal()
+    {
+        if (!State.IsAdmin) return;
+        EditingMemberId = null;
+        SelectedMemberRoleKey = "Developer";
+        NewMember = new TeamMember
+        {
+            Role = RoleType.Developer,
+            CustomRoleKey = string.Empty,
+            CustomRoleTitle = string.Empty,
+            MonthlyRateOrSalary = 8000,
+            IsActive = true
+        };
+        EditMemberCustomValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ShowMemberModal = true;
+    }
+
+    private void OpenEditMemberModal(TeamMember member)
+    {
+        if (!State.IsAdmin) return;
+        EditingMemberId = member.Id;
+        SelectedMemberRoleKey = !string.IsNullOrWhiteSpace(member.CustomRoleKey) ? member.CustomRoleKey : member.Role.ToString();
+        NewMember = new TeamMember
+        {
+            Id = member.Id,
+            FullName = member.FullName,
+            Role = member.Role,
+            CustomRoleKey = member.CustomRoleKey,
+            CustomRoleTitle = member.CustomRoleTitle,
+            MonthlyRateOrSalary = member.MonthlyRateOrSalary,
+            Phone = member.Phone,
+            Email = member.Email,
+            IsActive = member.IsActive
+        };
+        EditMemberCustomValues = MemberCustomValues.TryGetValue(member.Id, out var existingMemVals)
+            ? new Dictionary<string, string>(existingMemVals, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ShowMemberModal = true;
+    }
+
+    private void CloseModal()
+    {
+        ShowModal = false;
+        ShowMemberModal = false;
+        ShowOutageStopwatchModal = false;
+        OutageConfirmTask = null;
+        OutageThenCompleteTask = false;
+        EditingTaskId = null;
+        ConfirmDeleteTaskId = null;
+        EditingMemberId = null;
+        ConfirmDeleteMemberId = null;
+    }
 
     private async Task SaveNewTask()
     {
-        if (string.IsNullOrWhiteSpace(NewTask.Title)) return;
+        if (!CanManageTasks) return;
+        if (IsBusy) return;
+        if (string.IsNullOrWhiteSpace(NewTask.Title))
+        {
+            State.ShowNotification("يرجى إدخال عنوان المهمة المطلوبة", "warning");
+            return;
+        }
 
-        Db.TaskItems.Add(NewTask);
-        await Db.SaveChangesAsync();
-        ShowModal = false;
-        await LoadTasksAsync();
-        State.ShowNotification("تمت إضافة وتكليف المهمة بنجاح");
+        IsBusy = true;
+        try
+        {
+            if (EditingTaskId.HasValue)
+            {
+                var existing = await Db.TaskItems.FirstOrDefaultAsync(t => t.Id == EditingTaskId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على المهمة لتعديلها", "warning");
+                    return;
+                }
+                existing.Title = NewTask.Title.Trim();
+                existing.Description = NewTask.Description;
+                existing.AssignedToUserId = NewTask.AssignedToUserId;
+                existing.Priority = NewTask.Priority;
+                existing.Deadline = NewTask.Deadline;
+                existing.EstimatedHours = Math.Max(0m, NewTask.EstimatedHours);
+                existing.DeliverableLinkOrNotes = NewTask.DeliverableLinkOrNotes;
+                existing.Status = NewTask.Status;
+                existing.ProgressPercentage = Math.Clamp(NewTask.ProgressPercentage, 0, 100);
+                if (existing.Status == TaskItemStatus.Completed)
+                {
+                    existing.ProgressPercentage = 100;
+                    existing.CompletedAt ??= DateTime.Now;
+                    if (existing.IsTimerRunning)
+                    {
+                        AgencyOperationsHelper.StopTaskStopwatch(existing, DateTime.UtcNow);
+                    }
+                }
+                else
+                {
+                    existing.CompletedAt = null;
+                }
+                await Db.SaveChangesAsync();
+                if (TaskCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("task", existing.Id, EditTaskCustomValues);
+                CloseModal();
+                await LoadTasksAsync();
+                State.ShowNotification($"تم تحديث المهمة {existing.Title} بنجاح");
+            }
+            else
+            {
+                NewTask.Title = NewTask.Title.Trim();
+                NewTask.EstimatedHours = Math.Max(0m, NewTask.EstimatedHours);
+                Db.TaskItems.Add(NewTask);
+                await Db.SaveChangesAsync();
+                if (TaskCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("task", NewTask.Id, EditTaskCustomValues);
+                CloseModal();
+                await LoadTasksAsync();
+                State.ShowNotification("تمت إضافة وتكليف المهمة بنجاح");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task DeleteTask(TaskItem task)
+    {
+        if (!CanManageTasks) return;
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteTaskId = null;
+        try
+        {
+            Db.TaskItems.Remove(task);
+            await Db.SaveChangesAsync();
+            await LoadTasksAsync();
+            State.ShowNotification($"تم حذف المهمة {task.Title}");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task SaveNewMember()
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        if (string.IsNullOrWhiteSpace(NewMember.FullName))
+        {
+            State.ShowNotification("يرجى إدخال الاسم الكامل لعضو الفريق", "warning");
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            if (EditingMemberId.HasValue)
+            {
+                var existing = await Db.TeamMembers.FirstOrDefaultAsync(m => m.Id == EditingMemberId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على سجل عضو الفريق لتعديله", "warning");
+                    return;
+                }
+                var roster = await Db.TeamMembers.AsNoTracking().ToListAsync();
+                if (NewMember.Role != existing.Role)
+                {
+                    var roleGuard = AgencyOperationsHelper.EvaluateTeamMemberProtection(
+                        roster,
+                        existing,
+                        TeamMemberMutationKind.UpdateRole,
+                        State.CurrentUser?.Id,
+                        NewMember.Role);
+                    if (!roleGuard.Allowed)
+                    {
+                        State.ShowNotification(roleGuard.Reason, "warning");
+                        return;
+                    }
+                }
+                if (existing.IsActive && !NewMember.IsActive)
+                {
+                    var activeGuard = AgencyOperationsHelper.EvaluateTeamMemberProtection(
+                        roster,
+                        existing,
+                        TeamMemberMutationKind.Deactivate,
+                        State.CurrentUser?.Id);
+                    if (!activeGuard.Allowed)
+                    {
+                        State.ShowNotification(activeGuard.Reason, "warning");
+                        return;
+                    }
+                }
+
+                existing.FullName = NewMember.FullName.Trim();
+                existing.Role = existing.Role == RoleType.Admin ? RoleType.Admin : (NewMember.Role == RoleType.Admin ? existing.Role : NewMember.Role);
+                existing.CustomRoleKey = existing.Role == RoleType.Admin ? string.Empty : NewMember.CustomRoleKey;
+                existing.CustomRoleTitle = existing.Role == RoleType.Admin ? string.Empty : NewMember.CustomRoleTitle;
+                existing.MonthlyRateOrSalary = Math.Max(0m, NewMember.MonthlyRateOrSalary);
+                existing.Phone = NewMember.Phone;
+                existing.Email = NewMember.Email;
+                existing.IsActive = NewMember.IsActive;
+                await Db.SaveChangesAsync();
+                if (MemberCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("team_member", existing.Id, EditMemberCustomValues);
+                CloseModal();
+                await LoadTasksAsync();
+                State.ShowNotification($"تم تحديث بيانات الكادر {existing.FullName} ({existing.DisplayRoleTitle}) بنجاح");
+            }
+            else
+            {
+                NewMember.FullName = NewMember.FullName.Trim();
+                if (NewMember.Role == RoleType.Admin) NewMember.Role = RoleType.Developer;
+                NewMember.MonthlyRateOrSalary = Math.Max(0m, NewMember.MonthlyRateOrSalary);
+                Db.TeamMembers.Add(NewMember);
+                await Db.SaveChangesAsync();
+                if (MemberCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("team_member", NewMember.Id, EditMemberCustomValues);
+                CloseModal();
+                await LoadTasksAsync();
+                State.ShowNotification($"تمت إضافة الكادر {NewMember.FullName} ({NewMember.DisplayRoleTitle}) لفريق العمل بنجاح");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task ToggleMemberActive(TeamMember member)
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            if (member.IsActive)
+            {
+                var freshRoster = await Db.TeamMembers.AsNoTracking().ToListAsync();
+                var guard = AgencyOperationsHelper.EvaluateTeamMemberProtection(
+                    freshRoster,
+                    member,
+                    TeamMemberMutationKind.Deactivate,
+                    State.CurrentUser?.Id);
+                if (!guard.Allowed)
+                {
+                    State.ShowNotification(guard.Reason, "warning");
+                    return;
+                }
+            }
+
+            member.IsActive = !member.IsActive;
+            await Db.SaveChangesAsync();
+            await LoadTasksAsync();
+            State.ShowNotification(member.IsActive ? $"تم تفعيل الكادر {member.FullName}" : $"تم تعطيل الكادر {member.FullName} مؤقتاً");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task DeleteMember(TeamMember member)
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        ConfirmDeleteMemberId = null;
+        IsBusy = true;
+        try
+        {
+            var freshRoster = await Db.TeamMembers.AsNoTracking().ToListAsync();
+            var guard = AgencyOperationsHelper.EvaluateTeamMemberProtection(
+                freshRoster,
+                member,
+                TeamMemberMutationKind.Delete,
+                State.CurrentUser?.Id);
+            if (!guard.Allowed)
+            {
+                State.ShowNotification(guard.Reason, "warning");
+                return;
+            }
+
+            var hasTasks = await Db.TaskItems.AnyAsync(t => t.AssignedToUserId == member.Id);
+            var hasExpenses = await Db.CompanyExpenses.AnyAsync(e => e.TeamMemberId == member.Id);
+            if (hasTasks || hasExpenses)
+            {
+                State.ShowNotification("لا يمكن حذف عضو لديه مهام أو سلف مالية مسجلة؛ استخدم زر التعطيل للحفاظ على السجل التاريخي.", "warning");
+                return;
+            }
+            Db.TeamMembers.Remove(member);
+            await Db.SaveChangesAsync();
+            await LoadTasksAsync();
+            State.ShowNotification($"تم حذف سجل الكادر {member.FullName}");
+        }
+        finally { IsBusy = false; }
     }
 
     private string GetPriorityBadge(TaskPriority priority) => priority switch
@@ -439,8 +1798,21 @@
         _ => "badge-gray"
     };
 
+    private void HandleExternalRefresh() => _ = InvokeAsync(async () =>
+    {
+        if (!IsBusy && !ShowModal && !ShowMemberModal && !ShowOutageStopwatchModal)
+        {
+            await LoadTasksAsync();
+        }
+        StateHasChanged();
+    });
+
     public void Dispose()
     {
-        State.OnChange -= OnStateChanged;
+        _disposed = true;
+        _liveTickTimer?.Dispose();
+        _liveTickTimer = null;
+        State.OnChange -= HandleExternalRefresh;
+        ExtNotifier.OnExtensionsChanged -= HandleExternalRefresh;
     }
 }

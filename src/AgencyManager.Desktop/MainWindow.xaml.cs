@@ -1,13 +1,6 @@
-using System.Text;
+using System.IO;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
-using System.Windows.Shapes;
 
 namespace AgencyManager.Desktop;
 
@@ -25,14 +18,36 @@ public partial class MainWindow : Window
             blazorWebView.Services = (IServiceProvider)Application.Current.Resources["services"];
         }
 
-        Loaded += (s, e) =>
+        blazorWebView.BlazorWebViewInitializing += (_, e) =>
+        {
+            var udf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VividPulse", "WebView2");
+            Directory.CreateDirectory(udf);
+            e.UserDataFolder = udf;
+        };
+
+        blazorWebView.BlazorWebViewInitialized += (_, e) =>
+        {
+            e.WebView.CoreWebView2.ProcessFailed += (_, pfArgs) =>
+            {
+                if (pfArgs.ProcessFailedKind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.BrowserProcessExited ||
+                    pfArgs.ProcessFailedKind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.RenderProcessExited)
+                {
+                    Dispatcher.BeginInvoke(() =>
+                    {
+                        try { e.WebView.Reload(); } catch { }
+                    });
+                }
+            };
+        };
+
+        Closing += async (_, _) =>
+        {
+            try { await blazorWebView.DisposeAsync(); } catch { }
+        };
+
+        Loaded += (_, _) =>
         {
             Activate();
-            blazorWebView.Focus();
-            Keyboard.Focus(blazorWebView);
-        };
-        Activated += (s, e) =>
-        {
             blazorWebView.Focus();
             Keyboard.Focus(blazorWebView);
         };

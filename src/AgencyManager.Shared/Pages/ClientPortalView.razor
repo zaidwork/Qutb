@@ -1,206 +1,516 @@
+@using AgencyManager.Core.Services
 @inject AppDbContext Db
 @inject AppState State
+@inject ClientPortalExportService PortalExport
 @inject IJSRuntime JS
+@implements IDisposable
 
-<div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+<!-- 1. شريط اختيار المشروع والإجراءات الخارجية بأسلوب أبل -->
+<div class="content-card" style="margin-bottom: 18px;">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 14px;">
+        <div style="display: flex; align-items: center; gap: 12px;">
+            <div class="modal-icon-squircle">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <circle cx="12" cy="12" r="10"></circle>
                     <line x1="2" y1="12" x2="22" y2="12"></line>
                     <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
                 </svg>
-                <h3 style="margin: 0;">بوابة متابعة العميل الحية</h3>
             </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                الرابط والتقرير الموجه للعميل لمتابعة تقدم المشروع والمراحل المنجزة والدفعات المسجلة
-            </p>
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <h3 style="margin: 0;">بوابة متابعة العميل الحية</h3>
+                    <span class="badge badge-green" style="font-size: 11px;">
+                        <span class="live-dot-green" style="width: 6px; height: 6px;"></span>
+                        <span>عرض آمن • التكاليف الداخلية محجوبة</span>
+                    </span>
+                </div>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
+                    تجربة متابعة شفافة للعميل تعرض الإنجاز والمراحل والدفعات دون كشف التفاصيل الداخلية للوكالة
+                </p>
+            </div>
         </div>
-        <div>
-            <select class="form-control" style="width: 250px;" @bind="SelectedContractId">
-                @foreach (var c in Contracts)
-                {
-                    <option value="@c.Id">@c.Title (@c.Client?.CompanyName)</option>
-                }
-            </select>
+
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            @if (Contracts.Count > 0)
+            {
+                <select class="apple-select-pill" @bind="SelectedContractId">
+                    @foreach (var c in Contracts)
+                    {
+                        <option value="@c.Id">@c.Title (@(c.Client?.CompanyName ?? c.Client?.FullName))</option>
+                    }
+                </select>
+            }
+
+            @if (State.CanAccessTab("CloudAdmin"))
+            {
+                <button type="button" class="apple-btn-pill primary" @onclick="@(() => State.NavigateWithQuickAction("CloudAdmin", CurrentContract != null ? $"ProvisionClient:{CurrentContract.ClientId}" : "CloudAccounts"))">
+                    <span>حساب بوابة الويب والمراسلة</span>
+                </button>
+            }
+
+            @if (CurrentContract != null)
+            {
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="CopyTrackingToken" title="نسخ رمز متابعة العميل">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+                    <span class="font-mono dir-ltr">#@CurrentContract.TrackingToken</span>
+                </button>
+
+                <button type="button" class="apple-btn-pill primary" @onclick="ShareViaWhatsApp">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+                    </svg>
+                    <span>إرسال التقرير بالواتساب</span>
+                </button>
+
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="ExportStandalonePortalHtml">
+                    <span>تصدير تقرير HTML للعميل</span>
+                </button>
+            }
+        </div>
+    </div>
+</div>
+
+@if (CurrentContract == null)
+{
+    <div class="apple-empty-state">
+        <div class="apple-empty-icon">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line></svg>
+        </div>
+        <h4>لا توجد عقود لعرضها في بوابة العميل</h4>
+        <p>قم بإنشاء عقد جديد وتفكيك بنوده لمراحل عمل لتفعيل بوابة المتابعة التلقائية للعميل.</p>
+        <button class="apple-btn-pill primary" @onclick="@(() => State.NavigateWithQuickAction("Contracts", "NewContract"))">+ إنشاء عقد جديد</button>
+    </div>
+}
+else
+{
+    <!-- 2. بطاقة المشروع التنفيذية الزجاجية بأسلوب أبل (Apple Liquid Glass Showcase Card) -->
+    <div class="apple-hero-card portal-hero-surface">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 20px;">
+            <div style="flex: 1; min-width: 260px;">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                    <span class="badge badge-blue font-mono dir-ltr">@CurrentContract.ContractNumber</span>
+                    <span class="badge @(CurrentContract.Status == ContractStatus.Completed ? "badge-green" : "badge-gray")">@CurrentContract.Status.ToArabic()</span>
+                    <span style="font-size: 11.5px; color: var(--text-muted); font-weight: 600;">• @State.Preferences.AgencyName</span>
+                </div>
+                <h2 style="font-size: 24px; font-weight: 900; color: var(--text-primary); letter-spacing: -0.4px; margin-bottom: 6px;">
+                    @CurrentContract.Title
+                </h2>
+                <div style="font-size: 13.5px; color: var(--text-secondary);">
+                    العميل: <strong>@(CurrentContract.Client?.FullName)</strong>
+                    @if (!string.IsNullOrWhiteSpace(CurrentContract.Client?.CompanyName))
+                    {
+                        <span> — @CurrentContract.Client.CompanyName</span>
+                    }
+                </div>
+            </div>
+
+            <!-- حلقة التقدم الدائرية لأبل (Apple Activity Ring) -->
+            <div class="portal-ring-box">
+                <svg width="92" height="92" viewBox="0 0 36 36">
+                    <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                          fill="none" stroke="rgba(148, 163, 184, 0.25)" stroke-width="3.2" />
+                    <path d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                          fill="none" stroke="@(OverallProgress == 100 ? "#059669" : "var(--primary-blue)")"
+                          stroke-width="3.2"
+                          stroke-dasharray="@OverallProgress, 100"
+                          stroke-linecap="round" />
+                </svg>
+                <div class="portal-ring-label">
+                    <span class="font-mono dir-ltr" style="font-size: 20px; font-weight: 900; color: var(--text-primary);">@OverallProgress%</span>
+                    <span style="font-size: 10px; color: var(--text-muted); font-weight: 700;">الإنجاز</span>
+                </div>
+            </div>
+        </div>
+
+        <div style="margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(226, 232, 240, 0.7);">
+            <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 8px; color: var(--text-secondary);">
+                <span>التقدم العام في مراحل التنفيذ (@CompletedTasksCount من @CurrentContract.GeneratedTasks.Count مراحل مكتملة)</span>
+                <button type="button" class="section-link" style="background: none; border: none; padding: 0; font-size: 12px;" @onclick="CopyPortalSummary">
+                    نسخ ملخص التقرير
+                </button>
+            </div>
+            <div class="apple-progress-bar" style="height: 8px;">
+                <div class="apple-progress-fill" style="width: @OverallProgress%; background: @(OverallProgress == 100 ? "var(--status-success)" : "var(--primary-blue)");"></div>
+            </div>
         </div>
     </div>
 
-    @if (CurrentContract != null)
-    {
-        <div style="padding: 24px;">
-            <!-- بطاقة المشروع الرئيسية -->
-            <div style="background: linear-gradient(135deg, #0F172A, #1E293B); border-radius: var(--radius-md); padding: 24px; color: #FFFFFF; margin-bottom: 22px; position: relative; border-right: 4px solid var(--primary-blue);">
-                <div style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 16px;">
-                    <div>
-                        <span class="badge badge-blue" style="font-size: 12px; margin-bottom: 8px; background: rgba(37, 99, 235, 0.2); color: #93C5FD; border-color: rgba(147, 197, 253, 0.3);">
-                            رقم العقد: <span class="font-mono dir-ltr">@CurrentContract.ContractNumber</span>
-                        </span>
-                        <h2 style="font-size: 20px; font-weight: 800; margin: 8px 0; color: #FFFFFF;">
-                            @CurrentContract.Title
-                        </h2>
-                        <div style="color: #94A3B8; font-size: 13px;">
-                            العميل: <strong style="color: #FFFFFF;">@(CurrentContract.Client?.FullName)</strong> - @(CurrentContract.Client?.CompanyName)
-                        </div>
-                    </div>
-
-                    <div style="text-align: left;">
-                        <button class="btn btn-primary btn-sm" @onclick="ShareViaWhatsApp">
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
-                            </svg>
-                            <span>إرسال تقرير الإنجاز بالواتساب</span>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- شريط التقدم الكلي للمشروع -->
-                <div style="margin-top: 20px;">
-                    <div style="display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; margin-bottom: 8px;">
-                        <span>نسبة إنجاز المشروع الكلية</span>
-                        <span style="color: #60A5FA; font-size: 15px;" class="font-mono dir-ltr">@OverallProgress%</span>
-                    </div>
-                    <div class="progress-track" style="height: 8px; background: rgba(255,255,255,0.12);">
-                        <div class="progress-fill" style="width: @OverallProgress%; height: 100%; background: #3B82F6;"></div>
-                    </div>
+    <!-- 3. بطاقات المؤشرات الرئيسية الثلاث للعميل -->
+    <div class="kpi-grid">
+        <div class="kpi-card">
+            <div class="kpi-info">
+                <div class="kpi-label">موعد التسليم المتفق عليه</div>
+                <div class="kpi-value dir-ltr font-mono" style="font-size: 21px;">@CurrentContract.DeliveryDeadline.ToString("yyyy/MM/dd")</div>
+                <div class="kpi-subtext">
+                    <span>@DateHelper.FormatRelativeDays((CurrentContract.DeliveryDeadline.Date - DateTime.Now.Date).Days)</span>
                 </div>
             </div>
+            <div class="kpi-icon-badge blue">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+            </div>
+        </div>
 
-            <!-- بطاقات الأرقام والمالية والديدلاين -->
-            <div class="kpi-grid" style="margin-bottom: 22px;">
-                <div class="kpi-card">
-                    <div class="kpi-info">
-                        <div class="kpi-label">موعد التسليم المتفق عليه</div>
-                        <div class="kpi-value dir-ltr font-mono" style="font-size: 19px;">@CurrentContract.DeliveryDeadline.ToString("yyyy/MM/dd")</div>
-                        <div class="kpi-subtext">
-                            <span>@DateHelper.FormatRelativeDays((int)(CurrentContract.DeliveryDeadline - DateTime.Now).TotalDays)</span>
-                        </div>
-                    </div>
-                    <div class="kpi-icon-badge blue">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
-                            <line x1="16" y1="2" x2="16" y2="6"></line>
-                            <line x1="8" y1="2" x2="8" y2="6"></line>
-                            <line x1="3" y1="10" x2="21" y2="10"></line>
-                        </svg>
-                    </div>
-                </div>
-
-                <div class="kpi-card">
-                    <div class="kpi-info">
-                        <div class="kpi-label">المبلغ المسدد من العقد</div>
-                        <div class="kpi-value dir-ltr font-mono" style="font-size: 19px; color: var(--status-success);">@CurrencyHelper.FormatIls(CurrentContract.TotalPaid)</div>
-                        <div class="kpi-subtext">
-                            <span>من إجمالي @CurrencyHelper.FormatIls(CurrentContract.TotalAmount)</span>
-                        </div>
-                    </div>
-                    <div class="kpi-icon-badge green">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
-                            <polyline points="22 4 12 14.01 9 11.01"></polyline>
-                        </svg>
-                    </div>
-                </div>
-
-                <div class="kpi-card">
-                    <div class="kpi-info">
-                        <div class="kpi-label">المتبقي على العقد</div>
-                        <div class="kpi-value yellow dir-ltr font-mono" style="font-size: 19px;">@CurrencyHelper.FormatIls(CurrentContract.RemainingBalance)</div>
-                        <div class="kpi-subtext">
-                            <span>يستحق عند مراحل التسليم القادمة</span>
-                        </div>
-                    </div>
-                    <div class="kpi-icon-badge yellow">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <circle cx="12" cy="12" r="10"></circle>
-                            <line x1="12" y1="8" x2="12" y2="12"></line>
-                            <line x1="12" y1="16" x2="12.01" y2="16"></line>
-                        </svg>
-                    </div>
+        @{
+            var portalFin = _ledger.GetContract(CurrentContract.Id);
+        }
+        <div class="kpi-card">
+            <div class="kpi-info">
+                <div class="kpi-label">المبلغ المسدد من العقد</div>
+                <div class="kpi-value dir-ltr font-mono" style="font-size: 21px; color: var(--status-success);">@CurrencyHelper.FormatIls(portalFin.EffectivePaid)</div>
+                <div class="kpi-subtext">
+                    <span>من إجمالي @CurrencyHelper.FormatIls(portalFin.AgreedAmount)</span>
                 </div>
             </div>
+            <div class="kpi-icon-badge green">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>
+            </div>
+        </div>
 
-            <!-- مراحل العمل والتسليمات -->
-            <div style="border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden;">
-                <div style="background: var(--bg-canvas); padding: 12px 18px; border-bottom: 1px solid var(--border-color); font-weight: 700; font-size: 13.5px; display: flex; align-items: center; gap: 8px;">
-                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <polyline points="9 11 12 14 22 4"></polyline>
-                        <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-                    </svg>
-                    <span>مراحل وخطوات تنفيذ المشروع</span>
+        <div class="kpi-card">
+            <div class="kpi-info">
+                <div class="kpi-label">الرصيد المتبقي للاستحقاق</div>
+                <div class="kpi-value yellow dir-ltr font-mono" style="font-size: 21px;">@CurrencyHelper.FormatIls(portalFin.RemainingBalance)</div>
+                <div class="kpi-subtext">
+                    <span>@(portalFin.RemainingBalance <= 0m ? "تم سداد كامل قيمة العقد" : "يستحق وفق مراحل التسليم")</span>
                 </div>
-                <div style="padding: 14px;">
-                    @foreach (var task in CurrentContract.GeneratedTasks)
+            </div>
+            <div class="kpi-icon-badge yellow">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+            </div>
+        </div>
+    </div>
+
+    <!-- 4. شبكة التفاصيل: جدول المراحل الزجاجي + الدفعات المعتمدة -->
+    <div class="portal-split-grid">
+        <!-- المراحل والتسليمات -->
+        <div class="content-card">
+            <div class="card-header-bar">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--primary-blue)" stroke-width="2.2"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+                    <h3 style="margin: 0;">مراحل وخطوات تنفيذ المشروع</h3>
+                </div>
+                <span class="badge badge-blue">@CurrentContract.GeneratedTasks.Count مراحل</span>
+            </div>
+
+            <div style="padding: 16px 20px; display: flex; flex-direction: column; gap: 10px;">
+                @if (CurrentContract.GeneratedTasks.Count == 0)
+                {
+                    <div style="padding: 28px; text-align: center; color: var(--text-muted); font-size: 13px;">
+                        لم يتم تفكيك بنود هذا العقد إلى مراحل تنفيذية بعد.
+                    </div>
+                }
+                else
+                {
+                    @foreach (var task in CurrentContract.GeneratedTasks.OrderBy(t => t.Deadline))
                     {
-                        <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); margin-bottom: 8px; background: var(--bg-surface-elevated);">
-                            <div>
-                                <div style="font-weight: 700; font-size: 13.5px; color: var(--text-primary);">@task.Title</div>
-                                <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">@task.Description</div>
-                                @if (task.CurrentRevisionsCount > 0)
-                                {
-                                    <div style="font-size: 11px; color: var(--accent-yellow-dark); margin-top: 3px; font-weight: 600;">
-                                        جولات التعديل: @task.CurrentRevisionsCount من أصل @task.MaxFreeRevisions
+                        var isDone = task.Status == TaskItemStatus.Completed;
+                        <div class="portal-milestone-row">
+                            <div style="display: flex; align-items: flex-start; gap: 12px; flex: 1;">
+                                <div class="milestone-status-ring @(isDone ? "done" : (task.Status == TaskItemStatus.InProgress ? "active" : ""))">
+                                    @if (isDone)
+                                    {
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"></polyline></svg>
+                                    }
+                                    else if (task.Status == TaskItemStatus.InProgress)
+                                    {
+                                        <span class="live-dot-green" style="background: var(--primary-blue); box-shadow: none;"></span>
+                                    }
+                                </div>
+                                <div style="flex: 1;">
+                                    <div style="font-weight: 800; font-size: 13.5px; color: var(--text-primary);">@task.Title</div>
+                                    @if (!string.IsNullOrWhiteSpace(task.Description))
+                                    {
+                                        <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px; line-height: 1.5;">@task.Description</div>
+                                    }
+                                    <div style="display: flex; align-items: center; gap: 10px; margin-top: 6px; flex-wrap: wrap;">
+                                        <span style="font-size: 11px; color: var(--text-muted);" class="font-mono dir-ltr">التسليم: @task.Deadline.ToString("yyyy/MM/dd")</span>
+                                        @if (task.CurrentRevisionsCount > 0)
+                                        {
+                                            <span class="badge @(task.IsRevisionLimitExceeded ? "badge-red" : "badge-yellow")" style="font-size: 10.5px;">
+                                                جولات التعديل: @task.CurrentRevisionsCount / @task.MaxFreeRevisions
+                                            </span>
+                                        }
                                     </div>
-                                }
+                                </div>
                             </div>
-                            <div style="display: flex; align-items: center; gap: 16px;">
-                                <div style="width: 110px;">
-                                    <div class="progress-track" style="height: 5px;">
-                                        <div class="progress-fill @(task.ProgressPercentage == 100 ? "green" : "")" style="width: @task.ProgressPercentage%;"></div>
+
+                            <div style="display: flex; align-items: center; gap: 14px; flex-shrink: 0;">
+                                <div style="width: 105px;">
+                                    <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; margin-bottom: 4px;">
+                                        <span style="color: var(--text-muted);">التقدم</span>
+                                        <span class="dir-ltr font-mono" style="color: @(isDone ? "var(--status-success)" : "var(--primary-blue)");">@task.ProgressPercentage%</span>
                                     </div>
-                                    <div style="font-size: 11px; text-align: left; font-weight: 700; margin-top: 3px;" class="dir-ltr font-mono">
-                                        @task.ProgressPercentage%
+                                    <div class="progress-track" style="height: 5px;">
+                                        <div class="progress-fill @(isDone ? "green" : "")" style="width: @task.ProgressPercentage%;"></div>
                                     </div>
                                 </div>
 
-                                <span class="badge @(task.Status == TaskItemStatus.Completed ? "badge-green" : "badge-blue")">
-                                    @(task.Status == TaskItemStatus.Completed ? "تم الإنجاز" : "جاري العمل")
+                                <span class="badge @(isDone ? "badge-green" : (task.Status == TaskItemStatus.UnderReview ? "badge-yellow" : "badge-blue"))">
+                                    @task.Status.ToArabic()
                                 </span>
                             </div>
                         </div>
                     }
-                </div>
+                }
             </div>
         </div>
+
+        <!-- سجل الدفعات المعتمدة للعميل -->
+        <div class="content-card">
+            <div class="card-header-bar">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="var(--status-success)" stroke-width="2.2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+                    <h3 style="margin: 0;">الدفعات المعتمدة</h3>
+                </div>
+                <span class="badge badge-green">@ConfirmedPayments.Count دفعات</span>
+            </div>
+
+            <div style="padding: 16px;">
+                @if (ConfirmedPayments.Count == 0)
+                {
+                    <div style="padding: 24px; text-align: center; font-size: 12.5px; color: var(--text-muted);">
+                        لم يتم تسجيل دفعات مرتبطة مباشرة بهذا العقد بعد.
+                    </div>
+                }
+                else
+                {
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
+                        @foreach (var pay in ConfirmedPayments)
+                        {
+                            <div style="padding: 12px 14px; border-radius: 14px; background: rgba(255,255,255,0.65); border: 1px solid rgba(255,255,255,0.95); display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+                                <div>
+                                    <div class="font-mono dir-ltr" style="font-size: 15px; font-weight: 800; color: var(--status-success);">@CurrencyHelper.FormatIls(pay.Amount)</div>
+                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+                                        @pay.Method.ToArabic()
+                                        @if (!string.IsNullOrWhiteSpace(pay.ReferenceNumber))
+                                        {
+                                            <span class="font-mono dir-ltr"> • @pay.ReferenceNumber</span>
+                                        }
+                                    </div>
+                                </div>
+                                <div class="font-mono dir-ltr" style="font-size: 11.5px; color: var(--text-muted); font-weight: 600;">
+                                    @pay.PaymentDate.ToString("yyyy/MM/dd")
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .apple-select-pill {
+        height: 36px;
+        background: rgba(255, 255, 255, 0.78);
+        border: 1px solid rgba(255, 255, 255, 0.95);
+        box-shadow: 0 2px 8px rgba(15, 23, 42, 0.03);
+        border-radius: var(--radius-pill);
+        padding: 0 16px;
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--text-primary);
+        outline: none;
+        cursor: pointer;
+        min-width: 240px;
     }
-</div>
+
+    .portal-hero-surface {
+        background: linear-gradient(135deg, rgba(255, 255, 255, 0.76), rgba(239, 246, 255, 0.72));
+    }
+
+    .portal-ring-box {
+        position: relative;
+        width: 92px;
+        height: 92px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .portal-ring-label {
+        position: absolute;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        line-height: 1.1;
+    }
+
+    .portal-split-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 320px;
+        gap: 18px;
+        align-items: start;
+    }
+
+    @@media (max-width: 1080px) {
+        .portal-split-grid {
+            grid-template-columns: 1fr;
+        }
+    }
+
+    .portal-milestone-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 14px;
+        padding: 14px 16px;
+        border-radius: 16px;
+        background: rgba(255, 255, 255, 0.68);
+        border: 1px solid rgba(255, 255, 255, 0.95);
+        transition: var(--transition-apple);
+    }
+
+    .portal-milestone-row:hover {
+        background: rgba(255, 255, 255, 0.9);
+        transform: translateY(-1px);
+    }
+
+    .milestone-status-ring {
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        border: 2px solid #CBD5E1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        margin-top: 2px;
+    }
+
+    .milestone-status-ring.done {
+        background: var(--status-success);
+        border-color: var(--status-success);
+        color: #FFFFFF;
+    }
+
+    .milestone-status-ring.active {
+        border-color: var(--primary-blue);
+        background: var(--primary-blue-soft);
+    }
+</style>
 
 @code {
     private List<Contract> Contracts = new();
+    private List<PaymentRecord> _allConfirmedPayments = new();
+    private AgencyLedgerSnapshot _ledger = FinancialLedgerService.Compute([], [], []);
     private Guid? SelectedContractId;
     private Contract? CurrentContract => Contracts.FirstOrDefault(c => c.Id == SelectedContractId);
 
+    private int CompletedTasksCount => CurrentContract?.GeneratedTasks.Count(t => t.Status == TaskItemStatus.Completed) ?? 0;
     private int OverallProgress => CurrentContract?.GeneratedTasks.Count > 0
         ? (int)Math.Round(CurrentContract.GeneratedTasks.Average(t => t.ProgressPercentage))
-        : 0;
+        : (CurrentContract?.ProgressPercentage ?? 0);
+
+    private List<PaymentRecord> ConfirmedPayments
+    {
+        get
+        {
+            if (CurrentContract == null) return new();
+            var activeClientContracts = Contracts
+                .Where(c => c.ClientId == CurrentContract.ClientId && c.Status != ContractStatus.Cancelled)
+                .OrderBy(c => c.StartDate)
+                .ThenBy(c => c.CreatedAt)
+                .ToList();
+            var isPrimaryOpenOrFirst = activeClientContracts.FirstOrDefault()?.Id == CurrentContract.Id;
+            var hasPoolAllocation = _ledger.GetContract(CurrentContract.Id).AllocatedFromPool > 0m;
+            return _allConfirmedPayments
+                .Where(p => p.IsConfirmed && p.Amount > 0m && p.ClientId == CurrentContract.ClientId &&
+                            (p.ContractId == CurrentContract.Id || (p.ContractId == null && (isPrimaryOpenOrFirst || hasPoolAllocation))))
+                .OrderByDescending(p => p.PaymentDate)
+                .ToList();
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += HandleExternalChange;
+        await LoadPortalAsync();
+    }
+
+    private void HandleExternalChange() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => State.OnChange -= HandleExternalChange;
+
+    private async Task LoadPortalAsync()
+    {
+        Db.ChangeTracker.Clear();
+        var allClients = await Db.Clients.AsNoTracking().ToListAsync();
         Contracts = await Db.Contracts
             .Include(c => c.Client)
             .Include(c => c.GeneratedTasks)
             .Include(c => c.Payments)
+            .OrderByDescending(c => c.CreatedAt)
             .ToListAsync();
+        _allConfirmedPayments = await Db.PaymentRecords
+            .AsNoTracking()
+            .Where(p => p.IsConfirmed)
+            .OrderByDescending(p => p.PaymentDate)
+            .ToListAsync();
+        _ledger = FinancialLedgerService.Compute(allClients, Contracts, _allConfirmedPayments);
 
-        SelectedContractId = Contracts.FirstOrDefault()?.Id;
+        if (State.SelectedPortalContractId.HasValue && Contracts.Any(c => c.Id == State.SelectedPortalContractId.Value))
+        {
+            SelectedContractId = State.SelectedPortalContractId.Value;
+            State.SelectedPortalContractId = null;
+        }
+        else
+        {
+            SelectedContractId = Contracts.FirstOrDefault()?.Id;
+        }
+    }
+
+    private async Task CopyTrackingToken()
+    {
+        if (CurrentContract == null) return;
+        var ok = await JS.InvokeAsync<bool>("agencyInterop.copyToClipboard", CurrentContract.TrackingToken);
+        State.ShowNotification(ok ? $"تم نسخ رمز المتابعة: {CurrentContract.TrackingToken}" : "تعذر نسخ الرمز", ok ? "success" : "warning");
+    }
+
+    private string BuildProgressSummary()
+    {
+        if (CurrentContract == null) return string.Empty;
+        var fin = _ledger.GetContract(CurrentContract.Id);
+        return $@"مرحباً {CurrentContract.Client?.FullName ?? "عميلنا العزيز"}
+تقرير متابعة إنجاز مشروعكم: {CurrentContract.Title}
+
+- رقم العقد: {CurrentContract.ContractNumber}
+- نسبة الإنجاز العامة: {OverallProgress}%
+- المراحل المنجزة: {CompletedTasksCount} من {CurrentContract.GeneratedTasks.Count}
+- موعد التسليم المتوقع: {CurrentContract.DeliveryDeadline:yyyy/MM/dd}
+- المبلغ المسدد: {CurrencyHelper.FormatIls(fin.EffectivePaid)}
+- الرصيد المتبقي: {CurrencyHelper.FormatIls(fin.RemainingBalance)}
+
+مع تحيات {State.Preferences.AgencyName}";
+    }
+
+    private async Task CopyPortalSummary()
+    {
+        var summary = BuildProgressSummary();
+        if (string.IsNullOrEmpty(summary)) return;
+        var ok = await JS.InvokeAsync<bool>("agencyInterop.copyToClipboard", summary);
+        State.ShowNotification(ok ? "تم نسخ تقرير الإنجاز للعميل بنجاح" : "تعذر النسخ إلى الحافظة", ok ? "success" : "warning");
     }
 
     private async Task ShareViaWhatsApp()
     {
         if (CurrentContract?.Client == null) return;
-        var phone = CurrentContract.Client.Phone;
-        var msg = $@"مرحباً {CurrentContract.Client.FullName}
-تقرير متابعة إنجاز مشروعكم: {CurrentContract.Title}
-
-- نسبة الإنجاز العامة: {OverallProgress}%
-- موعد التسليم المتوقع: {CurrentContract.DeliveryDeadline:yyyy/MM/dd}
-- الرصيد المتبقي: {CurrencyHelper.FormatIls(CurrentContract.RemainingBalance)}
-
-شاكرين تعاونكم ومستمرون في تقديم أفضل مخرجات تليق بشركتكم.";
-
-        var url = WhatsAppService.CreateWhatsAppUrl(phone, msg);
+        var msg = BuildProgressSummary();
+        var url = WhatsAppService.CreateWhatsAppUrl(CurrentContract.Client.Phone, msg);
         await JS.InvokeVoidAsync("open", url, "_blank");
         State.ShowNotification($"جاري فتح محادثة واتساب لإرسال تقرير الإنجاز لـ {CurrentContract.Client.FullName}");
+    }
+
+    private async Task ExportStandalonePortalHtml()
+    {
+        if (CurrentContract == null) return;
+        var fin = _ledger.GetContract(CurrentContract.Id);
+        var html = PortalExport.GenerateStandaloneHtml(CurrentContract, State.BuildDocumentInfo(), fin.EffectivePaid, fin.RemainingBalance);
+        var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(html));
+        var ok = await JS.InvokeAsync<bool>("agencyInterop.downloadFileFromBytes", $"Portal_{CurrentContract.ContractNumber}.html", "text/html;charset=utf-8", b64);
+        State.ShowNotification(ok ? "تم تصدير تقرير بوابة العميل المستقل بنجاح" : "تعذر تنزيل الملف", ok ? "success" : "warning");
     }
 }

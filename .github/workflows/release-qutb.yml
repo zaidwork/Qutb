@@ -1,0 +1,154 @@
+name: Build & Publish Qutb Atomic Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (SemVer e.g. 3.1.0)'
+        required: true
+        type: string
+      release_notes:
+        description: 'Release notes shown to users in the update dialog'
+        required: false
+        default: 'تحديث جديد لنظام Qutb / Vivid Pulse يتضمن تحسينات وميزات جديدة.'
+        type: string
+      entry_executable:
+        description: 'Main executable launched after atomic swap'
+        required: false
+        default: 'AgencyManager.Desktop.exe'
+        type: string
+      mandatory:
+        description: 'Force mandatory update prompt'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run Security & Integrity Verification Gate
+        shell: pwsh
+        run: |
+          dotnet build AgencyManager.slnx -c Release
+          dotnet run --project scratch/SecurityVerifySuite/SecurityVerifySuite.csproj -c Release
+
+      - name: Resolve Version & Metadata
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_NOTES: ${{ inputs.release_notes }}
+          INPUT_ENTRY: ${{ inputs.entry_executable }}
+          INPUT_MANDATORY: ${{ inputs.mandatory }}
+        run: |
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $ver = "$($env:INPUT_VERSION)".Trim().TrimStart('v', 'V')
+            $tag = "v$ver"
+            $notes = "$($env:INPUT_NOTES)"
+            $entry = "$($env:INPUT_ENTRY)".Trim()
+            if ([string]::IsNullOrWhiteSpace($entry)) { $entry = "AgencyManager.Desktop.exe" }
+            $mandatory = "$($env:INPUT_MANDATORY)".Trim().ToLowerInvariant()
+          } else {
+            $tag = "$($env:REF_NAME)".Trim()
+            $ver = $tag.TrimStart('v', 'V')
+            $notes = "الإصدار الرسمي $tag من نظام Qutb / Vivid Pulse — تحديث ذرّي كامل موثّق ببصمة SHA-256."
+            $entry = "AgencyManager.Desktop.exe"
+            $mandatory = "false"
+          }
+          if ($ver -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid SemVer version: $ver (expected X.Y.Z)"
+          }
+          $entry = [System.IO.Path]::GetFileName($entry)
+          if ($entry -notmatch '^[a-zA-Z0-9._-]+\.exe$') {
+            throw "Invalid entry executable name: $entry"
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "entry=$entry" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "mandatory=$mandatory" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $eof = "EOF_" + [Guid]::NewGuid().ToString("N")
+          "notes<<$eof" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $notes | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $eof | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Publish Self-Contained Windows Desktop Package
+        shell: pwsh
+        env:
+          PKG_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          $ver = $env:PKG_VER
+          dotnet publish src/AgencyManager.Desktop/AgencyManager.Desktop.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=$ver `
+            -p:AssemblyVersion="$ver.0" `
+            -p:FileVersion="$ver.0" `
+            -o dist/publish
+
+      - name: Package ZIP, Compute SHA-256 & Generate update-manifest.json
+        shell: pwsh
+        env:
+          PKG_VER: ${{ steps.meta.outputs.version }}
+          PKG_TAG: ${{ steps.meta.outputs.tag }}
+          PKG_ENTRY: ${{ steps.meta.outputs.entry }}
+          PKG_MANDATORY: ${{ steps.meta.outputs.mandatory }}
+          PKG_NOTES: ${{ steps.meta.outputs.notes }}
+        run: |
+          $ver = $env:PKG_VER
+          $tag = $env:PKG_TAG
+          $entry = $env:PKG_ENTRY
+          $mandatory = ($env:PKG_MANDATORY -eq "true")
+          $notes = $env:PKG_NOTES
+
+          New-Item -ItemType Directory -Path dist/release -Force | Out-Null
+          $zipName = "Qutb-win-x64-v$ver.zip"
+          $zipPath = "dist/release/$zipName"
+          Compress-Archive -Path "dist/publish/*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          $sha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha256  $zipName" | Set-Content -Path "dist/release/$zipName.sha256" -Encoding UTF8
+
+          $manifest = [ordered]@{
+            version          = $ver
+            tag              = $tag
+            release_notes    = $notes
+            package_file     = $zipName
+            sha256           = $sha256
+            package_type     = "zip"
+            entry_executable = $entry
+            mandatory        = $mandatory
+            published_at_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+          }
+          $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path "dist/release/update-manifest.json" -Encoding UTF8
+          Get-ChildItem dist/release
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "Qutb ${{ steps.meta.outputs.tag }}"
+          body: ${{ steps.meta.outputs.notes }}
+          draft: false
+          prerelease: false
+          files: |
+            dist/release/Qutb-win-x64-v${{ steps.meta.outputs.version }}.zip
+            dist/release/Qutb-win-x64-v${{ steps.meta.outputs.version }}.zip.sha256
+            dist/release/update-manifest.json

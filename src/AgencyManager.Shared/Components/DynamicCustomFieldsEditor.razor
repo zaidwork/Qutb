@@ -1,0 +1,86 @@
+@using AgencyManager.Core.Models
+
+@if (Fields != null && Fields.Count > 0)
+{
+    <div class="apple-modal-section" style="margin-top: 10px; padding: 12px; border: 1px solid var(--primary-blue-border); background: rgba(37,99,235,0.03);">
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+            <span style="font-size: 12px; font-weight: 800; color: var(--primary-blue);">✦ حقول مخصصة حيّة (أضافها زيد)</span>
+            <span class="badge badge-blue" style="font-size: 10px;">@Fields.Count حقول</span>
+        </div>
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+            @foreach (var field in Fields)
+            {
+                var currentVal = Values.TryGetValue(field.Key, out var v) ? v : field.DefaultValue;
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label style="font-size: 12px;">
+                        @field.Label
+                        @if (field.FieldType == "currency")
+                        {
+                            <span style="color: var(--text-muted); font-weight: 600;"> (₪)</span>
+                        }
+                        @if (field.IsRequired)
+                        {
+                            <span style="color: #DC2626;"> *</span>
+                        }
+                    </label>
+
+                    @if (field.FieldType == "select" && field.Options.Count > 0)
+                    {
+                        <select class="form-control" value="@currentVal" @onchange="@(e => SetValue(field.Key, e.Value?.ToString() ?? string.Empty))">
+                            <option value="">-- اختر --</option>
+                            @foreach (var opt in field.Options)
+                            {
+                                <option value="@opt">@opt</option>
+                            }
+                        </select>
+                    }
+                    else if (field.FieldType == "boolean")
+                    {
+                        var isChecked = string.Equals(currentVal, "true", StringComparison.OrdinalIgnoreCase) || currentVal == "نعم" || currentVal == "1";
+                        <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-top: 6px;">
+                            <input type="checkbox" checked="@isChecked" @onchange="@(e => SetValue(field.Key, (e.Value is bool b && b) ? "نعم" : "لا"))" />
+                            <span style="font-size: 12.5px; color: var(--text-secondary);">@(isChecked ? "نعم" : "لا")</span>
+                        </label>
+                    }
+                    else if (field.FieldType is "number" or "currency")
+                    {
+                        <input type="number" step="any" class="form-control font-mono dir-ltr"
+                               placeholder="@field.Placeholder"
+                               value="@currentVal"
+                               @oninput="@(e => SetValue(field.Key, e.Value?.ToString() ?? string.Empty))" />
+                    }
+                    else if (field.FieldType == "date")
+                    {
+                        <input type="date" class="form-control font-mono dir-ltr"
+                               value="@currentVal"
+                               @onchange="@(e => SetValue(field.Key, e.Value?.ToString() ?? string.Empty))" />
+                    }
+                    else
+                    {
+                        <input type="@(field.FieldType == "url" ? "url" : "text")"
+                               class="form-control @(field.FieldType == "url" ? "dir-ltr" : "")"
+                               placeholder="@field.Placeholder"
+                               value="@currentVal"
+                               @oninput="@(e => SetValue(field.Key, e.Value?.ToString() ?? string.Empty))" />
+                    }
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public List<CustomFieldDefinition> Fields { get; set; } = new();
+    [Parameter] public Dictionary<string, string> Values { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    [Parameter] public EventCallback<Dictionary<string, string>> ValuesChanged { get; set; }
+
+    private async Task SetValue(string key, string val)
+    {
+        Values[key] = val;
+        if (ValuesChanged.HasDelegate)
+        {
+            await ValuesChanged.InvokeAsync(Values);
+        }
+    }
+}

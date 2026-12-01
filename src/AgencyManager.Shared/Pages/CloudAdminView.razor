@@ -1,0 +1,1676 @@
+@inject AppDbContext Db
+@inject AppState State
+@inject SupabaseCloudService CloudSvc
+@inject SecurityAuditService AuditSvc
+@inject IJSRuntime JS
+@implements IDisposable
+
+<!-- الشريط العلوي التنفيذي بنظام أبل (Apple Hero Header Card) -->
+<div class="apple-hero-card" style="margin-bottom: 18px; padding: 20px 24px;">
+    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
+        <div style="display: flex; align-items: center; gap: 14px;">
+            <div class="apple-icon-squircle large icon-blue" style="width: 46px; height: 46px; border-radius: 13px;">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path>
+                </svg>
+            </div>
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <h2 style="margin: 0; font-size: 20px; font-weight: 800; color: var(--text-primary);">مركز إدارة البوابة السحابية والحسابات</h2>
+                    @if (CloudSvc.IsConnected)
+                    {
+                        <span class="badge badge-green">
+                            <span class="live-dot-green" style="width: 6px; height: 6px; box-shadow: none;"></span>
+                            <span>متصل: @CloudSvc.AuthenticatedEmail</span>
+                        </span>
+                    }
+                    else if (!PortalStatus.HasAdmin)
+                    {
+                        <span class="badge badge-yellow">بانتظار تأسيس الأدمن الأول</span>
+                    }
+                    else
+                    {
+                        <span class="badge badge-blue">جاهز للاتصال السحابي</span>
+                    }
+                </div>
+                <p style="margin: 4px 0 0 0; font-size: 12.5px; color: var(--text-muted);">
+                    التحكم الكامل ببوابة الويب والموبايل، إنشاء حسابات الأدمن والعملاء والفريق بأي إيميل دون تأكيد، المراسلة والجروبات، والمزامنة بدون تكرار
+                </p>
+            </div>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <button type="button" class="btn-apple-secondary" @onclick="OpenWebPortalUrl">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
+                <span>فتح البوابة</span>
+            </button>
+
+            <button type="button" class="btn-apple-primary" disabled="@(!CloudSvc.IsConnected || IsBusy)" @onclick="RunFullSync">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="23 4 23 10 17 10"></polyline><polyline points="1 20 1 14 7 14"></polyline><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path></svg>
+                <span>@(IsBusy ? "جاري المزامنة..." : "مزامنة شاملة الآن")</span>
+            </button>
+        </div>
+    </div>
+
+    <div class="hero-bottom-metrics" style="margin-top: 16px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px;">
+        <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => ActiveSection = "accounts")">
+            <div class="sub-metric-header"><span class="metric-circle-dot blue"></span><span>حسابات البوابة</span></div>
+            <div class="sub-metric-value font-mono dir-ltr">@(CloudSvc.IsConnected ? CloudProfiles.Count : PortalStatus.ProfilesCount)</div>
+        </div>
+        <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => ActiveSection = "messaging")">
+            <div class="sub-metric-header"><span class="metric-circle-dot light-blue"></span><span>غرف الشات والجروبات</span></div>
+            <div class="sub-metric-value font-mono dir-ltr">@CloudRooms.Count</div>
+        </div>
+        <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => ActiveSection = "advances")">
+            <div class="sub-metric-header"><span class="metric-circle-dot amber"></span><span>طلبات سلف معلقة</span></div>
+            <div class="sub-metric-value font-mono dir-ltr">@CloudAdvances.Count(a => a.Status == "pending")</div>
+        </div>
+        <div class="sub-metric-item" style="cursor: pointer;" @onclick="@(() => ActiveSection = "advances")">
+            <div class="sub-metric-header"><span class="metric-circle-dot blue"></span><span>مصروفات واشتراكات السحابة</span></div>
+            <div class="sub-metric-value font-mono dir-ltr">@(CloudExpenses.Count + CloudSubscriptions.Count)</div>
+        </div>
+    </div>
+</div>
+
+<!-- هيكل التحكم ثنائي الأعمدة بنمط macOS System Settings -->
+<div class="macos-settings-wrapper">
+    <aside class="settings-sidebar-apple">
+        <div class="admin-quick-card" @onclick="@(() => ActiveSection = "setup")">
+            <div class="admin-avatar-squircle" style="background: rgba(255,255,255,0.96); border: 1px solid rgba(30,64,175,0.14); padding: 4px;">
+                <img src="_content/AgencyManager.Shared/brand/vivid-pulse-mark.png" alt="VP" style="width:100%;height:100%;object-fit:contain;" />
+            </div>
+            <div class="admin-meta">
+                <div class="admin-name" style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                    @(CloudSvc.IsConnected ? CloudSvc.AuthenticatedEmail : "بوابة Vivid Pulse")
+                </div>
+                <div class="admin-role">
+                    @(CloudSvc.IsConnected ? "جلسة أدمن سحابي نشطة" : (CloudSvc.HasSavedSession ? "جاري استعادة الجلسة المحفوظة..." : (!PortalStatus.HasAdmin ? "يلزم تأسيس أدمن أول" : "بانتظار دخول الأدمن")))
+                </div>
+            </div>
+        </div>
+
+        <nav class="settings-nav-list">
+            <button type="button" class="nav-item @(ActiveSection == "setup" ? "active" : "")" @onclick="@(() => ActiveSection = "setup")">
+                <div class="apple-icon-squircle icon-blue">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path></svg>
+                </div>
+                <span class="nav-title">التأسيس والاتصال والمزامنة</span>
+            </button>
+
+            <button type="button" class="nav-item @(ActiveSection == "accounts" ? "active" : "")" @onclick="@(() => ActiveSection = "accounts")">
+                <div class="apple-icon-squircle icon-green">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
+                </div>
+                <span class="nav-title">الحسابات (أدمن / عميل / فريق)</span>
+            </button>
+
+            <button type="button" class="nav-item @(ActiveSection == "messaging" ? "active" : "")" @onclick="OpenMessagingSection">
+                <div class="apple-icon-squircle icon-purple">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                </div>
+                <span class="nav-title">المراسلة والجروبات</span>
+                @if (CloudSvc.UnreadIncomingMessagesCount > 0)
+                {
+                    <span class="badge badge-red" style="margin-right:auto; font-size:10px;">@CloudSvc.UnreadIncomingMessagesCount</span>
+                }
+            </button>
+
+            <button type="button" class="nav-item @(ActiveSection == "advances" ? "active" : "")" @onclick="@(() => ActiveSection = "advances")">
+                <div class="apple-icon-squircle icon-orange">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                </div>
+                <span class="nav-title">السلف والمصاريف السحابية</span>
+            </button>
+
+            <button type="button" class="nav-item @(ActiveSection == "mobile" ? "active" : "")" @onclick="@(() => ActiveSection = "mobile")">
+                <div class="apple-icon-squircle icon-teal">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+                </div>
+                <span class="nav-title">تشغيل البورتل على الجوال</span>
+            </button>
+        </nav>
+    </aside>
+
+    <main class="settings-detail-pane">
+        <div class="settings-content-boundary">
+            @if (!string.IsNullOrEmpty(BannerSuccess))
+            {
+                <div class="apple-alert-success">
+                    <span>@BannerSuccess</span>
+                </div>
+            }
+            @if (!string.IsNullOrEmpty(BannerError))
+            {
+                <div class="apple-alert-danger">
+                    <span>@BannerError</span>
+                </div>
+            }
+
+            @switch (ActiveSection)
+            {
+                case "setup":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-blue large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path></svg>
+                            </div>
+                            <div>
+                                <h2>الاتصال، تأسيس الأدمن الأول، والمزامنة</h2>
+                                <p>ابدأ بإنشاء حساب الأدمن الأول بأي إيميل تخترعه ثم زامن الديسكتوب مع السحابة</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    @if (!PortalStatus.HasAdmin && !CloudSvc.IsConnected)
+                    {
+                        <div class="apple-group-label">الخطوة 1: تأسيس حساب الأدمن السحابي الأول (تفعيل فوري بدون تأكيد بريد)</div>
+                        <div class="apple-inset-group" style="border: 1.5px solid rgba(0, 113, 227, 0.35);">
+                            <div class="apple-row" style="background: rgba(0, 113, 227, 0.05);">
+                                <div class="row-info">
+                                    <span class="row-title" style="color: var(--primary-blue);">لا يوجد حساب أدمن على السحابة حتى الآن</span>
+                                    <span class="row-desc">اخترع الإيميل وكلمة المرور التي تريد الدخول بها على البوابة من الكمبيوتر والجوال</span>
+                                </div>
+                                <span class="badge badge-blue">مرة واحدة فقط</span>
+                            </div>
+
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">الاسم الظاهر للأدمن</span>
+                                    <span class="row-desc">يظهر في البوابة ومحادثات العملاء والفريق</span>
+                                </div>
+                                <div class="row-control">
+                                    <input class="apple-text-input" style="min-width: 240px;" @bind="BootstrapFullName" placeholder="كمال - المدير العام" />
+                                </div>
+                            </div>
+
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">إيميل الأدمن (بأي صيغة تختارها)</span>
+                                    <span class="row-desc">
+                                        @if (!string.IsNullOrWhiteSpace(NormalizedBootstrapEmail))
+                                        {
+                                            <span>بريد الدخول الفعلي: <strong class="font-mono dir-ltr" style="color:var(--primary-blue);">@NormalizedBootstrapEmail</strong></span>
+                                        }
+                                        else
+                                        {
+                                            <span>مثال: <span class="font-mono dir-ltr">boss@agencyos.local</span> أو فقط <span class="font-mono dir-ltr">zaid</span></span>
+                                        }
+                                    </span>
+                                </div>
+                                <div class="row-control">
+                                    <input class="apple-text-input font-mono dir-ltr" style="min-width: 240px;" @bind="BootstrapEmail" @bind:event="oninput" placeholder="admin@agencyos.local" />
+                                </div>
+                            </div>
+
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">كلمة المرور (8 أحرف فأكثر)</span>
+                                    <span class="row-desc">مشفرة لدى Supabase Auth للدخول المباشر للويب والديسكتوب</span>
+                                </div>
+                                <div class="row-control">
+                                    <input class="apple-text-input font-mono dir-ltr" style="min-width: 190px;" @bind="BootstrapPassword" />
+                                    <button type="button" class="btn-apple-secondary" @onclick="GenerateBootstrapPassword">توليد قوي</button>
+                                </div>
+                            </div>
+
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">رمز التأسيس السري (Bootstrap Secret)</span>
+                                    <span class="row-desc">
+                                        @if (PortalStatus.Reachable && !PortalStatus.BootstrapSecretConfigured)
+                                        {
+                                            <span style="color:var(--accent-yellow-dark); font-weight:700;">مطلوب أولاً: أضف المتغير <span class="font-mono dir-ltr">AGENCY_BOOTSTRAP_SECRET</span> في Supabase Edge Function Secrets ثم اضغط تحديث.</span>
+                                        }
+                                        else
+                                        {
+                                            <span>الرمز المضبوط في <span class="font-mono dir-ltr">AGENCY_BOOTSTRAP_SECRET</span> لحماية التأسيس الأول فقط.</span>
+                                        }
+                                    </span>
+                                </div>
+                                <div class="row-control">
+                                    <input type="password" class="apple-text-input font-mono dir-ltr" style="min-width: 210px;" @bind="BootstrapSecret" placeholder="أدخل رمز التأسيس السري" />
+                                    @if (PortalStatus.Reachable && !PortalStatus.BootstrapSecretConfigured)
+                                    {
+                                        <button type="button" class="btn-apple-secondary btn-xs" @onclick="RefreshCloudData">فحص الحالة</button>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="save-bar" style="margin-bottom: 18px;">
+                            <button type="button" class="btn-apple-primary" disabled="@IsBusy" @onclick="RunBootstrapFirstAdmin">
+                                @(IsBusy ? "جاري تأسيس الأدمن..." : "إنشاء وتفعيل حساب الأدمن الأول والاتصال الآن")
+                            </button>
+                        </div>
+                    }
+
+                    <div class="apple-group-label">جلسة الاتصال بحساب الأدمن السحابي</div>
+                    <div class="apple-inset-group">
+                        @if (CloudSvc.IsConnected)
+                        {
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">متصل حالياً بحساب المدير العام</span>
+                                    <span class="row-desc font-mono dir-ltr">@CloudSvc.AuthenticatedEmail</span>
+                                </div>
+                                <div class="row-control">
+                                    <button type="button" class="btn-apple-secondary" disabled="@IsBusy" @onclick="RefreshCloudData">تحديث البيانات</button>
+                                    @if (ConfirmSignOutCloud)
+                                    {
+                                        <button type="button" class="btn btn-danger btn-xs" @onclick="SignOutCloud">تأكيد الخروج</button>
+                                        <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => ConfirmSignOutCloud = false)">إلغاء</button>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn-apple-secondary" style="color: var(--status-danger);" @onclick="@(() => ConfirmSignOutCloud = true)">تسجيل خروج السحابة</button>
+                                    }
+                                </div>
+                            </div>
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">آخر مزامنة ثنائية الاتجاه</span>
+                                    <span class="row-desc">تشمل العملاء، الفريق (بدون كلمات سر)، العقود، المهام، الدفعات، الشيكات، والمصروفات دون تكرار</span>
+                                </div>
+                                <div class="row-control">
+                                    <span class="badge badge-gray font-mono dir-ltr">
+                                        @(CloudSvc.Config.LastSyncedAtUtc.HasValue ? CloudSvc.Config.LastSyncedAtUtc.Value.ToLocalTime().ToString("yyyy/MM/dd HH:mm") : "لم تتم بعد")
+                                    </span>
+                                    <button type="button" class="btn-apple-primary" disabled="@IsBusy" @onclick="RunFullSync">مزامنة شاملة الآن</button>
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">البريد الإلكتروني للأدمن</span>
+                                    <span class="row-desc">حساب Admin السحابي المعتمد</span>
+                                </div>
+                                <div class="row-control">
+                                    <input type="email" class="apple-text-input font-mono dir-ltr" style="min-width: 240px;" @bind="AdminEmailInput" placeholder="admin@agencyos.local" />
+                                </div>
+                            </div>
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">كلمة المرور السحابية</span>
+                                    <span class="row-desc">تُسجَّل لمرة واحدة فقط — بعدها تُحفظ الجلسة مشفرة وتُستعاد تلقائياً عند كل تشغيل</span>
+                                </div>
+                                <div class="row-control">
+                                    <input type="password" class="apple-text-input font-mono dir-ltr" style="min-width: 200px;" @bind="AdminPasswordInput" placeholder="••••••••" />
+                                    <button type="button" class="btn-apple-primary" disabled="@IsBusy" @onclick="SignInCloud">اتصال الآن</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="apple-group-label">إعدادات رابط البوابة (كمبيوتر وجوال)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">رابط الموقع الإلكتروني المربوط (Web Portal URL)</span>
+                                <span class="row-desc">يُدرج تلقائياً في رسائل الدعوة والواتساب للعملاء والفريق</span>
+                            </div>
+                            <div class="row-control">
+                                <input class="apple-text-input font-mono dir-ltr" style="min-width: 260px;" @bind="PortalUrlInput" placeholder="http://192.168.1.26:5173" />
+                                <button type="button" class="btn-apple-secondary" @onclick="SavePortalUrl">حفظ الرابط</button>
+                            </div>
+                        </div>
+
+                        @if (LocalLanUrls.Count > 0)
+                        {
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">روابط الشبكة المحلية المكتشفة (LAN للجوال)</span>
+                                    <span class="row-desc">اعتمد أي رابط لتسهيل الدخول من الجوال على نفس الواي فاي</span>
+                                </div>
+                                <div class="row-control">
+                                    @foreach (var lan in LocalLanUrls)
+                                    {
+                                        var lanCopy = lan;
+                                        <button type="button" class="btn-apple-secondary btn-xs font-mono dir-ltr" @onclick="@(() => UseLanUrl(lanCopy))">
+                                            اعتماد @lanCopy
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    break;
+
+                case "accounts":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-green large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><line x1="20" y1="8" x2="20" y2="14"></line><line x1="23" y1="11" x2="17" y2="11"></line></svg>
+                            </div>
+                            <div>
+                                <h2>مصنع الحسابات وإدارة الصلاحيات</h2>
+                                <p>اخترع أي إيميل لأي أدمن أو عميل أو عضو فريق مع تفعيل فوري دون رسالة تأكيد بريد</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    @if (!CloudSvc.IsConnected)
+                    {
+                        <div class="apple-alert-info">
+                            <div>
+                                <strong>السحابة غير متصلة حالياً:</strong> لتنفيذ إنشاء أو تعديل الحسابات مباشرة على Supabase، سجّل الدخول أو أنشئ الأدمن الأول من تبويب الاتصال.
+                            </div>
+                            <button type="button" class="btn-apple-primary" style="padding: 6px 14px; font-size: 12px;" @onclick="@(() => ActiveSection = "setup")">
+                                الاتصال أو تأسيس الأدمن
+                            </button>
+                        </div>
+                    }
+
+                    <div class="apple-group-label">إنشاء حساب دخول جديد (بدون تأكيد إيميل)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">نوع الحساب في البوابة</span>
+                                <span class="row-desc">أدمن يرى كل النظام، العميل يرى عقوده ودفعاته، وعضو الفريق يرى مهامه وسلفه</span>
+                            </div>
+                            <div class="row-control">
+                                <div class="apple-segmented-control">
+                                    <button type="button" class="apple-seg-btn @(NewAccRole == "client" ? "active" : "")" @onclick="@(() => SelectNewRole("client"))">عميل</button>
+                                    <button type="button" class="apple-seg-btn @(NewAccRole == "team_member" ? "active" : "")" @onclick="@(() => SelectNewRole("team_member"))">عضو فريق</button>
+                                    <button type="button" class="apple-seg-btn @(NewAccRole == "admin" ? "active" : "")" @onclick="@(() => SelectNewRole("admin"))">مدير نظام (Admin)</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        @if (NewAccRole != "admin")
+                        {
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">ربط بالسجل المحلي</span>
+                                    <span class="row-desc">يعرض للعميل عقوده أو لعضو الفريق مهامه تلقائياً</span>
+                                </div>
+                                <div class="row-control">
+                                    <select class="apple-select" style="min-width: 260px;" @bind="SelectedEntityIdStr" @bind:after="OnEntitySelected">
+                                        <option value="">اختر السجل من قاعدة البيانات...</option>
+                                        @if (NewAccRole == "client")
+                                        {
+                                            @foreach (var cl in LocalClients)
+                                            {
+                                                <option value="@cl.Id">@cl.FullName (@cl.CompanyName)</option>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            @foreach (var tm in LocalMembers.Where(m => m.Role != RoleType.Admin))
+                                            {
+                                                <option value="@tm.Id">@tm.FullName (@tm.Role.ToArabic())</option>
+                                            }
+                                        }
+                                    </select>
+                                </div>
+                            </div>
+                        }
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الاسم الظاهر</span>
+                                <span class="row-desc">يظهر في الترحيب وداخل رسائل الشات</span>
+                            </div>
+                            <div class="row-control">
+                                <input class="apple-text-input" style="min-width: 260px;" @bind="NewAccFullName" placeholder="الاسم الكامل" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الإيميل المخصص (اخترع أي إيميل دون تأكيد)</span>
+                                <span class="row-desc">
+                                    @if (!string.IsNullOrWhiteSpace(NormalizedNewAccEmail))
+                                    {
+                                        <span>سيتم التفعيل الفوري بالبريد: <strong class="font-mono dir-ltr" style="color:var(--primary-blue);">@NormalizedNewAccEmail</strong></span>
+                                    }
+                                    else
+                                    {
+                                        <span>اكتب أي إيميل أو اسم مستخدم وسنجهّزه فوراً للدخول بدون تأكيد بريد</span>
+                                    }
+                                </span>
+                                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                    <button type="button" class="btn-apple-secondary btn-xs" @onclick="SuggestEmailFromName">توليد من الاسم</button>
+                                    <button type="button" class="btn-apple-secondary btn-xs font-mono dir-ltr" @onclick="@(() => ApplyDomainPreset("admin.agencyos.local"))">@@admin.agencyos.local</button>
+                                    <button type="button" class="btn-apple-secondary btn-xs font-mono dir-ltr" @onclick="@(() => ApplyDomainPreset("client.agencyos.local"))">@@client.agencyos.local</button>
+                                    <button type="button" class="btn-apple-secondary btn-xs font-mono dir-ltr" @onclick="@(() => ApplyDomainPreset("team.agencyos.local"))">@@team.agencyos.local</button>
+                                </div>
+                            </div>
+                            <div class="row-control">
+                                <input class="apple-text-input font-mono dir-ltr" style="min-width: 260px;" @bind="NewAccEmail" @bind:event="oninput" placeholder="name@agencyos.local" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">كلمة المرور</span>
+                                <span class="row-desc">يمكن تعديلها أو توليد كلمة مرور عشوائية قوية</span>
+                            </div>
+                            <div class="row-control">
+                                <input class="apple-text-input font-mono dir-ltr" style="min-width: 200px;" @bind="NewAccPassword" />
+                                <button type="button" class="btn-apple-secondary" @onclick="GeneratePassword">توليد قوي</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="save-bar" style="margin-bottom: 16px;">
+                        <button type="button" class="btn-apple-primary" disabled="@(!CloudSvc.IsConnected || IsBusy)" @onclick="ProvisionAccount">
+                            <span>@(IsBusy ? "جاري التفعيل..." : "إنشاء وتفعيل الحساب الآن (بدون تأكيد إيميل)")</span>
+                        </button>
+                    </div>
+
+                    @if (!string.IsNullOrEmpty(LastCreatedSummary))
+                    {
+                        <div class="apple-alert-success" style="justify-content: space-between; flex-wrap: wrap;">
+                            <div>
+                                <div style="font-weight: 800; margin-bottom: 3px;">تم إنشاء وتفعيل الحساب فوراً!</div>
+                                <div class="font-mono dir-ltr" style="font-size: 12px;">@LastCreatedSummary</div>
+                            </div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                                <button type="button" class="btn-apple-secondary btn-xs" @onclick="CopyLastCredentials">نسخ بيانات الدخول</button>
+                                @if (!string.IsNullOrWhiteSpace(LastCreatedPhone))
+                                {
+                                    <button type="button" class="btn-apple-primary" style="padding: 5px 12px; font-size: 11.5px; background: var(--status-success);" @onclick="SendLastInviteWhatsApp">
+                                        إرسال بالواتساب
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                    }
+
+                    <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin: 18px 0 8px 0;">
+                        <div class="apple-group-label" style="margin: 0;">الحسابات المفعلة على البوابة (@FilteredCloudProfiles.Count)</div>
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            <div class="apple-segmented-control">
+                                <button type="button" class="apple-seg-btn @(ProfileRoleFilter == "all" ? "active" : "")" @onclick="@(() => ProfileRoleFilter = "all")">الكل</button>
+                                <button type="button" class="apple-seg-btn @(ProfileRoleFilter == "admin" ? "active" : "")" @onclick="@(() => ProfileRoleFilter = "admin")">أدمن</button>
+                                <button type="button" class="apple-seg-btn @(ProfileRoleFilter == "client" ? "active" : "")" @onclick="@(() => ProfileRoleFilter = "client")">عملاء</button>
+                                <button type="button" class="apple-seg-btn @(ProfileRoleFilter == "team_member" ? "active" : "")" @onclick="@(() => ProfileRoleFilter = "team_member")">فريق</button>
+                            </div>
+                            <input class="apple-text-input" style="width: 170px;" placeholder="بحث بالاسم أو الإيميل..." @bind="ProfileSearch" @bind:event="oninput" />
+                        </div>
+                    </div>
+
+                    <div class="apple-inset-group">
+                        @if (FilteredCloudProfiles.Count == 0)
+                        {
+                            <div class="apple-row">
+                                <span style="color: var(--text-muted); font-size: 13px;">
+                                    @(CloudSvc.IsConnected ? "لا توجد حسابات مطابقة بعد." : "سجّل الدخول السحابي لعرض جميع الحسابات المفعلة وإدارتها.")
+                                </span>
+                            </div>
+                        }
+                        @foreach (var prof in FilteredCloudProfiles)
+                        {
+                            var p = prof;
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                                        <span class="row-title">@p.FullName</span>
+                                        <span class="badge @(p.Role == "admin" ? "badge-blue" : p.Role == "client" ? "badge-green" : "badge-yellow")">
+                                            @(p.Role == "admin" ? "أدمن" : p.Role == "client" ? "عميل" : "فريق")
+                                        </span>
+                                        @if (!p.IsActive)
+                                        {
+                                            <span class="badge badge-red">معطل</span>
+                                        }
+                                    </div>
+                                    <span class="row-desc font-mono dir-ltr">@p.Email</span>
+                                </div>
+                                <div class="row-control">
+                                    <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => CopyProfileEmail(p.Email))">نسخ الإيميل</button>
+                                    <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => OpenResetModal(p))">تغيير باسورد</button>
+                                    @if (CanToggleCloudProfile(p))
+                                    {
+                                        @if (ConfirmToggleAccountId == p.Id)
+                                        {
+                                            <button type="button" class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => ToggleAccount(p))">تأكيد @(p.IsActive ? "التعطيل" : "التفعيل")</button>
+                                            <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => ConfirmToggleAccountId = null)">إلغاء</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn-apple-secondary btn-xs" style="color:@(p.IsActive ? "var(--status-danger)" : "var(--status-success)");" @onclick="@(() => ConfirmToggleAccountId = p.Id)">
+                                                @(p.IsActive ? "تعطيل" : "تفعيل")
+                                            </button>
+                                        }
+                                    }
+                                    else if (p.Role == "admin")
+                                    {
+                                        <span class="badge badge-blue" style="font-size: 11px;">حساب محمي</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    break;
+
+                case "messaging":
+                    <header class="section-header">
+                        <div class="section-title-row" style="justify-content: space-between; width: 100%; flex-wrap: wrap;">
+                            <div style="display:flex; align-items:center; gap:14px;">
+                                <div class="apple-icon-squircle icon-purple large">
+                                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                                </div>
+                                <div>
+                                    <h2>المراسلة الفورية وجروبات الفريق</h2>
+                                    <p>نظام مراسلة بنمط واتساب مع العملاء والفريق وإنشاء وتعديل الجروبات من الأدمن حصراً</p>
+                                </div>
+                            </div>
+                            <div style="display:flex; gap:8px;">
+                                <button type="button" class="btn-apple-secondary" disabled="@(!CloudSvc.IsConnected)" @onclick="RefreshCloudData">تحديث</button>
+                                <button type="button" class="btn-apple-primary" disabled="@(!CloudSvc.IsConnected)" @onclick="OpenCreateGroupModal">+ إنشاء جروب فريق</button>
+                            </div>
+                        </div>
+                    </header>
+
+                    @if (!CloudSvc.IsConnected)
+                    {
+                        <div class="apple-alert-info">
+                            <div><strong>اتصل بحساب الأدمن السحابي:</strong> لعرض وقراءة المحادثات الحية وإنشاء جروبات الفريق من السستم.</div>
+                            <button type="button" class="btn-apple-primary" style="padding: 6px 14px; font-size: 12px;" @onclick="@(() => ActiveSection = "setup")">الاتصال الآن</button>
+                        </div>
+                    }
+
+                    <div class="apple-inset-group" style="padding: 14px;">
+                        <div class="apple-chat-split">
+                            <div style="display:flex; flex-direction:column; gap:8px; border-left: 1px solid rgba(226,232,240,0.7); padding-left: 10px;">
+                                <input class="apple-text-input" placeholder="بحث في المحادثات..." @bind="RoomSearch" @bind:event="oninput" />
+                                <div style="display:flex; flex-direction:column; gap:6px; max-height: 400px; overflow-y: auto;">
+                                    @if (FilteredCloudRooms.Count == 0)
+                                    {
+                                        <div style="padding: 20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
+                                            @(CloudSvc.IsConnected ? "لا توجد محادثات مطابقة — عند إنشاء حساب عميل أو فريق تُفتح قناته تلقائياً." : "ستظهر القنوات والجروبات فور الاتصال.")
+                                        </div>
+                                    }
+                                    @foreach (var r in FilteredCloudRooms)
+                                    {
+                                        var room = r;
+                                        var isSel = SelectedRoomId == room.Id.ToString();
+                                        <button type="button" class="apple-room-item @(isSel ? "active" : "")" @onclick="@(() => SelectRoom(room.Id))">
+                                            <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
+                                                <strong style="font-size: 13px; color:var(--text-primary);">@room.Title</strong>
+                                                <span class="badge @(room.RoomType == "team_group" ? "badge-blue" : room.RoomType == "client_admin" ? "badge-green" : "badge-yellow")" style="font-size:10px;">
+                                                    @(room.RoomType == "team_group" ? "جروب" : room.RoomType == "client_admin" ? "عميل" : "مباشر")
+                                                </span>
+                                            </div>
+                                            <span class="font-mono dir-ltr" style="font-size:10.5px; color:var(--text-muted);">@room.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm")</span>
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+
+                            <div style="display:flex; flex-direction:column; justify-content:space-between; gap:10px;">
+                                @if (ActiveRoom == null)
+                                {
+                                    <div style="margin:auto; text-align:center; color:var(--text-muted); padding:40px;">
+                                        اختر محادثة أو جروب فريق من القائمة لعرض الرسائل والرد المباشر، أو أنشئ جروب فريق جديد.
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(226,232,240,0.8);">
+                                        <div>
+                                            <strong style="font-size: 14.5px;">@ActiveRoom.Title</strong>
+                                            <div style="font-size: 11px; color: var(--text-muted);">
+                                                @(ActiveRoom.RoomType == "team_group" ? "جروب عمل داخلي" : ActiveRoom.RoomType == "client_admin" ? "محادثة مع العميل" : "رسالة مباشرة مع عضو فريق")
+                                            </div>
+                                        </div>
+                                        @if (ActiveRoom.RoomType == "team_group")
+                                        {
+                                            <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => OpenEditGroupModal(ActiveRoom))">إدارة أعضاء الجروب</button>
+                                        }
+                                    </div>
+
+                                    <div id="cloud-admin-chat-scroll" style="flex:1; min-height:280px; max-height:340px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding:10px; background:rgba(15,23,42,0.03); border-radius:14px;">
+                                        @if (RoomMessages.Count == 0)
+                                        {
+                                            <div style="margin:auto; color:var(--text-muted); font-size:12.5px;">ابدأ المحادثة بأول رسالة الآن...</div>
+                                        }
+                                        @foreach (var msg in RoomMessages)
+                                        {
+                                            var isMine = msg.SenderId == CloudSvc.AuthenticatedUserId;
+                                            <div class="apple-chat-bubble @(isMine ? "mine" : "theirs")">
+                                                <div style="font-size:11px; font-weight:700; opacity:0.85; margin-bottom:2px;">
+                                                    @msg.SenderName • @msg.SenderRole
+                                                </div>
+                                                <div>@msg.Body</div>
+                                                @if (!string.IsNullOrWhiteSpace(msg.AttachmentUrl))
+                                                {
+                                                    <div style="margin-top:6px;">
+                                                        <button type="button"
+                                                                class="btn-apple-secondary btn-xs"
+                                                                style="background: @(isMine ? "rgba(255,255,255,0.22)" : "rgba(0,113,227,0.08)"); color: @(isMine ? "#FFFFFF" : "var(--primary-blue)"); border-color: @(isMine ? "rgba(255,255,255,0.35)" : "var(--primary-blue-border)");"
+                                                                @onclick="@(() => OpenMessageAttachment(msg.AttachmentUrl))">
+                                                            📎 @(string.IsNullOrWhiteSpace(msg.AttachmentName) ? "فتح المرفق" : msg.AttachmentName)
+                                                        </button>
+                                                    </div>
+                                                }
+                                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:4px;">
+                                                    <span class="font-mono dir-ltr" style="font-size:10px; opacity:0.7;">@msg.CreatedAt.ToLocalTime().ToString("HH:mm")</span>
+                                                    <button type="button" class="btn-apple-secondary btn-xs" style="padding:2px 7px; font-size:10px;" @onclick="@(() => TogglePinChatMsg(msg))">
+                                                        @(msg.IsPinned ? "📌 مثبتة" : "تثبيت")
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        }
+                                    </div>
+
+                                    <div style="display:flex; gap:8px;">
+                                        <input class="apple-text-input" style="flex:1;" @bind="ChatReplyDraft" @bind:event="oninput" @onkeydown="HandleChatKeyDown" placeholder="اكتب رسالتك الفورية واضغط Enter..." />
+                                        <button type="button" class="btn-apple-primary" disabled="@(IsBusy || string.IsNullOrWhiteSpace(ChatReplyDraft))" @onclick="SendQuickReply">إرسال</button>
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                    break;
+
+                case "advances":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-orange large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                            </div>
+                            <div>
+                                <h2>طلبات السلف والمصاريف السحابية</h2>
+                                <p>اعتماد أو رفض سلف الفريق وتدقيق المصروفات والاشتراكات المتزامنة دون تكرار</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">طلبات السلف الواردة من أعضاء الفريق (@CloudAdvances.Count)</div>
+                    <div class="apple-inset-group">
+                        @if (CloudAdvances.Count == 0)
+                        {
+                            <div class="apple-row">
+                                <span style="color:var(--text-muted); font-size:13px;">لا توجد طلبات سلف مسجلة حالياً.</span>
+                            </div>
+                        }
+                        @foreach (var adv in CloudAdvances)
+                        {
+                            var req = adv;
+                            var memberName = LocalMembers.FirstOrDefault(m => m.Id == req.TeamMemberId)?.FullName ?? "عضو فريق";
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <div style="display:flex; gap:8px; align-items:center;">
+                                        <span class="row-title">@memberName</span>
+                                        <span class="badge badge-blue font-mono dir-ltr">@CurrencyHelper.FormatIls(req.Amount)</span>
+                                    </div>
+                                    <span class="row-desc">@req.Reason • @req.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm")</span>
+                                </div>
+                                <div class="row-control">
+                                    @if (req.Status == "pending")
+                                    {
+                                        <button type="button" class="btn-apple-primary" style="background: var(--status-success); padding: 6px 14px; font-size: 12px;" @onclick="@(() => ReviewAdvance(req, true))">موافقة وصرف بدون تكرار</button>
+                                        <button type="button" class="btn-apple-secondary btn-xs" style="color: var(--status-danger);" @onclick="@(() => ReviewAdvance(req, false))">رفض</button>
+                                    }
+                                    else
+                                    {
+                                        <span class="badge @(req.Status == "approved" ? "badge-green" : "badge-red")">
+                                            @(req.Status == "approved" ? "معتمد ومقيد" : "مرفوض")
+                                        </span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="apple-group-label">آخر المصروفات المتزامنة من البوابة والديسكتوب (@CloudExpenses.Count)</div>
+                    <div class="apple-inset-group">
+                        @if (CloudExpenses.Count == 0)
+                        {
+                            <div class="apple-row">
+                                <span style="color:var(--text-muted); font-size:13px;">اضغط "مزامنة شاملة الآن" لمزامنة المصروفات بين السحابة وقاعدة البيانات المحلية.</span>
+                            </div>
+                        }
+                        @foreach (var ex in CloudExpenses.Take(8))
+                        {
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">@ex.Title</span>
+                                    <span class="row-desc font-mono dir-ltr">@ex.ExpenseDate.ToLocalTime().ToString("yyyy/MM/dd")</span>
+                                </div>
+                                <div class="row-control">
+                                    @if (ex.AdvanceRequestId.HasValue)
+                                    {
+                                        <span class="badge badge-green">سلفة موحدة (Single Entry)</span>
+                                    }
+                                    <span class="badge badge-gray font-mono dir-ltr">@CurrencyHelper.FormatIls(ex.Amount)</span>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    break;
+
+                case "mobile":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-teal large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect><line x1="12" y1="18" x2="12.01" y2="18"></line></svg>
+                            </div>
+                            <div>
+                                <h2>تشغيل بوابة الويب على الجوال والعملاء</h2>
+                                <p>روابط الدخول المباشر من الجوال عبر نفس الشبكة (LAN) أو الدومين العام</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">روابط الشبكة المحلية المكتشفة (Wi-Fi / Ethernet)</div>
+                    <div class="apple-inset-group">
+                        @if (LocalLanUrls.Count == 0)
+                        {
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">لم يتم اكتشاف IP محلي تلقائياً</span>
+                                    <span class="row-desc">استخدم <span class="font-mono dir-ltr">http://localhost:5173</span> على الكمبيوتر أو عنوان IP الشبكة للجوال</span>
+                                </div>
+                            </div>
+                        }
+                        @foreach (var lan in LocalLanUrls)
+                        {
+                            var urlCopy = lan;
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">رابط فتح البورتل من الجوال مباشرة</span>
+                                    <span class="row-desc font-mono dir-ltr" style="color: var(--primary-blue); font-weight: 700;">@urlCopy</span>
+                                </div>
+                                <div class="row-control">
+                                    <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => CopyText(urlCopy, "تم نسخ رابط الجوال للحافظة"))">نسخ الرابط</button>
+                                    <button type="button" class="btn-apple-primary" style="padding: 5px 12px; font-size: 11.5px;" @onclick="@(() => UseLanUrl(urlCopy))">اعتماد للدعوات</button>
+                                </div>
+                            </div>
+                        }
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الرابط المعتمد حالياً في الدعوات</span>
+                                <span class="row-desc font-mono dir-ltr">@PortalUrlInput</span>
+                            </div>
+                            <div class="row-control">
+                                <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => CopyText(PortalUrlInput, "تم نسخ رابط البوابة"))">نسخ</button>
+                                <button type="button" class="btn-apple-secondary btn-xs" @onclick="OpenWebPortalUrl">فتح بالمتصفح</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">دليل الوصول السريع</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">حساب الأدمن على البورتل</span>
+                                <span class="row-desc">نفس بوابة الويب تفتح لك لوحة المدير العام الكاملة من جوالك لإدارة العقود والمصاريف والشات والاعتمادات</span>
+                            </div>
+                            <span class="badge badge-blue">Admin Mobile</span>
+                        </div>
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">بوابة العميل الثابتة (HTML تقرير للواتساب)</span>
+                                <span class="row-desc">إذا أردت تصدير تقرير حالة سريع بدون حساب دخول</span>
+                            </div>
+                            <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => State.SetTab("ClientPortal"))">فتح مصدّر التقارير</button>
+                        </div>
+                    </div>
+                    break;
+            }
+        </div>
+    </main>
+</div>
+
+<!-- مودال ضبط كلمة المرور -->
+@if (ResetTargetProfile != null)
+{
+    <div class="modal-overlay" @onclick="@(() => ResetTargetProfile = null)">
+        <div class="modal-content" style="max-width:440px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h3 style="margin:0;">ضبط كلمة مرور: @ResetTargetProfile.FullName</h3>
+                <button class="btn btn-ghost btn-sm" @onclick="@(() => ResetTargetProfile = null)">✕</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
+                <div class="font-mono dir-ltr" style="font-size:12px; color:var(--text-muted);">@ResetTargetProfile.Email</div>
+                <div style="display:flex; gap:6px;">
+                    <input class="form-control dir-ltr font-mono" @bind="ResetNewPassword" placeholder="كلمة مرور جديدة (6+ أحرف)" />
+                    <button type="button" class="btn btn-secondary btn-sm" @onclick="RegenerateResetModalPassword">توليد</button>
+                </div>
+                <div style="display:flex; gap:8px; justify-content:flex-end;">
+                    <button class="btn btn-secondary" @onclick="@(() => ResetTargetProfile = null)">إلغاء</button>
+                    <button class="btn btn-primary" @onclick="ConfirmResetPassword">حفظ الكلمة الجديدة</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+<!-- مودال إنشاء / تعديل جروب فريق -->
+@if (ShowGroupModal)
+{
+    <div class="modal-overlay" @onclick="@(() => ShowGroupModal = false)">
+        <div class="modal-content" style="max-width:500px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <h3 style="margin:0;">@(EditingRoomId.HasValue ? "إدارة وتعديل جروب الفريق" : "إنشاء جروب فريق جديد")</h3>
+                <button class="btn btn-ghost btn-sm" @onclick="@(() => ShowGroupModal = false)">✕</button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
+                <input class="form-control" @bind="NewGroupTitle" placeholder="اسم المجموعة (مثلاً: فريق التصميم)" />
+                <div style="font-size:12px; color:var(--text-muted);">اختر أعضاء الفريق المشاركين في الجروب:</div>
+                <div style="max-height:200px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; padding:6px; background:rgba(15,23,42,0.03); border-radius:12px;">
+                    @foreach (var tp in CloudProfiles.Where(p => p.Role == "team_member" && p.IsActive))
+                    {
+                        var uid = tp.Id;
+                        <label style="display:flex; gap:8px; align-items:center; font-size:13px; padding:4px 6px; cursor:pointer;">
+                            <input type="checkbox" checked="@NewGroupMemberIds.Contains(uid)" @onchange="@(() => ToggleGroupMember(uid))" />
+                            <span>@tp.FullName <span class="font-mono dir-ltr" style="font-size:11px; color:var(--text-muted);">(@tp.Email)</span></span>
+                        </label>
+                    }
+                </div>
+                <div style="display:flex; gap:8px; justify-content:flex-end;">
+                    <button class="btn btn-secondary" @onclick="@(() => ShowGroupModal = false)">إلغاء</button>
+                    <button class="btn btn-primary" @onclick="SaveGroup">@(EditingRoomId.HasValue ? "حفظ التعديلات" : "إنشاء المجموعة")</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private string ActiveSection = "setup";
+    private string PortalUrlInput = "";
+    private string AdminEmailInput = "";
+    private string AdminPasswordInput = "";
+    private bool IsBusy = false;
+
+    private string BannerSuccess = "";
+    private string BannerError = "";
+
+    private CloudPortalStatusResult PortalStatus = new(true, true, 0);
+    private List<string> LocalLanUrls = new();
+
+    // Bootstrap first admin fields
+    private string BootstrapFullName = "";
+    private string BootstrapEmail = "";
+    private string BootstrapPassword = "";
+    private string BootstrapSecret = "";
+    private string NormalizedBootstrapEmail => SupabaseCloudService.NormalizeCustomPortalEmail(BootstrapEmail, "admin");
+
+    // Local & Cloud data
+    private List<Client> LocalClients = new();
+    private List<TeamMember> LocalMembers = new();
+    private List<CloudProfileDto> CloudProfiles = new();
+    private List<CloudAdvanceRequestDto> CloudAdvances = new();
+    private List<CloudChatRoomDto> CloudRooms = new();
+    private List<CloudChatMessageDto> RoomMessages = new();
+    private List<CloudExpenseDto> CloudExpenses = new();
+    private List<CloudSubscriptionDto> CloudSubscriptions = new();
+
+    // Provisioning
+    private string NewAccRole = "client";
+    private string SelectedEntityIdStr = "";
+    private string NewAccFullName = "";
+    private string NewAccEmail = "";
+    private string NewAccPassword = "";
+    private string NormalizedNewAccEmail => SupabaseCloudService.NormalizeCustomPortalEmail(NewAccEmail, NewAccRole);
+    private string LastCreatedSummary = "";
+    private string LastCreatedEmail = "";
+    private string LastCreatedPassword = "";
+    private string LastCreatedFullName = "";
+    private string LastCreatedRoleLabel = "";
+    private string LastCreatedPhone = "";
+
+    private string ProfileRoleFilter = "all";
+    private string ProfileSearch = "";
+
+    private CloudProfileDto? ResetTargetProfile;
+    private string ResetNewPassword = "";
+
+    // Chat & Groups
+    private bool ShowGroupModal = false;
+    private Guid? EditingRoomId;
+    private string NewGroupTitle = "";
+    private HashSet<Guid> NewGroupMemberIds = new();
+    private string RoomSearch = "";
+    private string SelectedRoomId = "";
+    private string ChatReplyDraft = "";
+    private bool _disposed = false;
+    private bool ConfirmSignOutCloud = false;
+    private Guid? ConfirmToggleAccountId = null;
+
+    private CloudChatRoomDto? ActiveRoom =>
+        Guid.TryParse(SelectedRoomId, out var rid) ? CloudRooms.FirstOrDefault(r => r.Id == rid) : null;
+
+    private List<CloudProfileDto> FilteredCloudProfiles => CloudProfiles
+        .Where(p => ProfileRoleFilter == "all" || p.Role == ProfileRoleFilter)
+        .Where(p => string.IsNullOrWhiteSpace(ProfileSearch) ||
+                    p.FullName.Contains(ProfileSearch.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    p.Email.Contains(ProfileSearch.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    private List<CloudChatRoomDto> FilteredCloudRooms => CloudRooms
+        .Where(r => string.IsNullOrWhiteSpace(RoomSearch) ||
+                    r.Title.Contains(RoomSearch.Trim(), StringComparison.OrdinalIgnoreCase))
+        .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        LocalLanUrls = SupabaseCloudService.GetLocalLanPortalUrls(5173);
+        PortalUrlInput = !string.IsNullOrWhiteSpace(CloudSvc.Config.WebPortalBaseUrl)
+            ? CloudSvc.Config.WebPortalBaseUrl
+            : "https://vivid-pulsee.netlify.app";
+
+        AdminEmailInput = string.IsNullOrWhiteSpace(CloudSvc.Config.AdminEmail)
+            ? State.Preferences.AdminEmail
+            : CloudSvc.Config.AdminEmail;
+
+        BootstrapFullName = string.IsNullOrWhiteSpace(State.Preferences.AdminGreetingName)
+            ? "المدير العام"
+            : State.Preferences.AdminGreetingName;
+        BootstrapEmail = string.IsNullOrWhiteSpace(CloudSvc.Config.AdminEmail)
+            ? State.Preferences.AdminEmail
+            : CloudSvc.Config.AdminEmail;
+
+        GeneratePassword();
+        GenerateBootstrapPassword();
+
+        LocalClients = await Db.Clients.OrderBy(c => c.FullName).ToListAsync();
+        LocalMembers = await Db.TeamMembers.OrderBy(m => m.FullName).ToListAsync();
+
+        ApplyPendingQuickActions();
+        PortalStatus = await CloudSvc.GetCloudPortalStatusAsync();
+
+        if (!PortalStatus.HasAdmin && ActiveSection == "setup")
+        {
+            BannerSuccess = "";
+        }
+
+        CloudSvc.OnCloudStateChanged += HandleCloudStateChanged;
+
+        if (!CloudSvc.IsConnected && CloudSvc.HasSavedSession)
+        {
+            await CloudSvc.TryRestoreSessionAsync();
+        }
+
+        if (CloudSvc.IsConnected)
+        {
+            await RefreshCloudData();
+        }
+
+        if (!_disposed)
+        {
+            StartLiveViewPolling();
+        }
+    }
+
+    private bool _isLoadingOnCloudEvent;
+
+    private void HandleCloudStateChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            if (CloudSvc.IsConnected && CloudProfiles.Count == 0 && !_isLoadingOnCloudEvent)
+            {
+                _isLoadingOnCloudEvent = true;
+                try { await RefreshCloudData(); }
+                finally { _isLoadingOnCloudEvent = false; }
+            }
+            StateHasChanged();
+        });
+    }
+
+    private CancellationTokenSource? _livePollCts;
+
+    private void StartLiveViewPolling()
+    {
+        if (_disposed) return;
+        _livePollCts?.Cancel();
+        _livePollCts?.Dispose();
+        _livePollCts = new CancellationTokenSource();
+        var token = _livePollCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+                while (!_disposed && !token.IsCancellationRequested && await timer.WaitForNextTickAsync(token))
+                {
+                    if (_disposed || token.IsCancellationRequested) break;
+                    if (!CloudSvc.IsConnected && CloudSvc.HasSavedSession)
+                    {
+                        await CloudSvc.TryRestoreSessionAsync();
+                    }
+                    if (!CloudSvc.IsConnected || _disposed) continue;
+
+                    await InvokeAsync(async () =>
+                    {
+                        if (_disposed) return;
+                        await RefreshCloudDataQuietAsync();
+                        if (ActiveSection == "messaging")
+                        {
+                            CloudSvc.MarkChatReadNow();
+                        }
+                        StateHasChanged();
+                    });
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
+    }
+
+    private async Task RefreshCloudDataQuietAsync()
+    {
+        if (!CloudSvc.IsConnected) return;
+        CloudRooms = await CloudSvc.GetChatRoomsAsync();
+        CloudAdvances = await CloudSvc.GetAdvanceRequestsAsync();
+        if (Guid.TryParse(SelectedRoomId, out var rid))
+        {
+            RoomMessages = await CloudSvc.GetRoomMessagesAsync(rid);
+        }
+        else if (CloudRooms.Count > 0)
+        {
+            SelectedRoomId = CloudRooms[0].Id.ToString();
+            RoomMessages = await CloudSvc.GetRoomMessagesAsync(CloudRooms[0].Id);
+        }
+    }
+
+    private async Task OpenMessagingSection()
+    {
+        ActiveSection = "messaging";
+        if (CloudSvc.IsConnected)
+        {
+            CloudSvc.MarkChatReadNow();
+            await RefreshCloudDataQuietAsync();
+            await ScrollChatToBottomAsync();
+        }
+    }
+
+    private async Task TogglePinChatMsg(CloudChatMessageDto msg)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.TogglePinMessageAsync(msg.Id, !msg.IsPinned, State.AdminGreetingName);
+            if (res.Success)
+            {
+                await RefreshCloudDataQuietAsync();
+                State.ShowNotification(res.Message);
+            }
+            else
+            {
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task OpenMessageAttachment(string? storagePath)
+    {
+        var url = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            await JS.InvokeVoidAsync("open", url, "_blank");
+        }
+        else
+        {
+            State.ShowNotification("تعذر فتح المرفق حالياً.", "warning");
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        CloudSvc.OnCloudStateChanged -= HandleCloudStateChanged;
+        _livePollCts?.Cancel();
+        _livePollCts?.Dispose();
+        _livePollCts = null;
+    }
+
+    private void ApplyPendingQuickActions()
+    {
+        var clientId = State.ConsumeQuickActionWithPrefix("ProvisionClient:");
+        if (!string.IsNullOrWhiteSpace(clientId))
+        {
+            ActiveSection = "accounts";
+            NewAccRole = "client";
+            SelectedEntityIdStr = clientId;
+            OnEntitySelected();
+            return;
+        }
+
+        var memberId = State.ConsumeQuickActionWithPrefix("ProvisionMember:");
+        if (!string.IsNullOrWhiteSpace(memberId))
+        {
+            ActiveSection = "accounts";
+            NewAccRole = "team_member";
+            SelectedEntityIdStr = memberId;
+            OnEntitySelected();
+            return;
+        }
+
+        if (State.ConsumeQuickAction("CloudAccounts") != null) ActiveSection = "accounts";
+        else if (State.ConsumeQuickAction("CloudChat") != null) ActiveSection = "messaging";
+        else if (State.ConsumeQuickAction("CloudAdvances") != null) ActiveSection = "advances";
+        else if (State.ConsumeQuickAction("CloudSetup") != null) ActiveSection = "setup";
+    }
+
+    private void ClearAlerts()
+    {
+        BannerSuccess = "";
+        BannerError = "";
+    }
+
+    private void SavePortalUrl()
+    {
+        ClearAlerts();
+        var clean = SupabaseCloudService.SanitizePortalUrl(PortalUrlInput);
+        if (string.IsNullOrWhiteSpace(clean))
+        {
+            BannerError = "الرابط غير صالح؛ يجب أن يبدأ بـ http:// أو https://";
+            State.ShowNotification(BannerError, "warning");
+            return;
+        }
+
+        PortalUrlInput = clean;
+        CloudSvc.Config.WebPortalBaseUrl = clean;
+        CloudSvc.SaveConfig(CloudSvc.Config);
+        BannerSuccess = $"تم اعتماد رابط البوابة: {clean}";
+        State.ShowNotification(BannerSuccess);
+    }
+
+    private void UseLanUrl(string url)
+    {
+        PortalUrlInput = url;
+        SavePortalUrl();
+    }
+
+    private async Task OpenWebPortalUrl()
+    {
+        var clean = SupabaseCloudService.SanitizePortalUrl(PortalUrlInput);
+        if (!string.IsNullOrWhiteSpace(clean))
+        {
+            await JS.InvokeVoidAsync("open", clean, "_blank");
+        }
+    }
+
+    private async Task RunBootstrapFirstAdmin()
+    {
+        ClearAlerts();
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.BootstrapFirstAdminAsync(BootstrapSecret, BootstrapEmail, BootstrapPassword, BootstrapFullName);
+            if (res.Success)
+            {
+                AdminEmailInput = res.NormalizedEmail ?? NormalizedBootstrapEmail;
+                BootstrapSecret = "";
+                BootstrapPassword = "";
+                PortalStatus = await CloudSvc.GetCloudPortalStatusAsync();
+                AuditSvc.LogEvent("CloudFirstAdminBootstrapped", State.AdminGreetingName, State.CurrentRole, $"تأسيس الأدمن السحابي الأول: {AdminEmailInput}", "Info");
+                BannerSuccess = res.Message;
+                State.ShowNotification(res.Message);
+                await RefreshCloudData();
+                ActiveSection = "accounts";
+            }
+            else
+            {
+                BannerError = res.Message;
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task SignInCloud()
+    {
+        ClearAlerts();
+        IsBusy = true;
+        try
+        {
+            var normalized = SupabaseCloudService.NormalizeCustomPortalEmail(AdminEmailInput, "admin");
+            var res = await CloudSvc.SignInAdminAsync(string.IsNullOrEmpty(normalized) ? AdminEmailInput : normalized, AdminPasswordInput);
+            AdminPasswordInput = "";
+            if (res.Success)
+            {
+                AuditSvc.LogEvent("CloudAdminLogin", State.AdminGreetingName, State.CurrentRole, $"اتصال سحابي: {res.Email}", "Info");
+                BannerSuccess = res.Message;
+                State.ShowNotification(res.Message);
+                await RefreshCloudData();
+            }
+            else
+            {
+                BannerError = res.Message;
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void SignOutCloud()
+    {
+        ConfirmSignOutCloud = false;
+        CloudSvc.SignOutCloud();
+        CloudProfiles.Clear();
+        CloudAdvances.Clear();
+        CloudRooms.Clear();
+        RoomMessages.Clear();
+        CloudExpenses.Clear();
+        CloudSubscriptions.Clear();
+        SelectedRoomId = "";
+        AdminPasswordInput = "";
+        BootstrapPassword = "";
+        BootstrapSecret = "";
+        ResetNewPassword = "";
+        ResetTargetProfile = null;
+        LastCreatedEmail = "";
+        LastCreatedPassword = "";
+        LastCreatedSummary = "";
+        ClearAlerts();
+        State.ShowNotification("تم فصل الجلسة السحابية.", "info");
+    }
+
+    private async Task RunFullSync()
+    {
+        ClearAlerts();
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.SyncWithCloudAsync(Db);
+            if (res.Success)
+            {
+                AuditSvc.LogEvent("CloudSync", State.AdminGreetingName, State.CurrentRole, res.Message, "Info");
+                BannerSuccess = res.Message;
+                State.ShowNotification(res.Message);
+                await RefreshCloudData();
+            }
+            else
+            {
+                BannerError = res.Message;
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task RefreshCloudData()
+    {
+        PortalStatus = await CloudSvc.GetCloudPortalStatusAsync();
+        if (!CloudSvc.IsConnected) return;
+
+        CloudProfiles = await CloudSvc.ListPortalProfilesAsync();
+        CloudAdvances = await CloudSvc.GetAdvanceRequestsAsync();
+        CloudRooms = await CloudSvc.GetChatRoomsAsync();
+        CloudExpenses = await CloudSvc.GetRecentCloudExpensesAsync();
+        CloudSubscriptions = await CloudSvc.GetRecentCloudSubscriptionsAsync();
+
+        if (!string.IsNullOrWhiteSpace(SelectedRoomId))
+        {
+            await LoadSelectedRoomMessages();
+        }
+        else if (CloudRooms.Count > 0)
+        {
+            SelectedRoomId = CloudRooms[0].Id.ToString();
+            await LoadSelectedRoomMessages();
+        }
+    }
+
+    private void SelectNewRole(string role)
+    {
+        NewAccRole = role;
+        SelectedEntityIdStr = "";
+        NewAccFullName = "";
+        NewAccEmail = "";
+    }
+
+    private void OnEntitySelected()
+    {
+        if (!Guid.TryParse(SelectedEntityIdStr, out var eid)) return;
+        if (NewAccRole == "client")
+        {
+            var c = LocalClients.FirstOrDefault(x => x.Id == eid);
+            if (c != null)
+            {
+                NewAccFullName = c.FullName;
+                NewAccEmail = string.IsNullOrWhiteSpace(c.Email)
+                    ? BuildSlugEmail(c.FullName, "client.agencyos.local")
+                    : c.Email;
+            }
+        }
+        else if (NewAccRole == "team_member")
+        {
+            var m = LocalMembers.FirstOrDefault(x => x.Id == eid);
+            if (m != null)
+            {
+                NewAccFullName = m.FullName;
+                NewAccEmail = string.IsNullOrWhiteSpace(m.Email)
+                    ? BuildSlugEmail(string.IsNullOrWhiteSpace(m.Username) ? m.FullName : m.Username, "team.agencyos.local")
+                    : m.Email;
+            }
+        }
+    }
+
+    private void SuggestEmailFromName()
+    {
+        var domain = NewAccRole switch
+        {
+            "admin" => "admin.agencyos.local",
+            "team_member" => "team.agencyos.local",
+            _ => "client.agencyos.local"
+        };
+        NewAccEmail = BuildSlugEmail(NewAccFullName, domain);
+    }
+
+    private void ApplyDomainPreset(string domain)
+    {
+        var localPart = NewAccEmail.Contains('@')
+            ? NewAccEmail.Split('@')[0].Trim().ToLowerInvariant()
+            : NewAccEmail.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(localPart))
+        {
+            NewAccEmail = BuildSlugEmail(NewAccFullName, domain);
+        }
+        else
+        {
+            NewAccEmail = $"{localPart}@{domain}";
+        }
+    }
+
+    private void GeneratePassword() => NewAccPassword = CreateStrongRandomPassword();
+    private void GenerateBootstrapPassword() => BootstrapPassword = CreateStrongRandomPassword();
+    private void RegenerateResetModalPassword() => ResetNewPassword = CreateStrongRandomPassword();
+
+    private static string CreateStrongRandomPassword()
+    {
+        const string chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$";
+        var buf = new char[12];
+        for (int i = 0; i < buf.Length; i++)
+        {
+            buf[i] = chars[System.Security.Cryptography.RandomNumberGenerator.GetInt32(chars.Length)];
+        }
+        return new string(buf);
+    }
+
+    private static string BuildSlugEmail(string name, string domain)
+    {
+        var ascii = new string((name ?? "").ToLowerInvariant().Where(char.IsAsciiLetterOrDigit).ToArray());
+        var slug = ascii.Length >= 2 ? ascii : $"user{System.Security.Cryptography.RandomNumberGenerator.GetInt32(1000, 9999)}";
+        return $"{slug}@{domain}";
+    }
+
+    private async Task ProvisionAccount()
+    {
+        ClearAlerts();
+        if (!CloudSvc.IsConnected)
+        {
+            BannerError = "يرجى الاتصال بحساب الأدمن السحابي أولاً.";
+            State.ShowNotification(BannerError, "warning");
+            return;
+        }
+        if (NewAccRole != "admin" && !Guid.TryParse(SelectedEntityIdStr, out _))
+        {
+            BannerError = "يرجى اختيار سجل العميل أو عضو الفريق لربط الحساب به.";
+            State.ShowNotification(BannerError, "warning");
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            Guid? linkedId = Guid.TryParse(SelectedEntityIdStr, out var parsed) ? parsed : null;
+            var res = await CloudSvc.ProvisionPortalUserAsync(NewAccEmail, NewAccPassword, NewAccFullName, NewAccRole, linkedId);
+            if (res.Success)
+            {
+                var finalEmail = string.IsNullOrWhiteSpace(res.NormalizedEmail) ? NormalizedNewAccEmail : res.NormalizedEmail;
+                LastCreatedEmail = finalEmail;
+                LastCreatedPassword = NewAccPassword;
+                LastCreatedFullName = NewAccFullName;
+                LastCreatedRoleLabel = NewAccRole == "admin" ? "أدمن" : NewAccRole == "client" ? "عميل" : "عضو فريق";
+                LastCreatedPhone = linkedId.HasValue
+                    ? (NewAccRole == "client"
+                        ? (LocalClients.FirstOrDefault(c => c.Id == linkedId.Value)?.Phone ?? "")
+                        : (LocalMembers.FirstOrDefault(m => m.Id == linkedId.Value)?.Phone ?? ""))
+                    : "";
+                LastCreatedSummary = $"{finalEmail} | {NewAccPassword}";
+
+                AuditSvc.LogEvent("PortalUserProvisioned", State.AdminGreetingName, State.CurrentRole, $"إنشاء حساب ويب ({NewAccRole}): {finalEmail}", "Warning");
+                BannerSuccess = res.Message;
+                State.ShowNotification(res.Message);
+                GeneratePassword();
+                await RefreshCloudData();
+            }
+            else
+            {
+                BannerError = res.Message;
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task CopyText(string text, string toastMsg)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return;
+        await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", text);
+        State.ShowNotification(toastMsg);
+    }
+
+    private async Task CopyProfileEmail(string email) => await CopyText(email, $"تم نسخ البريد: {email}");
+
+    private async Task CopyLastCredentials()
+    {
+        if (string.IsNullOrEmpty(LastCreatedSummary)) return;
+        var invite = SupabaseCloudService.BuildPortalInviteText(
+            LastCreatedFullName,
+            PortalUrlInput,
+            LastCreatedEmail,
+            LastCreatedPassword,
+            LastCreatedRoleLabel);
+        await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", invite);
+        State.ShowNotification("تم نسخ رسالة الدعوة وبيانات الدخول للحافظة");
+    }
+
+    private async Task SendLastInviteWhatsApp()
+    {
+        if (string.IsNullOrWhiteSpace(LastCreatedPhone)) return;
+        var invite = SupabaseCloudService.BuildPortalInviteText(
+            LastCreatedFullName,
+            PortalUrlInput,
+            LastCreatedEmail,
+            LastCreatedPassword,
+            LastCreatedRoleLabel);
+        var url = WhatsAppService.CreateWhatsAppUrl(LastCreatedPhone, invite);
+        await JS.InvokeVoidAsync("open", url, "_blank");
+    }
+
+    private void OpenResetModal(CloudProfileDto p)
+    {
+        ResetTargetProfile = p;
+        ResetNewPassword = CreateStrongRandomPassword();
+    }
+
+    private async Task ConfirmResetPassword()
+    {
+        if (ResetTargetProfile == null) return;
+        var res = await CloudSvc.ResetPortalPasswordAsync(ResetTargetProfile.Id, ResetNewPassword);
+        if (res.Success)
+        {
+            AuditSvc.LogEvent("PortalPasswordReset", State.AdminGreetingName, State.CurrentRole, $"تغيير كلمة سر: {ResetTargetProfile.Email}", "Warning");
+            ResetTargetProfile = null;
+            State.ShowNotification(res.Message);
+        }
+        else
+        {
+            State.ShowNotification(res.Message, "warning");
+        }
+    }
+
+    private bool CanToggleCloudProfile(CloudProfileDto p)
+    {
+        if (p.Id == CloudSvc.AuthenticatedUserId) return false;
+        if (string.Equals(p.Role, "admin", StringComparison.OrdinalIgnoreCase) && p.IsActive)
+        {
+            var activeAdmins = CloudProfiles.Count(x => string.Equals(x.Role, "admin", StringComparison.OrdinalIgnoreCase) && x.IsActive);
+            if (activeAdmins <= 1) return false;
+        }
+        return true;
+    }
+
+    private async Task ToggleAccount(CloudProfileDto p)
+    {
+        if (IsBusy) return;
+        ConfirmToggleAccountId = null;
+        if (!CanToggleCloudProfile(p))
+        {
+            State.ShowNotification("لا يمكن تعطيل حسابك الحالي أو آخر مدير نشط في المنظومة السحابية.", "warning");
+            return;
+        }
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.TogglePortalUserActiveAsync(p.Id, !p.IsActive);
+            if (res.Success)
+            {
+                State.ShowNotification(res.Message);
+                await RefreshCloudData();
+            }
+            else
+            {
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task ReviewAdvance(CloudAdvanceRequestDto req, bool approve)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.ReviewAdvanceRequestAsync(
+                req.Id,
+                approve,
+                approve ? "موافق ومصروف من الإدارة" : "مرفوض",
+                Db,
+                req);
+
+            if (res.Success)
+            {
+                State.ShowNotification(res.Message);
+                await RefreshCloudData();
+            }
+            else
+            {
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task SelectRoom(Guid roomId)
+    {
+        SelectedRoomId = roomId.ToString();
+        await LoadSelectedRoomMessages();
+    }
+
+    private async Task LoadSelectedRoomMessages()
+    {
+        RoomMessages.Clear();
+        if (Guid.TryParse(SelectedRoomId, out var rid))
+        {
+            RoomMessages = await CloudSvc.GetRoomMessagesAsync(rid);
+            await ScrollChatToBottomAsync();
+        }
+    }
+
+    private async Task HandleChatKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey && !IsBusy)
+        {
+            await SendQuickReply();
+        }
+    }
+
+    private async Task ScrollChatToBottomAsync()
+    {
+        try
+        {
+            await Task.Yield();
+            await JS.InvokeVoidAsync("agencyInterop.scrollToBottom", "cloud-admin-chat-scroll");
+        }
+        catch { }
+    }
+
+    private async Task SendQuickReply()
+    {
+        if (IsBusy) return;
+        if (!Guid.TryParse(SelectedRoomId, out var rid) || string.IsNullOrWhiteSpace(ChatReplyDraft)) return;
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.SendAdminMessageAsync(rid, ChatReplyDraft, State.AdminGreetingName);
+            if (res.Success)
+            {
+                ChatReplyDraft = "";
+                await LoadSelectedRoomMessages();
+            }
+            else
+            {
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void OpenCreateGroupModal()
+    {
+        EditingRoomId = null;
+        NewGroupTitle = "";
+        NewGroupMemberIds.Clear();
+        ShowGroupModal = true;
+    }
+
+    private async Task OpenEditGroupModal(CloudChatRoomDto room)
+    {
+        EditingRoomId = room.Id;
+        NewGroupTitle = room.Title;
+        var currentMembers = await CloudSvc.GetChatRoomMembersAsync(room.Id);
+        NewGroupMemberIds = currentMembers.Select(m => m.UserId).ToHashSet();
+        ShowGroupModal = true;
+    }
+
+    private void ToggleGroupMember(Guid id)
+    {
+        if (!NewGroupMemberIds.Remove(id)) NewGroupMemberIds.Add(id);
+    }
+
+    private async Task SaveGroup()
+    {
+        if (string.IsNullOrWhiteSpace(NewGroupTitle)) return;
+
+        CloudActionResult res;
+        if (EditingRoomId.HasValue)
+        {
+            res = await CloudSvc.UpdateTeamGroupMembersAsync(EditingRoomId.Value, NewGroupTitle, NewGroupMemberIds);
+        }
+        else
+        {
+            res = await CloudSvc.CreateTeamGroupAsync(NewGroupTitle, null, NewGroupMemberIds);
+        }
+
+        if (res.Success)
+        {
+            ShowGroupModal = false;
+            NewGroupTitle = "";
+            EditingRoomId = null;
+            NewGroupMemberIds.Clear();
+            State.ShowNotification(res.Message);
+            await RefreshCloudData();
+        }
+        else
+        {
+            State.ShowNotification(res.Message, "warning");
+        }
+    }
+}

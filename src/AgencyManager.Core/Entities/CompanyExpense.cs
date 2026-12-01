@@ -16,5 +16,6 @@ public class CompanyExpense
     public DateTime ExpenseDate { get; set; } = DateTime.Now;
     public PaymentMethod PaymentMethod { get; set; } = PaymentMethod.Cash;
     public string ReceiptReferenceOrNote { get; set; } = string.Empty;
+    public Guid? AdvanceRequestId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 }

@@ -1,11 +1,15 @@
+using System.Security.Cryptography;
 using AgencyManager.Core.Enums;
 
 namespace AgencyManager.Core.Entities;
 
 public class Contract
 {
+    public static string GenerateSecureTrackingToken() =>
+        Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+
     public Guid Id { get; set; } = Guid.NewGuid();
-    public string ContractNumber { get; set; } = $"CNT-{DateTime.Now:yyyyMMdd}-{new Random().Next(100, 999)}";
+    public string ContractNumber { get; set; } = $"CNT-{DateTime.Now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..5].ToUpperInvariant()}";
     public string Title { get; set; } = string.Empty;
     public Guid ClientId { get; set; }
     public Client? Client { get; set; }
@@ -14,6 +18,9 @@ public class Contract
     public DateTime StartDate { get; set; } = DateTime.Now;
     public DateTime DeliveryDeadline { get; set; } = DateTime.Now.AddDays(30);
     public ContractStatus Status { get; set; } = ContractStatus.Draft;
+    public bool IsRetainer { get; set; } = false;
+    public int BillingDay { get; set; } = 1;
+    public DateTime? NextBillingDate { get; set; }
 
     // بنود ونطاق المشروع
     public string ProjectScope { get; set; } = string.Empty;
@@ -21,33 +28,35 @@ public class Contract
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
-    public string TrackingToken { get; set; } = Guid.NewGuid().ToString("N")[..8];
+    public string TrackingToken { get; set; } = GenerateSecureTrackingToken();
     public ICollection<ContractItem> Items { get; set; } = new List<ContractItem>();
     public ICollection<PaymentRecord> Payments { get; set; } = new List<PaymentRecord>();
     public ICollection<TaskItem> GeneratedTasks { get; set; } = new List<TaskItem>();
     public ICollection<BankCheck> Checks { get; set; } = new List<BankCheck>();
 
-    public decimal TotalPaid => Payments?.Where(p => p.IsConfirmed).Sum(p => p.Amount) ?? 0;
-    public decimal RemainingBalance => TotalAmount - TotalPaid;
+    public decimal EffectiveTotalAmount => Status == ContractStatus.Cancelled ? 0m : Math.Max(0m, TotalAmount);
+    public decimal TotalPaid => Payments?.Where(p => p.IsConfirmed && p.Amount > 0m && (ClientId == Guid.Empty || p.ClientId == ClientId)).Sum(p => p.Amount) ?? 0m;
+    public decimal RemainingBalance => Status == ContractStatus.Cancelled ? 0m : Math.Round(Math.Max(0m, EffectiveTotalAmount - TotalPaid), 2, MidpointRounding.AwayFromZero);
 
     // محرك حساب التكلفة وصافي الأرباح الفعلية للمشروع بالشيكل ₪
-    public decimal ActualLaborCost => GeneratedTasks?.Sum(t => t.ActualHoursSpent * (t.AssignedToUser?.HourlyRate ?? 45m)) ?? 0;
-    public decimal ActualNetProfit => TotalAmount - ActualLaborCost;
-    public decimal ProfitMarginPercentage => TotalAmount > 0 ? Math.Round((ActualNetProfit / TotalAmount) * 100m, 1) : 0;
+    public decimal ActualLaborCost => GeneratedTasks?.Sum(t => t.ActualHoursSpent * (t.AssignedToUser?.HourlyRate ?? 50m)) ?? 0;
+    public decimal ActualNetProfit => EffectiveTotalAmount - ActualLaborCost;
+    public decimal ProfitMarginPercentage => EffectiveTotalAmount > 0 ? Math.Round((ActualNetProfit / EffectiveTotalAmount) * 100m, 1, MidpointRounding.AwayFromZero) : 0;
 
     public int ProgressPercentage
     {
         get
         {
+            if (Status == ContractStatus.Cancelled) return 0;
             if (Status == ContractStatus.Completed) return 100;
             if (GeneratedTasks != null && GeneratedTasks.Count > 0)
             {
                 var completed = GeneratedTasks.Count(t => t.Status == TaskItemStatus.Completed);
                 return (int)Math.Round((double)completed / GeneratedTasks.Count * 100);
             }
-            if (TotalAmount > 0 && TotalPaid > 0)
+            if (EffectiveTotalAmount > 0 && TotalPaid > 0)
             {
-                return (int)Math.Min(100, Math.Round((TotalPaid / TotalAmount) * 100));
+                return (int)Math.Min(100, Math.Round((TotalPaid / EffectiveTotalAmount) * 100));
             }
             return Status == ContractStatus.Active ? 40 : 15;
         }

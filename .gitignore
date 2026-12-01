@@ -41,3 +41,15 @@ appsettings.*.local.json
 *.local.json
 secrets.json
 .env
+.env.*
+!.env.example
+
+## Build Releases, Caches & Local Encrypted Stores
+release/
+dist/
+*.agb
+*.agbp
+*.dpapi
+master_security.key
+*.tsbuildinfo
+supabase/.temp/

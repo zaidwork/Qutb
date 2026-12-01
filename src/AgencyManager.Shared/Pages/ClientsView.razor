@@ -1,234 +1,569 @@
+@using AgencyManager.Core.Services
 @inject AppDbContext Db
 @inject AppState State
+@inject PdfReportService PdfSvc
+@inject AgencyDynamicExtensionService ExtSvc
+@inject DynamicExtensionNotifier ExtNotifier
 @inject IJSRuntime JS
+@implements IDisposable
 
+<!-- شريط إحصائيات العملاء والذمم المالية بنظام أبل (Apple KPI Summary Grid) -->
+<div class="kpi-grid">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => SetFilterMode("all"))">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي العملاء والشركات</div>
+            <div class="kpi-value blue">@Clients.Count</div>
+            <div class="kpi-subtext">
+                <span>@ClientsWithDebtCount عملاء عليهم مستحقات جارية</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي حجم التعاملات التعاقدية</div>
+            <div class="kpi-value">@CurrencyHelper.FormatIls(TotalDealsAmount)</div>
+            <div class="kpi-subtext">
+                <span>القيمة الكلية لجميع عقود الوكالة</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge gray">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="1" x2="12" y2="23"></line>
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => SetFilterMode("settled"))">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي المقبوضات المحصلة</div>
+            <div class="kpi-value" style="color: var(--status-success);">@CurrencyHelper.FormatIls(TotalCollectedAmount)</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--status-success); font-weight: 700;">@CollectionPercentage% نسبة التحصيل الإجمالية</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge green">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => SetFilterMode("debt"))">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي الديون والذمم المعلقة</div>
+            <div class="kpi-value yellow">@CurrencyHelper.FormatIls(TotalOutstandingDebt)</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--accent-yellow-dark); font-weight: 700;">أرصدة بانتظار التحصيل والسداد</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge yellow">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+        </div>
+    </div>
+</div>
+
+<!-- بطاقة دفتر حسابات العملاء الرئيسية على نمط أبل -->
 <div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 12px;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <div class="modal-icon-squircle" style="width: 34px; height: 34px; border-radius: 10px;">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
                     <circle cx="9" cy="7" r="4"></circle>
                     <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
                     <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
                 </svg>
-                <h3 style="margin: 0;">دفتر حسابات العملاء والذمم المالية</h3>
             </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                متابعة أرصدة العملاء، قيمة المشاريع، المدفوعات المسجلة، والمتبقي المستحق بالشيكل ₪
-            </p>
+            <div>
+                <h3 style="margin: 0;">دفتر حسابات العملاء والذمم المالية</h3>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                    متابعة أرصدة العملاء، العقود، المدفوعات المسجلة، وسندات الواتساب بالشيكل ₪
+                </p>
+            </div>
         </div>
-        <div style="display: flex; gap: 8px;">
-            <button class="btn btn-secondary btn-sm" @onclick="OpenNewClientModal">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19"></line>
-                    <line x1="5" y1="12" x2="19" y2="12"></line>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button class="apple-btn-pill" data-zaid-open="add-client" style="background: rgba(255,255,255,0.8); border: 1px solid rgba(203,213,225,0.8); color: var(--text-primary);" @onclick="OpenNewClientModal">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                    <line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line>
                 </svg>
                 <span>إضافة عميل</span>
             </button>
-            <button class="btn btn-primary btn-sm" @onclick="OpenNewPaymentModal">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="2" y="5" width="20" height="14" rx="2"></rect>
-                    <line x1="2" y1="10" x2="22" y2="10"></line>
+            <button class="apple-btn-pill primary" data-zaid-open="add-payment" @onclick="OpenNewPaymentModal">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line>
                 </svg>
                 <span>تسجيل سند قبض</span>
             </button>
         </div>
     </div>
 
-    <!-- جدول ملخص العملاء والديون -->
+    <!-- شريط تصفية وبحث على نمط كبسولات أبل -->
+    <div class="filter-toolbar">
+        <div class="filter-segments">
+            <button class="btn btn-sm @(SelectedFilterMode == "all" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetFilterMode("all"))">
+                جميع العملاء (@Clients.Count)
+            </button>
+            <button class="btn btn-sm @(SelectedFilterMode == "debt" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetFilterMode("debt"))">
+                عليهم مستحقات (@ClientsWithDebtCount)
+            </button>
+            <button class="btn btn-sm @(SelectedFilterMode == "settled" ? "btn-primary" : "btn-secondary")" @onclick="@(() => SetFilterMode("settled"))">
+                مسددين بالكامل (@Clients.Count(c => _ledger.GetClient(c.Id).OutstandingDebt <= 0m))
+            </button>
+        </div>
+
+        <div class="apple-toolbar-search">
+            <span class="search-svg">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            </span>
+            <input type="text" placeholder="بحث بالاسم، الشركة، أو الهاتف..." data-zaid-search="clients" @bind="SearchText" @bind:event="oninput" />
+            @if (!string.IsNullOrEmpty(SearchText))
+            {
+                <button type="button" class="clear-btn" @onclick="@(() => SearchText = string.Empty)">✕</button>
+            }
+        </div>
+    </div>
+
+    <!-- جدول العملاء الأنيق بنظام أبل -->
     <div class="data-table-container">
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>اسم العميل والشركة</th>
+                    <th style="min-width: 220px;">العميل والشركة</th>
                     <th>معلومات الاتصال</th>
-                    <th>إجمالي قيمة العقود (₪)</th>
-                    <th>المدفوع حتى اللحظة (₪)</th>
+                    <th>إجمالي التعاملات (₪)</th>
+                    <th>المسدد حتى اللحظة (₪)</th>
                     <th>المتبقي المستحق (₪)</th>
-                    <th>حالة الحساب</th>
-                    <th style="min-width: 110px;">الإجراء</th>
+                    <th>نسبة السداد</th>
+                    <th style="min-width: 170px;">الإجراءات السريعة</th>
                 </tr>
             </thead>
             <tbody>
-                @foreach (var client in Clients)
+                @if (FilteredClients.Count == 0)
                 {
-                    var isSettled = client.BalanceDue <= 0;
+                    <tr>
+                        <td colspan="7" style="text-align: center; padding: 40px; color: var(--text-muted);">
+                            لا يوجد عملاء مطابقون لخيارات البحث أو التصفية الحالية
+                        </td>
+                    </tr>
+                }
+                @foreach (var client in FilteredClients.Take(ClientsDisplayLimit))
+                {
+                    var cSum = _ledger.GetClient(client.Id);
+                    var isSettled = cSum.OutstandingDebt <= 0m;
+                    var paidRatio = cSum.TotalAgreedDeals > 0m
+                        ? (int)Math.Min(100, Math.Round((cSum.TotalPaid / cSum.TotalAgreedDeals) * 100m, MidpointRounding.AwayFromZero))
+                        : (cSum.TotalPaid > 0m ? 100 : 0);
+
                     <tr>
                         <td>
-                            <strong style="font-size: 13.5px; color: var(--text-primary);">@client.FullName</strong>
-                            <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
-                                @client.CompanyName
+                            <div style="display: flex; align-items: center; gap: 10px;">
+                                <div class="client-avatar-squircle" style="@GetAvatarGradient(client.FullName)">
+                                    <span>@(string.IsNullOrWhiteSpace(client.FullName) ? "ع" : client.FullName.Substring(0, 1))</span>
+                                </div>
+                                <div>
+                                    <strong style="font-size: 13.5px; color: var(--text-primary); display: block;">@client.FullName</strong>
+                                    <span style="font-size: 11.5px; color: var(--text-muted);">
+                                        @(string.IsNullOrWhiteSpace(client.CompanyName) ? "عميل مستقل" : client.CompanyName)
+                                    </span>
+                                    @if (ClientCustomValues.TryGetValue(client.Id, out var cVals) && ClientCustomFields.Any(f => f.ShowInCard && cVals.TryGetValue(f.Key, out var cv) && !string.IsNullOrWhiteSpace(cv)))
+                                    {
+                                        <div style="display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px;">
+                                            @foreach (var cf in ClientCustomFields.Where(f => f.ShowInCard))
+                                            {
+                                                if (cVals.TryGetValue(cf.Key, out var cv) && !string.IsNullOrWhiteSpace(cv))
+                                                {
+                                                    <span class="badge badge-blue" style="font-size: 10px;">@cf.Label: @cv</span>
+                                                }
+                                            }
+                                        </div>
+                                    }
+                                </div>
                             </div>
                         </td>
                         <td>
-                            <div class="dir-ltr font-mono" style="font-size: 12px; color: var(--text-secondary);">@client.Phone</div>
-                            <div class="dir-ltr font-mono" style="font-size: 11px; color: var(--text-muted);">@client.Email</div>
+                            <div style="display: flex; flex-direction: column; gap: 2px;">
+                                @if (!string.IsNullOrWhiteSpace(client.Phone))
+                                {
+                                    <div class="dir-ltr font-mono" style="font-size: 12px; color: var(--primary-blue); display: flex; align-items: center; gap: 4px;">
+                                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+                                        </svg>
+                                        <span>@client.Phone</span>
+                                    </div>
+                                }
+                                @if (!string.IsNullOrWhiteSpace(client.Email))
+                                {
+                                    <div class="dir-ltr font-mono" style="font-size: 11px; color: var(--text-muted);">@client.Email</div>
+                                }
+                            </div>
                         </td>
                         <td>
-                            <strong style="font-size: 13.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(client.TotalAgreedDeals)</strong>
-                            <div style="font-size: 10.5px; color: var(--text-muted);">@client.Contracts.Count عقود</div>
+                            <strong style="font-size: 13.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(cSum.TotalAgreedDeals)</strong>
+                            <div style="font-size: 10.5px; color: var(--text-muted);">@cSum.NonCancelledContractsCount عقود سارية</div>
                         </td>
-                        <td style="color: var(--status-success); font-weight: 700; font-size: 13.5px;">
-                            <span class="dir-ltr font-mono">@CurrencyHelper.FormatIls(client.TotalPaid)</span>
-                            <div style="font-size: 10.5px; color: var(--text-muted);">@client.Payments.Count دفعات</div>
+                        <td>
+                            <strong style="color: var(--status-success); font-size: 13.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(cSum.TotalPaid)</strong>
+                            <div style="font-size: 10.5px; color: var(--text-muted);">@client.Payments.Count(p => p.IsConfirmed) دفعات مؤكدة</div>
                         </td>
                         <td>
                             @if (!isSettled)
                             {
-                                <span class="badge badge-yellow" style="font-size: 12px; font-weight: 800;">
-                                    @CurrencyHelper.FormatIls(client.BalanceDue)
-                                </span>
+                                <span class="badge badge-yellow" style="font-size: 12px; font-weight: 800;">@CurrencyHelper.FormatIls(cSum.OutstandingDebt)</span>
+                            }
+                            else if (cSum.AdvanceCredit > 0m)
+                            {
+                                <span class="badge badge-blue" style="font-size: 11.5px;">رصيد دائن: @CurrencyHelper.FormatIls(cSum.AdvanceCredit)</span>
                             }
                             else
                             {
-                                <span class="badge badge-green" style="font-size: 11.5px;">
-                                    مسدد بالكامل (0 ₪)
-                                </span>
+                                <span class="badge badge-green" style="font-size: 11.5px;">مسدد بالكامل (0 ₪)</span>
                             }
                         </td>
                         <td>
-                            @if (!isSettled)
-                            {
-                                <span style="color: var(--accent-yellow-dark); font-weight: 700; font-size: 11.5px;">رصيد معلق</span>
-                            }
-                            else
-                            {
-                                <span style="color: var(--status-success); font-weight: 700; font-size: 11.5px;">لا توجد ديون</span>
-                            }
+                            <div style="display: flex; flex-direction: column; gap: 4px; min-width: 100px;">
+                                <div style="display: flex; justify-content: space-between; font-size: 11px; font-weight: 700;">
+                                    <span style="color: var(--text-muted);">@paidRatio%</span>
+                                    <span style="color: @(isSettled ? "var(--status-success)" : "var(--accent-yellow-dark)");">
+                                        @(isSettled ? "مكتمل" : "متبقي")
+                                    </span>
+                                </div>
+                                <div class="progress-track" style="height: 5px;">
+                                    <div class="progress-fill @(isSettled ? "green" : "")" style="width: @paidRatio%;"></div>
+                                </div>
+                            </div>
                         </td>
                         <td>
-                            <!-- زر هادئ متزن يراعي حالة الحساب -->
-                            <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenPaymentForClient(client))">
-                                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                                    <line x1="12" y1="5" x2="12" y2="19"></line>
-                                    <line x1="5" y1="12" x2="19" y2="12"></line>
-                                </svg>
-                                <span>@(isSettled ? "سند إضافي" : "سند قبض")</span>
-                            </button>
+                            <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+                                <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenPaymentForClient(client))">
+                                    <span>+ سند قبض</span>
+                                </button>
+                                <button class="btn btn-ghost btn-xs" @onclick="@(() => OpenClientStatement(client))">
+                                    <span>كشف حساب</span>
+                                </button>
+                                <button class="btn btn-ghost btn-xs" title="تعديل بيانات العميل" @onclick="@(() => OpenEditClientModal(client))">
+                                    <span>تعديل</span>
+                                </button>
+                                @if (ConfirmDeleteClientId == client.Id)
+                                {
+                                    <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteClient(client))">تأكيد الحذف</button>
+                                    <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteClientId = null)">إلغاء</button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-danger-ghost btn-xs" title="حذف العميل" @onclick="@(() => ConfirmDeleteClientId = client.Id)">حذف</button>
+                                }
+                                @if (State.CanAccessTab("CloudAdmin"))
+                                {
+                                    <button class="btn btn-secondary btn-xs" style="color: var(--primary-blue); border-color: var(--primary-blue-border);" @onclick="@(() => State.NavigateWithQuickAction("CloudAdmin", $"ProvisionClient:{client.Id}"))">
+                                        <span>حساب بوابة</span>
+                                    </button>
+                                }
+                            </div>
                         </td>
                     </tr>
                 }
             </tbody>
         </table>
     </div>
+    @if (FilteredClients.Count > ClientsDisplayLimit)
+    {
+        <div style="display: flex; justify-content: center; padding: 12px;">
+            <button class="btn btn-secondary btn-sm" @onclick="@(() => ClientsDisplayLimit += 100)">
+                عرض المزيد (@(FilteredClients.Count - ClientsDisplayLimit) عميل إضافي)
+            </button>
+        </div>
+    }
 </div>
 
-<!-- سجل آخر سندات القبض والدفعات -->
+<!-- جدول سجل آخر سندات القبض والدفعات المسجلة -->
 <div class="content-card">
     <div class="card-header-bar">
         <div style="display: flex; align-items: center; gap: 12px;">
             <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-blue)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                     <polyline points="14 2 14 8 20 8"></polyline>
                 </svg>
                 <h3 style="margin: 0;">آخر سندات القبض والدفعات المسجلة</h3>
             </div>
-            <span class="badge badge-gray" style="font-weight: 700;">
-                إجمالي المقبوضات: @CurrencyHelper.FormatIls(Payments.Sum(p => p.Amount))
+            <span class="badge badge-gray font-mono dir-ltr" style="font-weight: 700;">
+                إجمالي السندات المؤكدة: @CurrencyHelper.FormatIls(TotalCollectedAmount)
             </span>
         </div>
-        <button class="btn btn-secondary btn-sm" @onclick="OpenNewPaymentModal">
-            + سند جديد
-        </button>
+        <button class="btn btn-secondary btn-sm" @onclick="OpenNewPaymentModal">+ سند قبض جديد</button>
     </div>
     <div class="data-table-container">
         <table class="data-table">
             <thead>
                 <tr>
                     <th>تاريخ الدفعة</th>
-                    <th>العميل</th>
-                    <th>المبلغ المدفوع (₪)</th>
+                    <th>العميل الدافع</th>
+                    <th>المبلغ المستلم (₪)</th>
                     <th>طريقة الدفع</th>
-                    <th>الرقم المرجعي (شيك / إشعار)</th>
-                    <th>ملاحظات</th>
+                    <th>الرقم المرجعي</th>
+                    <th>بيان السند</th>
                     <th>الحالة</th>
                     <th>إشعار واتساب</th>
                 </tr>
             </thead>
             <tbody>
+                @if (Payments.Count == 0)
+                {
+                    <tr>
+                        <td colspan="8" style="text-align: center; padding: 30px; color: var(--text-muted);">
+                            لا توجد سندات قبض مسجلة حتى الآن
+                        </td>
+                    </tr>
+                }
                 @foreach (var payment in Payments)
                 {
                     <tr>
-                        <td>
-                            <span class="dir-ltr font-mono" style="font-size: 12px;">@payment.PaymentDate.ToString("yyyy/MM/dd")</span>
-                        </td>
+                        <td><span class="dir-ltr font-mono" style="font-size: 12px;">@payment.PaymentDate.ToString("yyyy/MM/dd")</span></td>
                         <td>
                             <strong>@(payment.Client?.FullName ?? "-")</strong>
                             <div style="font-size: 10.5px; color: var(--text-muted);">@(payment.Client?.CompanyName)</div>
                         </td>
+                        <td><strong style="color: var(--status-success); font-size: 13.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(payment.Amount)</strong></td>
+                        <td><span class="badge badge-gray">@payment.Method.ToArabic()</span></td>
                         <td>
-                            <strong style="color: var(--primary-blue); font-size: 13.5px;" class="dir-ltr font-mono">
-                                @CurrencyHelper.FormatIls(payment.Amount)
-                            </strong>
-                        </td>
-                        <td>
-                            <span class="badge badge-gray">
-                                @payment.Method.ToArabic()
-                            </span>
-                        </td>
-                        <td>
-                            <span class="dir-ltr font-mono" style="font-size: 11.5px; background: var(--bg-surface); padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border-color);">
+                            <span class="dir-ltr font-mono" style="font-size: 11.5px; background: rgba(0, 0, 0, 0.04); padding: 2px 6px; border-radius: 6px; border: 1px solid var(--border-color);">
                                 @(string.IsNullOrEmpty(payment.ReferenceNumber) ? "-" : payment.ReferenceNumber)
                             </span>
                         </td>
-                        <td style="font-size: 12px; color: var(--text-muted);">
-                            @(string.IsNullOrEmpty(payment.Notes) ? "-" : payment.Notes)
+                        <td style="font-size: 12px; color: var(--text-muted);">@(string.IsNullOrEmpty(payment.Notes) ? "-" : payment.Notes)</td>
+                        <td>
+                            @if (payment.IsConfirmed)
+                            {
+                                <span class="badge badge-green">
+                                    <span class="live-dot-green" style="width: 6px; height: 6px; box-shadow: none;"></span>
+                                    <span>مؤكد ومقيد</span>
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="badge badge-gray">ملغي / مرتجع</span>
+                            }
                         </td>
                         <td>
-                            <span class="badge badge-green">مؤكدة</span>
-                        </td>
-                        <td>
-                            <button class="btn btn-secondary btn-xs" style="color: var(--status-success); border-color: rgba(22, 163, 74, 0.3);" title="إرسال إشعار استلام دفعة عبر واتساب" @onclick="@(() => SendWhatsAppReceipt(payment))">
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
-                                </svg>
-                                <span>واتساب</span>
-                            </button>
+                            <div style="display:flex; gap:4px; flex-wrap:wrap; align-items:center;">
+                                <button class="btn btn-secondary btn-xs" style="color: #059669; border-color: rgba(5, 150, 105, 0.25);" @onclick="@(() => SendWhatsAppReceipt(payment))">
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+                                    <span>واتساب</span>
+                                </button>
+                                <button class="btn btn-secondary btn-xs" @onclick="@(() => ExportInvoicePdf(payment))">
+                                    <span>PDF ضريبي</span>
+                                </button>
+                                <button class="btn btn-ghost btn-xs" @onclick="@(() => OpenEditPaymentModal(payment))">تعديل</button>
+                                @if (ConfirmDeletePaymentId == payment.Id)
+                                {
+                                    <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeletePayment(payment))">تأكيد</button>
+                                    <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeletePaymentId = null)">إلغاء</button>
+                                }
+                                else
+                                {
+                                    <button class="btn btn-danger-ghost btn-xs" @onclick="@(() => ConfirmDeletePaymentId = payment.Id)">حذف</button>
+                                }
+                            </div>
                         </td>
                     </tr>
                 }
             </tbody>
         </table>
     </div>
+    @if (TotalPaymentsCount > Payments.Count)
+    {
+        <div style="display: flex; justify-content: center; padding: 12px;">
+            <button class="btn btn-secondary btn-sm" @onclick="LoadMorePaymentsAsync">
+                عرض المزيد من الدفعات (@Payments.Count / @TotalPaymentsCount)
+            </button>
+        </div>
+    }
 </div>
+
+<!-- مودال كشف حساب العميل التفصيلي بنظام أبل -->
+@if (ShowStatementModal && SelectedClientForStatement != null)
+{
+    <div class="modal-overlay" @onclick="CloseModals">
+        <div class="modal-content" style="max-width: 780px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                    <div class="client-avatar-squircle" style="@GetAvatarGradient(SelectedClientForStatement.FullName)">
+                        <span>@(string.IsNullOrWhiteSpace(SelectedClientForStatement.FullName) ? "ع" : SelectedClientForStatement.FullName.Substring(0, 1))</span>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0; font-size: 17px;">كشف حساب: @SelectedClientForStatement.FullName</h3>
+                        <p class="modal-subtitle">
+                            @(SelectedClientForStatement.CompanyName) • @(SelectedClientForStatement.Phone)
+                        </p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" @onclick="CloseModals">✕</button>
+            </div>
+
+            @{
+                var stmtSum = _ledger.GetClient(SelectedClientForStatement.Id);
+            }
+            <div class="statement-summary-boxes" style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0;">
+                <div class="stat-mini-card">
+                    <span class="lbl">إجمالي قيمة العقود السارية</span>
+                    <strong class="val dir-ltr font-mono">@CurrencyHelper.FormatIls(stmtSum.TotalAgreedDeals)</strong>
+                </div>
+                <div class="stat-mini-card">
+                    <span class="lbl">إجمالي المسدد المؤكد</span>
+                    <strong class="val dir-ltr font-mono" style="color: var(--status-success);">@CurrencyHelper.FormatIls(stmtSum.TotalPaid)</strong>
+                </div>
+                <div class="stat-mini-card">
+                    <span class="lbl">@(stmtSum.AdvanceCredit > 0m ? "رصيد دائن / فائض" : "الرصيد المتبقي المستحق")</span>
+                    <strong class="val dir-ltr font-mono" style="color: @(stmtSum.OutstandingDebt > 0m ? "var(--status-danger)" : "var(--status-success)");">
+                        @CurrencyHelper.FormatIls(stmtSum.AdvanceCredit > 0m ? stmtSum.AdvanceCredit : stmtSum.OutstandingDebt)
+                    </strong>
+                </div>
+            </div>
+
+            <h4 style="font-size: 13px; font-weight: 700; margin: 14px 0 8px 0; color: var(--text-primary);">
+                العقود والمشاريع المرتبطة (@SelectedClientForStatement.Contracts.Count)
+            </h4>
+            <div class="data-table-container" style="max-height: 180px; overflow-y: auto;">
+                <table class="data-table" style="font-size: 12px;">
+                    <thead>
+                        <tr>
+                            <th>رقم العقد</th>
+                            <th>المشروع</th>
+                            <th>المبلغ الإجمالي</th>
+                            <th>المدفوع</th>
+                            <th>المتبقي</th>
+                            <th>الحالة</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var c in SelectedClientForStatement.Contracts)
+                        {
+                            var ctrEntry = _ledger.GetContract(c.Id);
+                            <tr>
+                                <td class="dir-ltr font-mono">@c.ContractNumber</td>
+                                <td>@c.Title</td>
+                                <td class="dir-ltr font-mono">@CurrencyHelper.FormatIls(ctrEntry.AgreedAmount)</td>
+                                <td class="dir-ltr font-mono" style="color: var(--status-success);">@CurrencyHelper.FormatIls(ctrEntry.EffectivePaid)</td>
+                                <td class="dir-ltr font-mono" style="color: @(ctrEntry.RemainingBalance > 0m ? "var(--status-danger)" : "var(--status-success)");">@CurrencyHelper.FormatIls(ctrEntry.RemainingBalance)</td>
+                                <td><span class="badge @(c.Status == ContractStatus.Active ? "badge-blue" : "badge-gray")">@c.Status.ToArabic()</span></td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <h4 style="font-size: 13px; font-weight: 700; margin: 16px 0 8px 0; color: var(--text-primary);">
+                سندات القبض المسجلة (@SelectedClientForStatement.Payments.Count)
+            </h4>
+            <div class="data-table-container" style="max-height: 180px; overflow-y: auto;">
+                <table class="data-table" style="font-size: 12px;">
+                    <thead>
+                        <tr>
+                            <th>التاريخ</th>
+                            <th>المبلغ</th>
+                            <th>طريقة الدفع</th>
+                            <th>المرجع</th>
+                            <th>البيان</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var p in SelectedClientForStatement.Payments.OrderByDescending(p => p.PaymentDate))
+                        {
+                            <tr style="@(p.IsConfirmed ? "" : "opacity: 0.6;")">
+                                <td class="dir-ltr font-mono">@p.PaymentDate.ToString("yyyy/MM/dd")</td>
+                                <td class="dir-ltr font-mono" style="color: @(p.IsConfirmed ? "var(--status-success)" : "var(--text-muted)"); font-weight: 700; text-decoration: @(p.IsConfirmed ? "none" : "line-through");">@CurrencyHelper.FormatIls(p.Amount)</td>
+                                <td>
+                                    <span class="badge badge-gray">@p.Method.ToArabic()</span>
+                                    @if (!p.IsConfirmed)
+                                    {
+                                        <span class="badge badge-red" style="margin-right: 4px;">ملغي / مرتجع</span>
+                                    }
+                                </td>
+                                <td class="dir-ltr font-mono">@(string.IsNullOrEmpty(p.ReferenceNumber) ? "-" : p.ReferenceNumber)</td>
+                                <td>@p.Notes</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="apple-modal-footer">
+                <button class="btn btn-secondary" @onclick="CloseModals">إغلاق</button>
+                <button class="btn btn-secondary" @onclick="@(() => ExportStatementPdf(SelectedClientForStatement))">
+                    تصدير كشف حساب PDF
+                </button>
+                @if (stmtSum.OutstandingDebt > 0m)
+                {
+                    <button class="btn btn-secondary" style="color:#059669;" @onclick="@(() => SendOverdueWhatsApp(SelectedClientForStatement))">
+                        تذكير واتساب بالمستحقات
+                    </button>
+                }
+                <button class="btn btn-primary" @onclick="@(() => OpenPaymentForClient(SelectedClientForStatement))">
+                    + تسجيل سند قبض للعميل
+                </button>
+            </div>
+        </div>
+    </div>
+}
 
 <!-- مودال إضافة عميل جديد -->
 @if (ShowClientModal)
 {
     <div class="modal-overlay" @onclick="CloseModals">
-        <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-content" style="max-width: 600px;" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>إضافة عميل جديد للنظام</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModals">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">@(EditingClientId.HasValue ? "تعديل بيانات العميل" : "إضافة عميل جديد للنظام")</h3>
+                        <p class="modal-subtitle">سجل بيانات العميل والشركة لربط العقود والفواتير والواتساب</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModals">✕</button>
             </div>
-            
+
             <div class="form-row">
                 <div class="form-group">
                     <label>الاسم الكامل للمسؤول</label>
-                    <input class="form-control" placeholder="مثال: م. أحمد الخالد" @bind="NewClient.FullName" />
+                    <input class="form-control" data-zaid-field="client-fullname" placeholder="مثال: م. أحمد الخالد" @bind="NewClient.FullName" />
                 </div>
                 <div class="form-group">
                     <label>اسم الشركة أو المحل</label>
-                    <input class="form-control" placeholder="مثال: شركة القدس للاستثمار" @bind="NewClient.CompanyName" />
+                    <input class="form-control" data-zaid-field="client-company" placeholder="مثال: شركة القدس للاستثمار" @bind="NewClient.CompanyName" />
                 </div>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
-                    <label>رقم الهاتف</label>
-                    <input class="form-control dir-ltr" placeholder="059-..." @bind="NewClient.Phone" />
+                    <label>رقم الهاتف والواتساب</label>
+                    <input class="form-control dir-ltr" data-zaid-field="client-phone" placeholder="059-..." @bind="NewClient.Phone" />
                 </div>
                 <div class="form-group">
                     <label>البريد الإلكتروني</label>
-                    <input class="form-control dir-ltr" placeholder="client@domain.com" @bind="NewClient.Email" />
+                    <input class="form-control dir-ltr" data-zaid-field="client-email" placeholder="client@domain.com" @bind="NewClient.Email" />
                 </div>
             </div>
 
             <div class="form-group">
                 <label>العنوان والمدينة</label>
-                <input class="form-control" placeholder="مثال: رام الله - شارع الإرسال" @bind="NewClient.Address" />
+                <input class="form-control" data-zaid-field="client-address" placeholder="مثال: رام الله - شارع الإرسال" @bind="NewClient.Address" />
             </div>
 
             <div class="form-group">
@@ -236,9 +571,29 @@
                 <textarea class="form-control" rows="2" @bind="NewClient.Notes"></textarea>
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <div class="apple-modal-section" style="margin-top: 8px; padding: 12px;">
+                <div style="font-size: 12px; font-weight: 800; color: var(--primary-blue); margin-bottom: 8px;">حقيبة الهوية البصرية للعميل (Brand Kit — تظهر لفريق التصميم)</div>
+                <div class="form-row">
+                    <div class="form-group" style="margin-bottom: 6px;">
+                        <label>ألوان العلامة (Hex Codes)</label>
+                        <input class="form-control font-mono dir-ltr" placeholder="#1E40AF, #F59E0B" @bind="NewClient.BrandColors" />
+                    </div>
+                    <div class="form-group" style="margin-bottom: 6px;">
+                        <label>الخطوط المعتمدة (Fonts)</label>
+                        <input class="form-control" placeholder="IBM Plex Sans Arabic, Inter" @bind="NewClient.BrandFonts" />
+                    </div>
+                </div>
+                <div class="form-group" style="margin-bottom: 0;">
+                    <label>روابط الهوية والشعارات (Figma / Google Drive / Behance)</label>
+                    <input class="form-control dir-ltr" placeholder="https://figma.com/file/..." @bind="NewClient.BrandLinks" />
+                </div>
+            </div>
+
+            <DynamicCustomFieldsEditor Fields="ClientCustomFields" @bind-Values="EditClientCustomValues" />
+
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModals">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveClient">حفظ العميل</button>
+                <button class="btn btn-primary" data-zaid-submit="save-client" disabled="@IsBusy" @onclick="SaveClient">@(EditingClientId.HasValue ? "حفظ التعديلات" : "حفظ العميل")</button>
             </div>
         </div>
     </div>
@@ -248,26 +603,48 @@
 @if (ShowPaymentModal)
 {
     <div class="modal-overlay" @onclick="CloseModals">
-        <div class="modal-content" @onclick:stopPropagation="true">
+        <div class="modal-content" style="max-width: 620px;" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>تسجيل سند قبض / استلام دفعة مالية</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModals">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle green">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">@(EditingPaymentId.HasValue ? "تعديل سند القبض" : "تسجيل سند قبض / استلام دفعة مالية")</h3>
+                        <p class="modal-subtitle">قيد فوري في دفتر حسابات العميل مع تحديث رصيد العقد تلقائياً</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModals">✕</button>
             </div>
 
-            <div class="form-group">
-                <label>العميل دافع المبلغ</label>
-                <select class="form-control" @bind="NewPayment.ClientId">
-                    @foreach (var c in Clients)
-                    {
-                        <option value="@c.Id">@c.FullName (@c.CompanyName) - المتبقي: @CurrencyHelper.FormatIls(c.BalanceDue)</option>
-                    }
-                </select>
+            <div class="form-row">
+                <div class="form-group">
+                    <label>العميل دافع المبلغ</label>
+                    <select class="form-control" value="@NewPayment.ClientId" @onchange="OnPaymentClientChanged">
+                        @foreach (var c in Clients)
+                        {
+                            var due = _ledger.GetClient(c.Id).OutstandingDebt;
+                            <option value="@c.Id">@c.FullName (@c.CompanyName) - المتبقي: @CurrencyHelper.FormatIls(due)</option>
+                        }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>العقد المرتبط (اختياري)</label>
+                    <select class="form-control" @bind="NewPayment.ContractId">
+                        <option value="">قيد عام على حساب العميل (يُوزع تلقائياً)</option>
+                        @foreach (var ct in Contracts.Where(x => x.ClientId == NewPayment.ClientId && x.Status != ContractStatus.Cancelled))
+                        {
+                            var ctrRem = _ledger.GetContract(ct.Id).RemainingBalance;
+                            <option value="@ct.Id">@ct.Title (متبقي: @CurrencyHelper.FormatIls(ctrRem))</option>
+                        }
+                    </select>
+                </div>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
                     <label>المبلغ المستلم بالشيكل (₪)</label>
-                    <input type="number" step="50" class="form-control" @bind="NewPayment.Amount" />
+                    <input type="number" min="1" step="50" class="form-control font-mono dir-ltr" data-zaid-field="payment-amount" @bind="NewPayment.Amount" />
                 </div>
                 <div class="form-group">
                     <label>طريقة الدفع</label>
@@ -287,111 +664,491 @@
                     <input type="date" class="form-control" @bind="NewPayment.PaymentDate" />
                 </div>
                 <div class="form-group">
-                    <label>الرقم المرجعي (رقم الشيك أو رقم الحوالة)</label>
-                    <input class="form-control" placeholder="مثال: شيك رقم 1042 أو إشعار Bit" @bind="NewPayment.ReferenceNumber" />
+                    <label>الرقم المرجعي (رقم الشيك أو الحوالة)</label>
+                    <input class="form-control font-mono dir-ltr" data-zaid-field="payment-ref" placeholder="مثال: BIT-20411 أو TRF-991" @bind="NewPayment.ReferenceNumber" />
                 </div>
             </div>
 
             <div class="form-group">
                 <label>بيان السند وملاحظات</label>
-                <input class="form-control" placeholder="مثال: الدفعة الثانية من مشروع المتجر الإلكتروني" @bind="NewPayment.Notes" />
+                <input class="form-control" data-zaid-field="payment-notes" placeholder="مثال: الدفعة الثانية من مشروع المتجر الإلكتروني" @bind="NewPayment.Notes" />
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModals">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SavePayment">تأكيد وقيد السند</button>
+                <button class="btn btn-primary" data-zaid-submit="save-payment" disabled="@IsBusy" @onclick="SavePayment">@(EditingPaymentId.HasValue ? "حفظ تعديل السند" : "تأكيد وقيد السند")</button>
             </div>
         </div>
     </div>
 }
 
+<style>
+    .client-avatar-squircle {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        color: #FFFFFF;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 700;
+        font-size: 15px;
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.12);
+        flex-shrink: 0;
+    }
+
+    .stat-mini-card {
+        background: rgba(248, 250, 252, 0.7);
+        border: 1px solid rgba(226, 232, 240, 0.8);
+        border-radius: 12px;
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+    }
+
+    .stat-mini-card .lbl {
+        font-size: 11px;
+        color: var(--text-muted);
+    }
+
+    .stat-mini-card .val {
+        font-size: 16px;
+        font-weight: 800;
+        color: var(--text-primary);
+    }
+</style>
+
 @code {
     private List<Client> Clients = new();
+    private List<Contract> Contracts = new();
     private List<PaymentRecord> Payments = new();
 
     private bool ShowClientModal = false;
     private bool ShowPaymentModal = false;
+    private bool ShowStatementModal = false;
+    private Client? SelectedClientForStatement = null;
+
+    private Guid? EditingClientId = null;
+    private Guid? ConfirmDeleteClientId = null;
+    private Guid? EditingPaymentId = null;
+    private Guid? ConfirmDeletePaymentId = null;
+    private bool IsBusy = false;
+    private bool _isLoading = false;
+    private int ClientsDisplayLimit = 100;
+    private int PaymentsDisplayLimit = 50;
+    private int TotalPaymentsCount = 0;
 
     private Client NewClient = new();
     private PaymentRecord NewPayment = new();
 
+    private string SelectedFilterMode = "all"; // all, debt, settled
+    private string SearchText = "";
+
+    private AgencyLedgerSnapshot _ledger = FinancialLedgerService.Compute([], [], []);
+    private int ClientsWithDebtCount => Clients.Count(c => _ledger.GetClient(c.Id).OutstandingDebt > 0m);
+    private decimal TotalDealsAmount => _ledger.TotalAgreedDeals;
+    private decimal TotalCollectedAmount => _ledger.TotalConfirmedPaid;
+    private decimal TotalOutstandingDebt => _ledger.TotalOutstandingDebt;
+    private int CollectionPercentage
+    {
+        get
+        {
+            if (TotalDealsAmount <= 0m) return 100;
+            var applied = Math.Max(0m, TotalCollectedAmount - _ledger.TotalAdvanceCredit);
+            return (int)Math.Min(100, Math.Round((applied / TotalDealsAmount) * 100m, MidpointRounding.AwayFromZero));
+        }
+    }
+
+    private List<Client> FilteredClients
+    {
+        get
+        {
+            var list = Clients.Where(c => !State.IsZaidEntityHidden(c.Id));
+
+            if (SelectedFilterMode == "debt")
+            {
+                list = list.Where(c => _ledger.GetClient(c.Id).OutstandingDebt > 0m);
+            }
+            else if (SelectedFilterMode == "settled")
+            {
+                list = list.Where(c => _ledger.GetClient(c.Id).OutstandingDebt <= 0m);
+            }
+
+            if (!string.IsNullOrWhiteSpace(SearchText))
+            {
+                var q = SearchText.Trim().ToLower();
+                list = list.Where(c =>
+                    (c.FullName != null && c.FullName.ToLower().Contains(q)) ||
+                    (c.CompanyName != null && c.CompanyName.ToLower().Contains(q)) ||
+                    (c.Phone != null && c.Phone.Contains(q)) ||
+                    (c.Email != null && c.Email.ToLower().Contains(q))
+                );
+            }
+
+            return list.ToList();
+        }
+    }
+
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += HandleExternalRefresh;
+        ExtNotifier.OnExtensionsChanged += HandleExternalRefresh;
         await LoadDataAsync();
+        if (State.ConsumeQuickAction("NewPayment") != null)
+        {
+            OpenNewPaymentModal();
+        }
     }
+
+    private List<CustomFieldDefinition> ClientCustomFields = new();
+    private Dictionary<Guid, Dictionary<string, string>> ClientCustomValues = new();
+    private Dictionary<string, string> EditClientCustomValues = new(StringComparer.OrdinalIgnoreCase);
 
     private async Task LoadDataAsync()
     {
-        Clients = await Db.Clients
-            .Include(c => c.Contracts)
-            .Include(c => c.Payments)
-            .OrderByDescending(c => c.CreatedAt)
-            .ToListAsync();
+        if (_isLoading) return;
+        _isLoading = true;
+        try
+        {
+            Db.ChangeTracker.Clear();
+            ClientCustomFields = await ExtSvc.GetCustomFieldsAsync("client");
+            ClientCustomValues = await ExtSvc.GetAllCustomValuesForEntityTypeAsync("client");
+            Clients = await Db.Clients
+                .Include(c => c.Contracts)
+                .Include(c => c.Payments)
+                .OrderByDescending(c => c.CreatedAt)
+                .ToListAsync();
 
-        Payments = await Db.PaymentRecords
-            .Include(p => p.Client)
-            .Include(p => p.Contract)
-            .OrderByDescending(p => p.PaymentDate)
-            .Take(15)
-            .ToListAsync();
+            Contracts = await Db.Contracts
+                .Include(c => c.Payments)
+                .OrderByDescending(c => c.CreatedAt)
+                .ToListAsync();
+
+            var allConfirmedPays = await Db.PaymentRecords
+                .AsNoTracking()
+                .Where(p => p.IsConfirmed)
+                .ToListAsync();
+
+            TotalPaymentsCount = allConfirmedPays.Count;
+            _ledger = FinancialLedgerService.Compute(Clients, Contracts, allConfirmedPays);
+
+            Payments = await Db.PaymentRecords
+                .Include(p => p.Client)
+                .Include(p => p.Contract)
+                .Where(p => p.IsConfirmed)
+                .OrderByDescending(p => p.PaymentDate)
+                .Take(PaymentsDisplayLimit)
+                .ToListAsync();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private async Task LoadMorePaymentsAsync()
+    {
+        PaymentsDisplayLimit += 50;
+        await LoadDataAsync();
+    }
+
+    private void SetFilterMode(string mode) => SelectedFilterMode = mode;
+
+    private string GetAvatarGradient(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return "background: linear-gradient(135deg, #2563EB, #3B82F6);";
+        var hash = Math.Abs(name.GetHashCode());
+        var palettes = new[]
+        {
+            "background: linear-gradient(135deg, #2563EB, #3B82F6);",
+            "background: linear-gradient(135deg, #5856D6, #7D7AFF);",
+            "background: linear-gradient(135deg, #059669, #34D399);",
+            "background: linear-gradient(135deg, #EA580C, #FB923C);",
+            "background: linear-gradient(135deg, #AF52DE, #C770F0);",
+            "background: linear-gradient(135deg, #0284C7, #38BDF8);"
+        };
+        return palettes[hash % palettes.Length];
     }
 
     private void OpenNewClientModal()
     {
+        EditingClientId = null;
         NewClient = new Client();
+        EditClientCustomValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         ShowClientModal = true;
+    }
+
+    private void OpenEditClientModal(Client client)
+    {
+        EditingClientId = client.Id;
+        NewClient = new Client
+        {
+            Id = client.Id,
+            FullName = client.FullName,
+            CompanyName = client.CompanyName,
+            Phone = client.Phone,
+            Email = client.Email,
+            Address = client.Address,
+            Notes = client.Notes,
+            BrandColors = client.BrandColors,
+            BrandFonts = client.BrandFonts,
+            BrandLinks = client.BrandLinks
+        };
+        EditClientCustomValues = ClientCustomValues.TryGetValue(client.Id, out var existingVals)
+            ? new Dictionary<string, string>(existingVals, StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        ShowClientModal = true;
+    }
+
+    private Contract? PickDefaultOpenContract(Guid clientId) =>
+        Contracts.FirstOrDefault(x => x.ClientId == clientId && x.Status != ContractStatus.Cancelled && _ledger.GetContract(x.Id).RemainingBalance > 0m)
+        ?? Contracts.FirstOrDefault(x => x.ClientId == clientId && x.Status != ContractStatus.Cancelled);
+
+    private void OnPaymentClientChanged(ChangeEventArgs e)
+    {
+        if (Guid.TryParse(e.Value?.ToString(), out var cid))
+        {
+            NewPayment.ClientId = cid;
+            NewPayment.ContractId = PickDefaultOpenContract(cid)?.Id;
+        }
     }
 
     private void OpenNewPaymentModal()
     {
+        EditingPaymentId = null;
+        var defaultClient = Clients.FirstOrDefault();
+        var defaultContract = defaultClient != null ? PickDefaultOpenContract(defaultClient.Id) : null;
         NewPayment = new PaymentRecord
         {
             PaymentDate = DateTime.Now,
-            Amount = 1000,
+            Amount = defaultClient != null && _ledger.GetClient(defaultClient.Id).OutstandingDebt > 0m
+                ? _ledger.GetClient(defaultClient.Id).OutstandingDebt
+                : 1000m,
             Method = PaymentMethod.Cash,
-            ClientId = Clients.FirstOrDefault()?.Id ?? Guid.Empty
+            ClientId = defaultClient?.Id ?? Guid.Empty,
+            ContractId = defaultContract?.Id
+        };
+        ShowPaymentModal = true;
+    }
+
+    private void OpenEditPaymentModal(PaymentRecord payment)
+    {
+        EditingPaymentId = payment.Id;
+        NewPayment = new PaymentRecord
+        {
+            Id = payment.Id,
+            ClientId = payment.ClientId,
+            ContractId = payment.ContractId,
+            Amount = payment.Amount,
+            Method = payment.Method,
+            PaymentDate = payment.PaymentDate,
+            ReferenceNumber = payment.ReferenceNumber,
+            Notes = payment.Notes,
+            IsConfirmed = payment.IsConfirmed
         };
         ShowPaymentModal = true;
     }
 
     private void OpenPaymentForClient(Client client)
     {
+        ShowStatementModal = false;
+        EditingPaymentId = null;
+        var openContract = PickDefaultOpenContract(client.Id);
+        var debt = _ledger.GetClient(client.Id).OutstandingDebt;
         NewPayment = new PaymentRecord
         {
             PaymentDate = DateTime.Now,
-            Amount = client.BalanceDue > 0 ? client.BalanceDue : 500,
+            Amount = debt > 0m ? debt : 500m,
             Method = PaymentMethod.BankTransfer,
-            ClientId = client.Id
+            ClientId = client.Id,
+            ContractId = openContract?.Id
         };
         ShowPaymentModal = true;
+    }
+
+    private void OpenClientStatement(Client client)
+    {
+        SelectedClientForStatement = client;
+        ShowStatementModal = true;
     }
 
     private void CloseModals()
     {
         ShowClientModal = false;
         ShowPaymentModal = false;
+        ShowStatementModal = false;
+        SelectedClientForStatement = null;
+        EditingClientId = null;
+        ConfirmDeleteClientId = null;
+        EditingPaymentId = null;
+        ConfirmDeletePaymentId = null;
     }
 
     private async Task SaveClient()
     {
-        if (string.IsNullOrWhiteSpace(NewClient.FullName)) return;
+        if (IsBusy) return;
+        if (string.IsNullOrWhiteSpace(NewClient.FullName))
+        {
+            State.ShowNotification("يرجى إدخال اسم العميل المسؤول", "warning");
+            return;
+        }
 
-        Db.Clients.Add(NewClient);
-        await Db.SaveChangesAsync();
-        CloseModals();
-        await LoadDataAsync();
-        State.ShowNotification($"تم إضافة العميل {NewClient.FullName} بنجاح");
+        IsBusy = true;
+        try
+        {
+            if (EditingClientId.HasValue)
+            {
+                var existing = await Db.Clients.FirstOrDefaultAsync(c => c.Id == EditingClientId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على سجل العميل لتعديله", "warning");
+                    return;
+                }
+                existing.FullName = NewClient.FullName.Trim();
+                existing.CompanyName = NewClient.CompanyName;
+                existing.Phone = NewClient.Phone;
+                existing.Email = NewClient.Email;
+                existing.Address = NewClient.Address;
+                existing.Notes = NewClient.Notes;
+                existing.BrandColors = NewClient.BrandColors;
+                existing.BrandFonts = NewClient.BrandFonts;
+                existing.BrandLinks = NewClient.BrandLinks;
+                await Db.SaveChangesAsync();
+                if (ClientCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("client", existing.Id, EditClientCustomValues);
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم تحديث بيانات العميل {existing.FullName} بنجاح");
+            }
+            else
+            {
+                NewClient.FullName = NewClient.FullName.Trim();
+                Db.Clients.Add(NewClient);
+                await Db.SaveChangesAsync();
+                if (ClientCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("client", NewClient.Id, EditClientCustomValues);
+                var autoRep = await new ZaidAutomationAndAnalyticsEngine(Db, ExtNotifier).TriggerEventAsync(
+                    new AutomationEventContext("client_created", Title: NewClient.FullName, ClientId: NewClient.Id, ClientName: NewClient.FullName));
+                CloseModals();
+                await LoadDataAsync();
+                var autoNote = autoRep.MatchedRulesCount > 0 ? $" • ⚡ تم تنفيذ {autoRep.MatchedRulesCount} قاعدة أتمتة" : "";
+                State.ShowNotification($"تم إضافة العميل {NewClient.FullName} بنجاح{autoNote}");
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task DeleteClient(Client client)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteClientId = null;
+        try
+        {
+            var res = AgencyOperationsHelper.DeleteClientSafely(Db, client);
+            if (!res.Ok)
+            {
+                State.ShowNotification(res.Message, "warning");
+                return;
+            }
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification(res.Message);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private async Task SavePayment()
     {
-        if (NewPayment.ClientId == Guid.Empty || NewPayment.Amount <= 0) return;
+        if (IsBusy) return;
+        if (NewPayment.ClientId == Guid.Empty || NewPayment.Amount <= 0)
+        {
+            State.ShowNotification("يرجى اختيار العميل وإدخال مبلغ صحيح", "warning");
+            return;
+        }
 
-        Db.PaymentRecords.Add(NewPayment);
-        await Db.SaveChangesAsync();
-        CloseModals();
-        await LoadDataAsync();
-        State.ShowNotification($"تم قيد سند القبض بمبلغ {CurrencyHelper.FormatIls(NewPayment.Amount)} بنجاح");
+        // حماية صارمة: منع ربط دفعة عميل بعقد عميل آخر أو عقد ملغي
+        if (NewPayment.ContractId.HasValue &&
+            !Contracts.Any(c => c.Id == NewPayment.ContractId.Value && c.ClientId == NewPayment.ClientId && c.Status != ContractStatus.Cancelled))
+        {
+            NewPayment.ContractId = null;
+        }
+
+        IsBusy = true;
+        try
+        {
+            if (EditingPaymentId.HasValue)
+            {
+                var existing = await Db.PaymentRecords.FirstOrDefaultAsync(p => p.Id == EditingPaymentId.Value);
+                if (existing == null)
+                {
+                    State.ShowNotification("تعذر العثور على سند القبض لتعديله", "warning");
+                    return;
+                }
+                existing.ClientId = NewPayment.ClientId;
+                existing.ContractId = NewPayment.ContractId;
+                existing.Amount = NewPayment.Amount;
+                existing.Method = NewPayment.Method;
+                existing.PaymentDate = NewPayment.PaymentDate;
+                existing.ReferenceNumber = NewPayment.ReferenceNumber;
+                existing.Notes = NewPayment.Notes;
+                if (existing.BankCheckId.HasValue)
+                {
+                    var linkedChk = await Db.BankChecks.FirstOrDefaultAsync(c => c.Id == existing.BankCheckId.Value);
+                    if (linkedChk != null)
+                    {
+                        linkedChk.Amount = existing.Amount;
+                        linkedChk.ClientId = existing.ClientId;
+                        linkedChk.ContractId = existing.ContractId;
+                        existing.IsConfirmed = linkedChk.Status == CheckStatus.Cleared;
+                    }
+                }
+                else
+                {
+                    existing.IsConfirmed = true;
+                }
+                await Db.SaveChangesAsync();
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم تحديث سند القبض بمبلغ {CurrencyHelper.FormatIls(existing.Amount)} بنجاح");
+            }
+            else
+            {
+                NewPayment.IsConfirmed = true;
+                Db.PaymentRecords.Add(NewPayment);
+                await Db.SaveChangesAsync();
+                CloseModals();
+                await LoadDataAsync();
+                State.ShowNotification($"تم قيد سند القبض بمبلغ {CurrencyHelper.FormatIls(NewPayment.Amount)} بنجاح");
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task DeletePayment(PaymentRecord payment)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeletePaymentId = null;
+        try
+        {
+            AgencyOperationsHelper.DeletePaymentWithCheckReversal(Db, payment);
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification("تم حذف سند القبض وتحديث الأرصدة المرتبطة");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
     }
 
     private async Task SendWhatsAppReceipt(PaymentRecord payment)
@@ -401,5 +1158,48 @@
         var url = WhatsAppService.CreateWhatsAppUrl(payment.Client.Phone, msg);
         await JS.InvokeVoidAsync("open", url, "_blank");
         State.ShowNotification($"جاري فتح محادثة واتساب لإرسال سند القبض لـ {payment.Client.FullName}");
+    }
+
+    private async Task ExportInvoicePdf(PaymentRecord payment)
+    {
+        var pdfBytes = PdfSvc.GeneratePaymentInvoicePdf(State.BuildDocumentInfo(), payment);
+        var b64 = Convert.ToBase64String(pdfBytes);
+        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Invoice_{payment.PaymentDate:yyyyMMdd}.pdf", "application/pdf", b64);
+        State.ShowNotification("تم توليد وتنزيل الفاتورة الضريبية PDF بنجاح");
+    }
+
+    private async Task ExportStatementPdf(Client client)
+    {
+        var pdfBytes = PdfSvc.GenerateClientStatementPdf(State.BuildDocumentInfo(), client);
+        var b64 = Convert.ToBase64String(pdfBytes);
+        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Statement_{DateTime.Now:yyyyMMdd}.pdf", "application/pdf", b64);
+        State.ShowNotification($"تم تصدير كشف حساب {client.FullName} بصيغة PDF");
+    }
+
+    private async Task SendOverdueWhatsApp(Client client)
+    {
+        if (string.IsNullOrWhiteSpace(client.Phone))
+        {
+            State.ShowNotification("لا يوجد رقم هاتف مسجل للعميل", "warning");
+            return;
+        }
+        var msg = WhatsAppService.GenerateOverdueDebtReminderMessage(client);
+        var url = WhatsAppService.CreateWhatsAppUrl(client.Phone, msg);
+        await JS.InvokeVoidAsync("open", url, "_blank");
+        State.ShowNotification($"جاري فتح واتساب لتذكير {client.FullName}");
+    }
+
+    private void HandleExternalRefresh() => _ = InvokeAsync(async () =>
+    {
+        if (!IsBusy && !ShowClientModal && !ShowPaymentModal)
+        {
+            await LoadDataAsync();
+        }
+        StateHasChanged();
+    });
+    public void Dispose()
+    {
+        State.OnChange -= HandleExternalRefresh;
+        ExtNotifier.OnExtensionsChanged -= HandleExternalRefresh;
     }
 }

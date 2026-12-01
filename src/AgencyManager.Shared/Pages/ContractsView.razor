@@ -1,137 +1,434 @@
+@using AgencyManager.Core.Services
 @inject AppDbContext Db
 @inject AppState State
 @inject ContractService ContractSvc
+@inject PdfReportService PdfSvc
+@inject SupabaseCloudService CloudSvc
+@inject AgencyDynamicExtensionService ExtSvc
+@inject DynamicExtensionNotifier ExtNotifier
 @inject IJSRuntime JS
+@implements IDisposable
 
+<!-- 1. بطاقات إحصائيات العقود التفاعلية على نمط أبل -->
+<div class="kpi-grid">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => FilterStatus(ContractStatus.Active))">
+        <div class="kpi-info">
+            <div class="kpi-label">العقود والمشاريع النشطة</div>
+            <div class="kpi-value blue">@ActiveContractsCount</div>
+            <div class="kpi-subtext">
+                <span>من إجمالي @Contracts.Count عقداً مسجلاً</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => FilterStatus(null))">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي قيمة العقود</div>
+            <div class="kpi-value">@CurrencyHelper.FormatIls(TotalContractsAmount)</div>
+            <div class="kpi-subtext">
+                <span>القيمة التعاقدية الشاملة بالشيكل</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge gray">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="1" x2="12" y2="23"></line>
+                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-info">
+            <div class="kpi-label">إجمالي المقبوضات المحصلة</div>
+            <div class="kpi-value" style="color: var(--status-success);">@CurrencyHelper.FormatIls(TotalPaidAmount)</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--status-success); font-weight: 700;">تم استلامها في حساب الوكالة</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge green">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                <polyline points="22 4 12 14.01 9 11.01"></polyline>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card">
+        <div class="kpi-info">
+            <div class="kpi-label">المستحقات المتبقية في ذمة العملاء</div>
+            <div class="kpi-value yellow">@CurrencyHelper.FormatIls(TotalRemainingAmount)</div>
+            <div class="kpi-subtext">
+                <span style="color: var(--accent-yellow-dark); font-weight: 700;">دفعات قيد التحصيل</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge yellow">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+        </div>
+    </div>
+</div>
+
+<!-- 2. بطاقة إدارة العقود بأسلوب أبل -->
 <div class="content-card">
-    <div class="card-header-bar">
-        <div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 12px;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <div class="modal-icon-squircle" style="width: 34px; height: 34px; border-radius: 10px;">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
                     <polyline points="14 2 14 8 20 8"></polyline>
                 </svg>
-                <h3 style="margin: 0;">إدارة العقود والطباعة الرسمية وتفكيك المهام</h3>
             </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                توليد عقود رسمية، طباعة فورية، وتفكيك بنود العقد تلقائياً لمهام عمل تنفيذية بالشيكل ₪
-            </p>
+            <div>
+                <h3 style="margin: 0;">إدارة العقود والربحية وتفكيك المهام</h3>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                    توليد عقود رسمية، طباعة فورية، وحساب صافي الأرباح بالشيكل ₪
+                </p>
+            </div>
         </div>
-        <button class="btn btn-primary btn-sm" @onclick="OpenNewContractModal">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            <span>عقد جديد</span>
-        </button>
+
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <div class="view-switcher-pill">
+                <button class="view-btn @(IsGridView ? "active" : "")" @onclick="@(() => IsGridView = true)" title="عرض كروت">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+                </button>
+                <button class="view-btn @(!IsGridView ? "active" : "")" @onclick="@(() => IsGridView = false)" title="عرض جدول">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                </button>
+            </div>
+
+            <button class="apple-btn-pill" data-zaid-open="open-leads" style="background: rgba(255,255,255,0.85); border: 1px solid rgba(226,232,240,0.9);" @onclick="@(() => ShowLeadsModal = true)">
+                <span>عروض الأسعار والفرص (@Leads.Count)</span>
+            </button>
+
+            <button class="apple-btn-pill primary" data-zaid-open="add-contract" @onclick="OpenNewContractModal">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>عقد جديد</span>
+            </button>
+        </div>
     </div>
 
-    <div class="data-table-container">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th>رقم العقد</th>
-                    <th>عنوان المشروع</th>
-                    <th>العميل</th>
-                    <th>إجمالي العقد (₪)</th>
-                    <th>المدفوع (₪)</th>
-                    <th>المتبقي (₪)</th>
-                    <th>تكلفة العمل</th>
-                    <th>صافي الربح</th>
-                    <th>الحالة</th>
-                    <th style="min-width: 200px;">الإجراءات السريعة</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var contract in Contracts)
-                {
-                    <tr>
-                        <td>
-                            <strong style="color: var(--primary-blue);" class="dir-ltr font-mono">@contract.ContractNumber</strong>
-                            <div style="font-size: 10.5px; color: var(--text-muted);">
-                                <span class="dir-ltr font-mono">@contract.StartDate.ToString("yyyy/MM/dd")</span>
-                            </div>
-                        </td>
-                        <td>
-                            <strong style="font-size: 13.5px; color: var(--text-primary);">@contract.Title</strong>
-                            <div style="font-size: 11px; color: var(--text-muted);">
-                                @contract.Items.Count بنود متفق عليها
-                            </div>
-                        </td>
-                        <td>
-                            <strong>@(contract.Client?.FullName ?? "-")</strong>
-                            <div style="font-size: 11px; color: var(--text-muted);">@(contract.Client?.CompanyName)</div>
-                        </td>
-                        <td>
-                            <strong style="font-size: 13.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(contract.TotalAmount)</strong>
-                        </td>
-                        <td style="color: var(--status-success); font-weight: 700;">
-                            <span class="dir-ltr font-mono">@CurrencyHelper.FormatIls(contract.TotalPaid)</span>
-                        </td>
-                        <td>
-                            @if (contract.RemainingBalance > 0)
-                            {
-                                <span class="badge badge-yellow" style="font-size: 12px; font-weight: 800;">
-                                    @CurrencyHelper.FormatIls(contract.RemainingBalance)
-                                </span>
-                            }
-                            else
-                            {
-                                <span class="badge badge-green">مكتمل السداد</span>
-                            }
-                        </td>
-                        <td>
-                            <span style="color: var(--text-muted); font-size: 12.5px;" class="dir-ltr font-mono">
-                                @CurrencyHelper.FormatIls(contract.ActualLaborCost)
-                            </span>
-                        </td>
-                        <td>
-                            <div style="display: flex; align-items: center; gap: 4px;">
-                                <strong style="color: var(--status-success); font-size: 13px;" class="dir-ltr font-mono">
-                                    @CurrencyHelper.FormatIls(contract.ActualNetProfit)
-                                </strong>
-                                <span class="badge badge-green" style="font-size: 10px;">
-                                    %@contract.ProfitMarginPercentage
-                                </span>
-                            </div>
-                        </td>
-                        <td>
-                            <span class="badge @(contract.Status == ContractStatus.Active ? "badge-blue" : "badge-gray")">
-                                @contract.Status.ToArabic()
-                            </span>
-                        </td>
-                        <td>
-                            <!-- أزرار هادئة متناسقة وغير فاقعة (Stripe/Linear style) -->
-                            <div style="display: flex; gap: 4px; align-items: center;">
-                                <button class="btn btn-secondary btn-xs" title="طباعة فورية رسميّة" @onclick="@(() => PrintContract(contract))">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <polyline points="6 9 6 2 18 2 18 9"></polyline>
-                                        <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-                                        <rect x="6" y="14" width="12" height="8"></rect>
-                                    </svg>
-                                    <span>طباعة</span>
-                                </button>
-                                <button class="btn btn-secondary btn-xs" title="تحويل البنود تلقائياً لمهام عمل" @onclick="@(() => DecomposeContract(contract))">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                                    </svg>
-                                    <span>تفكيك المهام</span>
-                                </button>
-                                <button class="btn btn-ghost btn-xs" title="عرض بوابة متابعة العميل" @onclick="@(() => State.SetTab("ClientPortal"))">
-                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                        <circle cx="12" cy="12" r="10"></circle>
-                                        <line x1="2" y1="12" x2="22" y2="12"></line>
-                                    </svg>
-                                    <span>بوابة العميل</span>
-                                </button>
-                            </div>
-                        </td>
-                    </tr>
-                }
-            </tbody>
-        </table>
+    <!-- شريط التصفية والبحث الزجاجي -->
+    <div class="filter-toolbar">
+        <div class="filter-segments">
+            <button class="btn btn-sm @(SelectedStatusFilter == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(null))">
+                جميع العقود (@Contracts.Count)
+            </button>
+            <button class="btn btn-sm @(SelectedStatusFilter == ContractStatus.Active ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(ContractStatus.Active))">
+                نشطة (@Contracts.Count(c => c.Status == ContractStatus.Active))
+            </button>
+            <button class="btn btn-sm @(SelectedStatusFilter == ContractStatus.Completed ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(ContractStatus.Completed))">
+                مكتملة (@Contracts.Count(c => c.Status == ContractStatus.Completed))
+            </button>
+            <button class="btn btn-sm @(SelectedStatusFilter == ContractStatus.Draft ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(ContractStatus.Draft))">
+                مسودة (@Contracts.Count(c => c.Status == ContractStatus.Draft))
+            </button>
+            <button class="btn btn-sm @(SelectedStatusFilter == ContractStatus.Cancelled ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(ContractStatus.Cancelled))">
+                ملغية (@Contracts.Count(c => c.Status == ContractStatus.Cancelled))
+            </button>
+        </div>
+
+        <div class="apple-toolbar-search">
+            <span class="search-svg">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            </span>
+            <input type="text" placeholder="بحث برقم العقد، المشروع، أو العميل..." data-zaid-search="contracts" @bind="SearchText" @bind:event="oninput" />
+            @if (!string.IsNullOrEmpty(SearchText))
+            {
+                <button type="button" class="clear-btn" @onclick="@(() => SearchText = string.Empty)">✕</button>
+            }
+        </div>
     </div>
+
+    @if (FilteredContracts.Count == 0)
+    {
+        <div style="padding: 40px;">
+            <div class="apple-empty-state" style="box-shadow: none; background: rgba(255,255,255,0.4);">
+                <div class="apple-empty-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                </div>
+                <h4>لا توجد عقود مطابقة للبحث</h4>
+                <p>جرّب تعديل نص البحث أو إنشاء عقد جديد وتوليد مهامه تلقائياً لفريق العمل.</p>
+                <button class="apple-btn-pill primary" data-zaid-open="add-contract" @onclick="OpenNewContractModal">+ إنشاء عقد جديد</button>
+            </div>
+        </div>
+    }
+    else if (IsGridView)
+    {
+        <div class="contracts-apple-grid">
+            @foreach (var contract in FilteredContracts)
+            {
+                <div class="apple-project-card" style="background: rgba(255,255,255,0.72);" @onclick="@(() => OpenContractDetail(contract))">
+                    <div class="project-card-top">
+                        <div>
+                            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+                                <span class="badge badge-blue font-mono dir-ltr" style="font-size: 10.5px;">@contract.ContractNumber</span>
+                                <span class="badge @GetContractStatusBadge(contract.Status)" style="font-size: 10.5px;">
+                                    @contract.Status.ToArabic()
+                                </span>
+                            </div>
+                            <h4 class="project-title" style="margin-bottom: 2px;">@contract.Title</h4>
+                            <span class="project-client-name">@(contract.Client?.FullName ?? "-") • @(contract.Client?.CompanyName)</span>
+                        </div>
+                        <span class="badge badge-green font-mono dir-ltr" style="font-size: 10.5px;" title="هامش الربح الصافي">
+                            ربح %@contract.ProfitMarginPercentage
+                        </span>
+                    </div>
+
+                    <div class="project-progress-area">
+                        <div class="progress-labels-row">
+                            <span style="color: var(--text-muted); font-size: 11px;">التقدم (@contract.Items.Count بنود)</span>
+                            <span class="progress-pct font-mono dir-ltr">@contract.ProgressPercentage%</span>
+                        </div>
+                        <div class="apple-progress-bar">
+                            <div class="apple-progress-fill" style="width: @contract.ProgressPercentage%;"></div>
+                        </div>
+                    </div>
+
+                    @{
+                        var cardFin = _ledger.GetContract(contract.Id);
+                    }
+                    <div class="project-fin-split">
+                        <div class="fin-col">
+                            <div class="fin-title">الإجمالي</div>
+                            <div class="fin-num font-mono dir-ltr">@CurrencyHelper.FormatIls(cardFin.AgreedAmount)</div>
+                        </div>
+                        <div class="fin-col">
+                            <div class="fin-title">المدفوع</div>
+                            <div class="fin-num font-mono dir-ltr" style="color: var(--status-success);">@CurrencyHelper.FormatIls(cardFin.EffectivePaid)</div>
+                        </div>
+                        <div class="fin-col">
+                            <div class="fin-title">المتبقي</div>
+                            <div class="fin-num font-mono dir-ltr" style="color: var(--accent-yellow-dark);">@CurrencyHelper.FormatIls(cardFin.RemainingBalance)</div>
+                        </div>
+                    </div>
+
+                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid rgba(226,232,240,0.6);" @onclick:stopPropagation="true">
+                        <div style="display: flex; gap: 6px;">
+                            <button class="btn btn-secondary btn-xs" @onclick="@(() => PrintContract(contract))">طباعة</button>
+                            <button class="btn btn-secondary btn-xs" @onclick="@(() => DecomposeContract(contract))">تفكيك المهام</button>
+                        </div>
+                        <button class="btn btn-ghost btn-xs" style="color: var(--primary-blue);" @onclick="@(() => State.OpenClientPortal(contract.Id))">بوابة العميل ←</button>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="data-table-container">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>رقم العقد</th>
+                        <th>عنوان المشروع</th>
+                        <th>العميل</th>
+                        <th>إجمالي العقد (₪)</th>
+                        <th>المدفوع (₪)</th>
+                        <th>المتبقي (₪)</th>
+                        <th>تكلفة العمل</th>
+                        <th>صافي الربح</th>
+                        <th>الحالة</th>
+                        <th style="min-width: 220px;">الإجراءات السريعة</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var contract in FilteredContracts)
+                    {
+                        <tr>
+                            <td>
+                                <strong style="color: var(--primary-blue); cursor: pointer;" class="dir-ltr font-mono" @onclick="@(() => OpenContractDetail(contract))">@contract.ContractNumber</strong>
+                                <div style="font-size: 10.5px; color: var(--text-muted);">
+                                    <span class="dir-ltr font-mono">@contract.StartDate.ToString("yyyy/MM/dd")</span>
+                                </div>
+                            </td>
+                            <td>
+                                <strong style="font-size: 13.5px; color: var(--text-primary); cursor: pointer;" @onclick="@(() => OpenContractDetail(contract))">@contract.Title</strong>
+                                <div style="font-size: 11px; color: var(--text-muted); display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                                    <span>@contract.Items.Count بنود متفق عليها</span>
+                                    @if (contract.IsRetainer)
+                                    {
+                                        <span class="badge badge-blue" style="font-size: 9.5px;">باقة شهرية (يوم @contract.BillingDay)</span>
+                                    }
+                                </div>
+                            </td>
+                            <td>
+                                <strong>@(contract.Client?.FullName ?? "-")</strong>
+                                <div style="font-size: 11px; color: var(--text-muted);">@(contract.Client?.CompanyName)</div>
+                            </td>
+                            @{
+                                var rowFin = _ledger.GetContract(contract.Id);
+                            }
+                            <td><strong style="font-size: 13.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(rowFin.AgreedAmount)</strong></td>
+                            <td style="color: var(--status-success); font-weight: 700;"><span class="dir-ltr font-mono">@CurrencyHelper.FormatIls(rowFin.EffectivePaid)</span></td>
+                            <td>
+                                @if (contract.Status == ContractStatus.Cancelled)
+                                {
+                                    <span class="badge badge-gray">ملغي</span>
+                                }
+                                else if (rowFin.RemainingBalance > 0m)
+                                {
+                                    <span class="badge badge-yellow" style="font-size: 12px; font-weight: 800;">@CurrencyHelper.FormatIls(rowFin.RemainingBalance)</span>
+                                }
+                                else
+                                {
+                                    <span class="badge badge-green">مكتمل السداد</span>
+                                }
+                            </td>
+                            <td><span style="color: var(--text-muted); font-size: 12.5px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(contract.ActualLaborCost)</span></td>
+                            <td>
+                                <div style="display: flex; align-items: center; gap: 4px;">
+                                    <strong style="color: var(--status-success); font-size: 13px;" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(contract.ActualNetProfit)</strong>
+                                    <span class="badge badge-green" style="font-size: 10px;">%@contract.ProfitMarginPercentage</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="badge @GetContractStatusBadge(contract.Status)">
+                                    @contract.Status.ToArabic()
+                                </span>
+                            </td>
+                            <td>
+                                <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => OpenContractDetail(contract))">تفاصيل</button>
+                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => ExportContractPdf(contract))">PDF</button>
+                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => PrintContract(contract))">طباعة</button>
+                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => DecomposeContract(contract))">تفكيك</button>
+                                    <button class="btn btn-ghost btn-xs" @onclick="@(() => State.OpenClientPortal(contract.Id))">البوابة</button>
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
 </div>
+
+<!-- مودال معاينة وإدارة تفاصيل العقد (Apple Quick Look Inspector) -->
+@if (ShowDetailModal && SelectedContract != null)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" style="max-width: 780px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">@SelectedContract.Title</h3>
+                        <p class="modal-subtitle">
+                            <span class="font-mono dir-ltr">@SelectedContract.ContractNumber</span> • @(SelectedContract.Client?.FullName) (@(SelectedContract.Client?.CompanyName))
+                        </p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" @onclick="CloseModal">✕</button>
+            </div>
+
+            @{
+                var detFin = _ledger.GetContract(SelectedContract.Id);
+            }
+            <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px;">
+                <div class="apple-modal-section" style="margin: 0; padding: 12px;">
+                    <div style="font-size: 11px; color: var(--text-muted);">قيمة العقد</div>
+                    <strong class="font-mono dir-ltr" style="font-size: 16px;">@CurrencyHelper.FormatIls(detFin.AgreedAmount)</strong>
+                </div>
+                <div class="apple-modal-section" style="margin: 0; padding: 12px;">
+                    <div style="font-size: 11px; color: var(--text-muted);">المقبوض الموزع</div>
+                    <strong class="font-mono dir-ltr" style="font-size: 16px; color: var(--status-success);">@CurrencyHelper.FormatIls(detFin.EffectivePaid)</strong>
+                </div>
+                <div class="apple-modal-section" style="margin: 0; padding: 12px;">
+                    <div style="font-size: 11px; color: var(--text-muted);">تكلفة الساعات</div>
+                    <strong class="font-mono dir-ltr" style="font-size: 16px; color: var(--text-secondary);">@CurrencyHelper.FormatIls(SelectedContract.ActualLaborCost)</strong>
+                </div>
+                <div class="apple-modal-section" style="margin: 0; padding: 12px;">
+                    <div style="font-size: 11px; color: var(--text-muted);">صافي الربح</div>
+                    <strong class="font-mono dir-ltr" style="font-size: 16px; color: var(--primary-blue);">@CurrencyHelper.FormatIls(SelectedContract.ActualNetProfit) (%@SelectedContract.ProfitMarginPercentage)</strong>
+                </div>
+            </div>
+
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 10px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 12.5px; font-weight: 700; color: var(--text-secondary);">حالة العقد:</span>
+                    <select class="form-control" style="width: 170px; padding: 6px 10px; font-size: 12.5px;" value="@SelectedContract.Status" @onchange="@(e => UpdateContractStatus(SelectedContract, e.Value?.ToString()))">
+                        <option value="@ContractStatus.Draft">مسودة</option>
+                        <option value="@ContractStatus.Active">نشط (قيد التنفيذ)</option>
+                        <option value="@ContractStatus.Completed">مكتمل ومسلم</option>
+                        <option value="@ContractStatus.Cancelled">ملغي</option>
+                    </select>
+                </div>
+
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="btn btn-secondary btn-sm" @onclick="@(() => CopyTrackingLink(SelectedContract))">نسخ رابط التتبع</button>
+                    @if (SelectedContract.IsRetainer)
+                    {
+                        <button class="btn btn-secondary btn-sm" @onclick="@(() => RenewRetainerCycle(SelectedContract))">تجديد دورة الشهر</button>
+                    }
+                    <button class="btn btn-secondary btn-sm" @onclick="@(() => PrintContract(SelectedContract))">طباعة العقد A4</button>
+                    <button class="btn btn-secondary btn-sm" @onclick="@(() => DecomposeContract(SelectedContract))">تفكيك المهام</button>
+                    <button class="btn btn-primary btn-sm" @onclick="@(() => { var id = SelectedContract.Id; CloseModal(); State.OpenClientPortal(id); })">فتح بوابة العميل</button>
+                </div>
+            </div>
+
+            <div class="apple-modal-section">
+                <h4 style="font-size: 13px; margin: 0 0 10px 0;">بنود العقد (@SelectedContract.Items.Count)</h4>
+                @foreach (var item in SelectedContract.Items)
+                {
+                    <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(226,232,240,0.6);">
+                        <div>
+                            <strong style="font-size: 13px;">@item.Title</strong>
+                            <div style="font-size: 11px; color: var(--text-muted);">@item.DisplayTargetRoleTitle • @item.EstimatedHours س</div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <span class="font-mono dir-ltr" style="font-weight: 700;">@CurrencyHelper.FormatIls(item.Price)</span>
+                            <span class="badge @(item.IsConvertedToTask ? "badge-green" : "badge-yellow")">
+                                @(item.IsConvertedToTask ? "محول لمهمة" : "بانتظار التفكيك")
+                            </span>
+                        </div>
+                    </div>
+                }
+            </div>
+
+            @if (ContractCustomValues.TryGetValue(SelectedContract.Id, out var selCtrVals) && ContractCustomFields.Any(f => selCtrVals.TryGetValue(f.Key, out var fv) && !string.IsNullOrWhiteSpace(fv)))
+            {
+                <div class="apple-modal-section" style="margin-top: 8px; padding: 10px 12px;">
+                    <div style="font-size: 12px; font-weight: 800; color: var(--primary-blue); margin-bottom: 6px;">✦ بيانات الحقول المخصصة للعقد</div>
+                    <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                        @foreach (var cf in ContractCustomFields)
+                        {
+                            if (selCtrVals.TryGetValue(cf.Key, out var fv) && !string.IsNullOrWhiteSpace(fv))
+                            {
+                                <span class="badge badge-blue" style="font-size: 11px;">@cf.Label: @fv</span>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+
+            <div class="apple-modal-footer" style="justify-content: space-between;">
+                @if (ConfirmDeleteContractId == SelectedContract.Id)
+                {
+                    <button class="btn btn-danger btn-sm" @onclick="@(() => DeleteContract(SelectedContract))">تأكيد حذف العقد نهائياً</button>
+                }
+                else
+                {
+                    <button class="btn btn-danger-ghost btn-sm" @onclick="@(() => ConfirmDeleteContractId = SelectedContract.Id)">حذف العقد</button>
+                }
+                <button class="btn btn-secondary" @onclick="CloseModal">إغلاق</button>
+            </div>
+        </div>
+    </div>
+}
 
 <!-- مودال إنشاء عقد جديد -->
 @if (ShowModal)
@@ -139,15 +436,23 @@
     <div class="modal-overlay" @onclick="CloseModal">
         <div class="modal-content" style="max-width: 780px;" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>نموذج عقد عمل رسمي جديد</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModal">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">نموذج عقد عمل رسمي جديد</h3>
+                        <p class="modal-subtitle">أدخل البنود ليتم احتساب القيمة الإجمالية وتجهيزها للتفكيك والطباعة</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModal">✕</button>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
                     <label>العميل (الطرف الثاني)</label>
                     <select class="form-control" @bind="NewContract.ClientId">
-                        <option value="">اختر العميل...</option>
+                        <option value="@Guid.Empty">اختر العميل...</option>
                         @foreach (var c in Clients)
                         {
                             <option value="@c.Id">@c.FullName (@c.CompanyName)</option>
@@ -156,7 +461,7 @@
                 </div>
                 <div class="form-group">
                     <label>عنوان العقد والمشروع</label>
-                    <input class="form-control" placeholder="مثال: تطوير وبرمجة متجر إلكتروني..." @bind="NewContract.Title" />
+                    <input class="form-control" data-zaid-field="contract-title" placeholder="مثال: تطوير وبرمجة متجر إلكتروني..." @bind="NewContract.Title" />
                 </div>
             </div>
 
@@ -171,8 +476,21 @@
                 </div>
             </div>
 
-            <!-- بنود العقد وتفكيكها -->
-            <div style="margin: 18px 0; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 16px; background: var(--bg-canvas);">
+            <div class="apple-modal-section" style="padding: 10px 12px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+                <label style="display:flex; align-items:center; gap:8px; margin:0; font-size:12.5px; font-weight:700; cursor:pointer;">
+                    <input type="checkbox" @bind="NewContract.IsRetainer" />
+                    <span>عقد باقة شهرية متكررة (Retainer)</span>
+                </label>
+                @if (NewContract.IsRetainer)
+                {
+                    <div style="display:flex; align-items:center; gap:6px;">
+                        <span style="font-size:12px; color:var(--text-muted);">يوم الفوترة الشهري:</span>
+                        <input type="number" min="1" max="28" class="form-control font-mono dir-ltr" style="width:74px; padding:4px 8px;" @bind="NewContract.BillingDay" />
+                    </div>
+                }
+            </div>
+
+            <div class="apple-modal-section">
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                     <h4 style="font-size: 13.5px; margin: 0; color: var(--text-primary); font-weight: 700;">
                         بنود العمل ومخرجات المشروع (تتحول لمهام عمل تلقائياً)
@@ -182,68 +500,283 @@
 
                 @foreach (var item in NewContractItems)
                 {
-                    <div style="display: grid; grid-template-columns: 2fr 1fr 1fr 1fr 34px; gap: 8px; margin-bottom: 8px; align-items: center;">
+                    var selectedItemRoleKey = !string.IsNullOrWhiteSpace(item.CustomRoleKey) ? item.CustomRoleKey : item.TargetRole.ToString();
+                    <div style="display: grid; grid-template-columns: 2fr 1.2fr 1fr 1fr 34px; gap: 8px; margin-bottom: 8px; align-items: center;">
                         <input class="form-control" placeholder="اسم البند (مثلاً: تصميم UI/UX)" @bind="item.Title" />
-                        <select class="form-control" @bind="item.TargetRole">
-                            <option value="@RoleType.Developer">مبرمج</option>
-                            <option value="@RoleType.Designer">مصمم</option>
-                            <option value="@RoleType.VideoEditor">مونتير</option>
+                        <select class="form-control" value="@selectedItemRoleKey" @onchange="@(e => OnContractItemRoleChanged(item, e))">
+                            @foreach (var roleDef in AllRoles.Where(r => r.IsEnabled && r.BasePermissionRole != RoleType.Admin))
+                            {
+                                <option value="@roleDef.Key">@roleDef.Icon @roleDef.TitleAr</option>
+                            }
                         </select>
-                        <input type="number" class="form-control" placeholder="السعر (₪)" @bind="item.Price" />
-                        <input type="number" class="form-control" placeholder="الساعات المقدرة" @bind="item.EstimatedHours" />
+                        <input type="number" class="form-control font-mono dir-ltr" placeholder="السعر (₪)" @bind="item.Price" />
+                        <input type="number" class="form-control font-mono dir-ltr" placeholder="الساعات" @bind="item.EstimatedHours" />
                         <button type="button" class="btn btn-danger-ghost btn-xs" @onclick="@(() => NewContractItems.Remove(item))">✕</button>
                     </div>
                 }
 
-                <div style="text-align: left; margin-top: 10px; font-weight: 700; font-size: 13px; color: var(--primary-blue);">
-                    المجموع المحسوب: @CurrencyHelper.FormatIls(NewContractItems.Sum(i => i.Price))
+                <div style="text-align: left; margin-top: 10px; font-weight: 800; font-size: 13.5px; color: var(--primary-blue);">
+                    المجموع المحسوب: <span class="font-mono dir-ltr">@CurrencyHelper.FormatIls(NewContractItems.Sum(i => i.Price))</span>
                 </div>
             </div>
 
             <div class="form-group">
                 <label>نطاق العمل والشروط الخاصة</label>
-                <textarea class="form-control" rows="3" @bind="NewContract.TermsAndConditions"></textarea>
+                <textarea class="form-control" data-zaid-field="contract-scope" rows="3" @bind="NewContract.TermsAndConditions"></textarea>
             </div>
 
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <DynamicCustomFieldsEditor Fields="ContractCustomFields" @bind-Values="EditContractCustomValues" />
+
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModal">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveContract">حفظ وتوليد العقد الرسمي</button>
+                <button class="btn btn-primary" data-zaid-submit="save-contract" disabled="@IsBusy" @onclick="SaveContract">حفظ وتوليد العقد الرسمي</button>
             </div>
         </div>
     </div>
 }
 
+<!-- مودال إدارة الفرص وعروض الأسعار (Leads & Proposals) -->
+@if (ShowLeadsModal)
+{
+    <div class="modal-overlay" @onclick="CloseModal">
+        <div class="modal-content" style="max-width: 780px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">📋</div>
+                    <div>
+                        <h3 style="margin: 0;">الفرص التجارية وعروض الأسعار</h3>
+                        <p class="modal-subtitle">إعداد عرض سعر سريع وتحويل العرض المعتمد إلى عميل + عقد بضغطة واحدة</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModal">✕</button>
+            </div>
+
+            <div class="apple-modal-section" style="padding: 12px;">
+                <div class="form-row">
+                    <div class="form-group"><label>اسم العميل المحتمل</label><input class="form-control" data-zaid-field="lead-fullname" @bind="NewLead.FullName" placeholder="الاسم الكامل" /></div>
+                    <div class="form-group"><label>الشركة</label><input class="form-control" data-zaid-field="lead-company" @bind="NewLead.CompanyName" placeholder="اسم الشركة" /></div>
+                </div>
+                <div class="form-row">
+                    <div class="form-group"><label>الهاتف</label><input class="form-control dir-ltr" data-zaid-field="lead-phone" @bind="NewLead.Phone" placeholder="059..." /></div>
+                    <div class="form-group"><label>عنوان العرض / المشروع</label><input class="form-control" data-zaid-field="lead-title" @bind="NewLead.ProjectTitle" placeholder="مثال: باقة هوية وموقع" /></div>
+                    <div class="form-group"><label>القيمة المقترحة (₪)</label><input type="number" min="0" class="form-control dir-ltr font-mono" data-zaid-field="lead-amount" value="@EffectiveLeadProposedAmount" @onchange="@(e => { if (decimal.TryParse(e.Value?.ToString(), out var v)) NewLead.ProposedAmount = Math.Max(0m, v); })" disabled="@(NewLeadQuoteItems.Count > 0)" /></div>
+                    <div class="form-group" style="max-width: 115px;"><label>الصلاحية (يوم)</label><input type="number" min="1" max="180" class="form-control dir-ltr font-mono" @bind="NewLead.QuoteValidityDays" /></div>
+                </div>
+                <div style="margin-top: 6px; padding-top: 8px; border-top: 1px dashed rgba(148,163,184,0.35);">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+                        <span style="font-size:11.5px; font-weight:700; color:var(--text-secondary);">بنود عرض السعر التفصيلية (اختياري لـ PDF)</span>
+                        <button type="button" class="btn btn-ghost btn-xs" @onclick="AddQuoteLineItem">+ إضافة بند عرض</button>
+                    </div>
+                    @foreach (var qItem in NewLeadQuoteItems)
+                    {
+                        <div style="display:grid; grid-template-columns: 1.8fr 0.9fr auto; gap:6px; margin-bottom:6px; align-items:center;">
+                            <input class="form-control" placeholder="اسم الخدمة أو البند" @bind="qItem.Title" />
+                            <input type="number" min="0" step="100" class="form-control dir-ltr font-mono" placeholder="المبلغ" @bind="qItem.Amount" />
+                            <button type="button" class="btn btn-danger-ghost btn-xs" @onclick="@(() => NewLeadQuoteItems.Remove(qItem))">✕</button>
+                        </div>
+                    }
+                </div>
+                <div class="form-group" style="margin-top: 6px;">
+                    <label>ملاحظات العرض والشروط</label>
+                    <input class="form-control" @bind="NewLead.Scope" placeholder="مثال: يشمل 3 جولات تعديل مجانية ومدة تنفيذ 14 يوم عمل" />
+                </div>
+                <div style="display:flex; gap:8px; justify-content:flex-end;">
+                    <button class="btn btn-primary btn-sm" data-zaid-submit="save-lead" disabled="@IsBusy" @onclick="SaveLeadProposal">+ إضافة عرض سعر</button>
+                </div>
+            </div>
+
+            <div style="max-height: 290px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; margin-top: 12px;">
+                @foreach (var ld in Leads)
+                {
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; padding:10px 12px; border-radius:12px; background:rgba(255,255,255,0.75); border:1px solid rgba(226,232,240,0.8); flex-wrap:wrap;">
+                        <div>
+                            <strong>@ld.ProjectTitle</strong> — <span>@ld.FullName</span>
+                            <div style="font-size:11.5px; color:var(--text-muted);">@CurrencyHelper.FormatIls(ld.ProposedAmount) • صالح @ld.QuoteValidityDays يوم • الحالة: <strong>@ld.Status</strong></div>
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <button class="btn btn-secondary btn-xs" @onclick="@(() => ExportLeadQuotePdf(ld))">عرض سعر PDF</button>
+                            @if (ld.Status != "converted")
+                            {
+                                <button class="btn btn-primary btn-xs" disabled="@IsBusy" @onclick="@(() => ConvertLead(ld))">تحويل لعقد وعميل</button>
+                            }
+                            else
+                            {
+                                <span class="badge badge-green">محول لعقد</span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+<style>
+    .contracts-apple-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+        gap: 16px;
+        padding: 18px 20px;
+    }
+</style>
+
 @code {
     private List<Contract> Contracts = new();
     private List<Client> Clients = new();
+    private List<LeadProposal> Leads = new();
+    private LeadProposal NewLead = new();
     private bool ShowModal = false;
+    private bool ShowDetailModal = false;
+    private bool ShowLeadsModal = false;
+    private bool IsGridView = false;
 
     private Contract NewContract = new();
     private List<ContractItem> NewContractItems = new();
+    private Contract? SelectedContract;
+    private Guid? ConfirmDeleteContractId;
+    private bool IsBusy = false;
+    private bool _isLoading = false;
+    private List<QuoteLineDraft> NewLeadQuoteItems = new();
+
+    private sealed class QuoteLineDraft
+    {
+        public string Title { get; set; } = string.Empty;
+        public decimal Amount { get; set; } = 0m;
+    }
+
+    private decimal EffectiveLeadProposedAmount => NewLeadQuoteItems.Count > 0
+        ? Math.Max(0m, NewLeadQuoteItems.Sum(i => Math.Max(0m, i.Amount)))
+        : NewLead.ProposedAmount;
+
+    private ContractStatus? SelectedStatusFilter = null;
+    private string SearchText = "";
+
+    private AgencyLedgerSnapshot _ledger = FinancialLedgerService.Compute([], [], []);
+    private int ActiveContractsCount => Contracts.Count(c => c.Status == ContractStatus.Active);
+    private decimal TotalContractsAmount => _ledger.TotalAgreedDeals;
+    private decimal TotalPaidAmount => FinancialLedgerService.RoundMoney(Contracts.Where(c => c.Status != ContractStatus.Cancelled).Sum(c => _ledger.GetContract(c.Id).EffectivePaid));
+    private decimal TotalRemainingAmount => _ledger.TotalOutstandingDebt;
+
+    private List<Contract> FilteredContracts
+    {
+        get
+        {
+            var list = Contracts.Where(c => !State.IsZaidEntityHidden(c.Id));
+            if (SelectedStatusFilter.HasValue)
+            {
+                list = list.Where(c => c.Status == SelectedStatusFilter.Value);
+            }
+            if (!string.IsNullOrWhiteSpace(SearchText))
+            {
+                var q = SearchText.Trim().ToLower();
+                list = list.Where(c =>
+                    (c.Title != null && c.Title.ToLower().Contains(q)) ||
+                    (c.ContractNumber != null && c.ContractNumber.ToLower().Contains(q)) ||
+                    (c.Client != null && (
+                        (c.Client.FullName != null && c.Client.FullName.ToLower().Contains(q)) ||
+                        (c.Client.CompanyName != null && c.Client.CompanyName.ToLower().Contains(q))
+                    ))
+                );
+            }
+            return list.ToList();
+        }
+    }
+
+    private List<CustomRoleDefinition> AllRoles = new();
+    private List<CustomFieldDefinition> ContractCustomFields = new();
+    private Dictionary<Guid, Dictionary<string, string>> ContractCustomValues = new();
+    private Dictionary<string, string> EditContractCustomValues = new(StringComparer.OrdinalIgnoreCase);
+
+    private void OnContractItemRoleChanged(ContractItem item, ChangeEventArgs e)
+    {
+        var key = e.Value?.ToString() ?? "Developer";
+        var def = AllRoles.FirstOrDefault(r => r.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+        if (def == null) return;
+        if (def.IsBuiltIn)
+        {
+            item.TargetRole = def.BasePermissionRole == RoleType.Admin ? RoleType.Developer : def.BasePermissionRole;
+            item.CustomRoleKey = string.Empty;
+            item.CustomRoleTitle = string.Empty;
+        }
+        else
+        {
+            item.TargetRole = def.BasePermissionRole == RoleType.Admin ? RoleType.ProjectManager : def.BasePermissionRole;
+            item.CustomRoleKey = def.Key;
+            item.CustomRoleTitle = def.TitleAr;
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += HandleExternalRefresh;
+        ExtNotifier.OnExtensionsChanged += HandleExternalRefresh;
         await LoadContractsAsync();
         Clients = await Db.Clients.OrderBy(c => c.FullName).ToListAsync();
+
+        if (State.ConsumeQuickAction("NewContract") != null)
+        {
+            OpenNewContractModal();
+        }
     }
 
     private async Task LoadContractsAsync()
     {
-        Contracts = await Db.Contracts
-            .Include(c => c.Client)
-            .Include(c => c.Items)
-            .Include(c => c.Payments)
-            .Include(c => c.GeneratedTasks).ThenInclude(t => t.AssignedToUser)
-            .OrderByDescending(c => c.CreatedAt)
-            .ToListAsync();
+        if (_isLoading) return;
+        _isLoading = true;
+        try
+        {
+            Db.ChangeTracker.Clear();
+            AllRoles = await ExtSvc.GetAllRolesAsync(includeAdmin: false, includeDisabled: false);
+            ContractCustomFields = await ExtSvc.GetCustomFieldsAsync("contract");
+            ContractCustomValues = await ExtSvc.GetAllCustomValuesForEntityTypeAsync("contract");
+            var allClients = await Db.Clients.AsNoTracking().ToListAsync();
+            Contracts = await Db.Contracts
+                .Include(c => c.Client)
+                .Include(c => c.Items)
+                .Include(c => c.Payments)
+                .Include(c => c.GeneratedTasks).ThenInclude(t => t.AssignedToUser)
+                .OrderByDescending(c => c.CreatedAt)
+                .ToListAsync();
+            var allConfirmedPays = await Db.PaymentRecords.AsNoTracking().Where(p => p.IsConfirmed).ToListAsync();
+            _ledger = FinancialLedgerService.Compute(allClients, Contracts, allConfirmedPays);
+            Leads = await Db.LeadProposals.OrderByDescending(l => l.CreatedAt).ToListAsync();
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private void FilterStatus(ContractStatus? status) => SelectedStatusFilter = status;
+
+    private static string GetContractStatusBadge(ContractStatus status) => status switch
+    {
+        ContractStatus.Completed => "badge-green",
+        ContractStatus.Active => "badge-blue",
+        ContractStatus.Cancelled => "badge-red",
+        _ => "badge-gray"
+    };
+
+    private void OpenContractDetail(Contract contract)
+    {
+        SelectedContract = contract;
+        ConfirmDeleteContractId = null;
+        ShowDetailModal = true;
     }
 
     private void OpenNewContractModal()
     {
+        var prefix = string.IsNullOrWhiteSpace(State.Preferences.InvoicePrefix) ? "CNT-2026-" : State.Preferences.InvoicePrefix;
+        var nextSeq = Contracts.Count + 1;
+        while (Contracts.Any(c => string.Equals(c.ContractNumber, $"{prefix}{nextSeq:D3}", StringComparison.OrdinalIgnoreCase)))
+        {
+            nextSeq++;
+        }
         NewContract = new Contract
         {
+            ContractNumber = $"{prefix}{nextSeq:D3}",
             StartDate = DateTime.Now,
-            DeliveryDeadline = DateTime.Now.AddDays(30),
+            DeliveryDeadline = DateTime.Now.AddDays(Math.Max(7, State.Preferences.PaymentDueDays)),
             Status = ContractStatus.Active,
             ClientId = Clients.FirstOrDefault()?.Id ?? Guid.Empty
         };
@@ -253,6 +786,7 @@
             new ContractItem { Title = "تصميم واجهات المستخدم وهوية المشروع", Price = 3000, TargetRole = RoleType.Designer, EstimatedHours = 15 },
             new ContractItem { Title = "برمجة وتطوير النظام وقواعد البيانات", Price = 8000, TargetRole = RoleType.Developer, EstimatedHours = 35 }
         };
+        EditContractCustomValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         ShowModal = true;
     }
@@ -268,40 +802,292 @@
         });
     }
 
-    private void CloseModal() => ShowModal = false;
+    private void AddQuoteLineItem()
+    {
+        NewLeadQuoteItems.Add(new QuoteLineDraft
+        {
+            Title = string.IsNullOrWhiteSpace(NewLead.ProjectTitle) ? "خدمة أو حزمة عمل" : $"بند تنفيذ - {NewLead.ProjectTitle}",
+            Amount = 1500m
+        });
+    }
+
+    private void CloseModal()
+    {
+        ShowModal = false;
+        ShowDetailModal = false;
+        ShowLeadsModal = false;
+        SelectedContract = null;
+        ConfirmDeleteContractId = null;
+    }
+
+    private async Task SaveLeadProposal()
+    {
+        if (IsBusy) return;
+        var effectiveAmount = EffectiveLeadProposedAmount;
+        if (string.IsNullOrWhiteSpace(NewLead.FullName) || string.IsNullOrWhiteSpace(NewLead.ProjectTitle) || effectiveAmount <= 0)
+        {
+            State.ShowNotification("يرجى إدخال اسم العميل وعنوان العرض والقيمة", "warning");
+            return;
+        }
+
+        IsBusy = true;
+        try
+        {
+            NewLead.ProposedAmount = effectiveAmount;
+            NewLead.QuoteValidityDays = Math.Clamp(NewLead.QuoteValidityDays <= 0 ? 14 : NewLead.QuoteValidityDays, 1, 180);
+            var cleanLines = NewLeadQuoteItems
+                .Where(q => !string.IsNullOrWhiteSpace(q.Title) && q.Amount > 0m)
+                .ToList();
+            NewLead.QuoteItemsJson = cleanLines.Count > 0
+                ? System.Text.Json.JsonSerializer.Serialize(cleanLines)
+                : string.Empty;
+
+            Db.LeadProposals.Add(NewLead);
+            await Db.SaveChangesAsync();
+            NewLead = new LeadProposal();
+            NewLeadQuoteItems.Clear();
+            await LoadContractsAsync();
+            State.ShowNotification("تم حفظ عرض السعر بنجاح");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task ExportLeadQuotePdf(LeadProposal lead)
+    {
+        var items = new List<(string Title, decimal Amount)>();
+        if (!string.IsNullOrWhiteSpace(lead.QuoteItemsJson))
+        {
+            try
+            {
+                var parsed = System.Text.Json.JsonSerializer.Deserialize<List<QuoteLineDraft>>(lead.QuoteItemsJson);
+                if (parsed != null)
+                {
+                    foreach (var row in parsed.Where(r => !string.IsNullOrWhiteSpace(r.Title) && r.Amount > 0m))
+                    {
+                        items.Add((row.Title, row.Amount));
+                    }
+                }
+            }
+            catch { /* Ignore invalid quote JSON and fall back */ }
+        }
+        if (items.Count == 0)
+        {
+            items.Add((lead.ProjectTitle, lead.ProposedAmount));
+        }
+
+        var clientDisplay = string.IsNullOrWhiteSpace(lead.CompanyName)
+            ? lead.FullName
+            : $"{lead.FullName} — {lead.CompanyName}";
+        var pdfBytes = PdfSvc.GenerateQuoteProposalPdf(
+            State.BuildDocumentInfo(),
+            clientDisplay,
+            lead.ProjectTitle,
+            items,
+            lead.QuoteValidityDays > 0 ? lead.QuoteValidityDays : 14,
+            lead.Scope);
+        var b64 = Convert.ToBase64String(pdfBytes);
+        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Quote_{DateTime.Now:yyyyMMddHHmm}.pdf", "application/pdf", b64);
+        State.ShowNotification($"تم توليد وتنزيل عرض السعر PDF لـ {lead.FullName}");
+    }
+
+    private async Task ConvertLead(LeadProposal lead)
+    {
+        if (IsBusy) return;
+        if (string.Equals(lead.Status, "converted", StringComparison.OrdinalIgnoreCase))
+        {
+            State.ShowNotification("تم تحويل هذا العرض إلى عميل وعقد مسبقاً.", "warning");
+            return;
+        }
+        IsBusy = true;
+        try
+        {
+            var (cl, ctr) = AgencyOperationsHelper.ConvertLeadToClientAndContract(lead);
+            Db.Clients.Add(cl);
+            Db.Contracts.Add(ctr);
+            await Db.SaveChangesAsync();
+            Clients = await Db.Clients.OrderBy(c => c.FullName).ToListAsync();
+            await LoadContractsAsync();
+            State.ShowNotification($"تم تحويل عرض السعر إلى عميل وعقد رقم {ctr.ContractNumber}");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task RenewRetainerCycle(Contract contract)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            AgencyOperationsHelper.AdvanceRetainerBillingDate(contract);
+            await Db.SaveChangesAsync();
+            await LoadContractsAsync();
+            SelectedContract = Contracts.FirstOrDefault(c => c.Id == contract.Id);
+            State.ShowNotification($"تم تجديد دورة العقد الشهري؛ الفاتورة القادمة: {contract.NextBillingDate:yyyy/MM/dd}");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task CopyTrackingLink(Contract contract)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(CloudSvc.Config.WebPortalBaseUrl)
+            ? "https://vivid-pulsee.netlify.app"
+            : CloudSvc.Config.WebPortalBaseUrl.TrimEnd('/');
+        var url = $"{baseUrl}/?track={contract.TrackingToken}";
+        await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", url);
+        State.ShowNotification($"تم نسخ رابط المتابعة المباشر: {url}");
+    }
 
     private async Task SaveContract()
     {
-        if (NewContract.ClientId == Guid.Empty || string.IsNullOrWhiteSpace(NewContract.Title)) return;
+        if (IsBusy) return;
+        if (NewContract.ClientId == Guid.Empty || string.IsNullOrWhiteSpace(NewContract.Title))
+        {
+            State.ShowNotification("يرجى اختيار العميل وإدخال عنوان المشروع", "warning");
+            return;
+        }
 
-        NewContract.TotalAmount = NewContractItems.Sum(i => i.Price);
-        NewContract.Items = NewContractItems;
+        if (NewContractItems.Count == 0 || NewContractItems.Any(i => i.Price < 0m || i.EstimatedHours < 0m) || NewContractItems.Sum(i => i.Price) <= 0m)
+        {
+            State.ShowNotification("يرجى التأكد من عدم وجود أسعار أو ساعات سالبة وأن إجمالي البنود أكبر من صفر", "warning");
+            return;
+        }
+        if (NewContract.DeliveryDeadline.Date < NewContract.StartDate.Date)
+        {
+            State.ShowNotification("موعد التسليم النهائي لا يمكن أن يكون قبل تاريخ بدء العقد", "warning");
+            return;
+        }
 
-        Db.Contracts.Add(NewContract);
-        await Db.SaveChangesAsync();
-        ShowModal = false;
-        await LoadContractsAsync();
-        State.ShowNotification($"تم إنشاء العقد رقم {NewContract.ContractNumber} بنجاح");
+        IsBusy = true;
+        try
+        {
+            NewContract.TotalAmount = NewContractItems.Sum(i => i.Price);
+            if (NewContract.IsRetainer && !NewContract.NextBillingDate.HasValue)
+            {
+                var day = Math.Clamp(NewContract.BillingDay, 1, 28);
+                var start = NewContract.StartDate;
+                NewContract.NextBillingDate = new DateTime(start.Year, start.Month, Math.Min(day, DateTime.DaysInMonth(start.Year, start.Month))).AddMonths(1);
+            }
+            NewContract.Items = NewContractItems;
+
+            Db.Contracts.Add(NewContract);
+            await Db.SaveChangesAsync();
+            if (ContractCustomFields.Count > 0) await ExtSvc.SetEntityCustomValuesAsync("contract", NewContract.Id, EditContractCustomValues);
+            var linkedClient = Clients.FirstOrDefault(c => c.Id == NewContract.ClientId);
+            var autoRep = await new ZaidAutomationAndAnalyticsEngine(Db, ExtNotifier).TriggerEventAsync(
+                new AutomationEventContext(
+                    "contract_created",
+                    Title: NewContract.Title,
+                    Amount: NewContract.TotalAmount,
+                    ClientId: NewContract.ClientId,
+                    ClientName: linkedClient?.FullName ?? "",
+                    ContractId: NewContract.Id,
+                    ContractTitle: NewContract.Title));
+            CloseModal();
+            await LoadContractsAsync();
+            var autoNote = autoRep.MatchedRulesCount > 0 ? $" • ⚡ نُفّذت {autoRep.MatchedRulesCount} أتمتة ({autoRep.TasksCreatedCount} مهام)" : "";
+            State.ShowNotification($"تم إنشاء العقد رقم {NewContract.ContractNumber} بنجاح{autoNote}");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task UpdateContractStatus(Contract contract, string? val)
+    {
+        if (IsBusy) return;
+        if (Enum.TryParse<ContractStatus>(val, out var status))
+        {
+            IsBusy = true;
+            try
+            {
+                contract.Status = status;
+                await Db.SaveChangesAsync();
+                await LoadContractsAsync();
+                SelectedContract = Contracts.FirstOrDefault(c => c.Id == contract.Id);
+                State.ShowNotification($"تم تحديث حالة العقد إلى: {status.ToArabic()}");
+            }
+            finally { IsBusy = false; }
+        }
+    }
+
+    private async Task DeleteContract(Contract contract)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteContractId = null;
+        ShowDetailModal = false;
+        SelectedContract = null;
+        try
+        {
+            Db.Contracts.Remove(contract);
+            await Db.SaveChangesAsync();
+            await LoadContractsAsync();
+            State.ShowNotification("تم حذف العقد بنجاح");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task PrintContract(Contract contract)
     {
-        var html = ContractSvc.GenerateContractHtml(contract);
+        var ctrFin = _ledger.GetContract(contract.Id);
+        var html = ContractSvc.GenerateContractHtml(
+            contract,
+            State.Preferences.AgencyName,
+            State.Preferences.AgencySlogan,
+            State.Preferences.AgencyPhone,
+            State.Preferences.AgencyAddress,
+            effectivePaidOverride: ctrFin.EffectivePaid,
+            remainingBalanceOverride: ctrFin.RemainingBalance);
         await JS.InvokeVoidAsync("agencyInterop.printHtml", html);
         State.ShowNotification("جاري إرسال العقد الرسمي إلى الطابعة");
     }
 
+    private async Task ExportContractPdf(Contract contract)
+    {
+        var pdfBytes = PdfSvc.GenerateContractPdf(State.BuildDocumentInfo(), contract);
+        var b64 = Convert.ToBase64String(pdfBytes);
+        await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", $"Contract_{contract.ContractNumber}.pdf", "application/pdf", b64);
+        State.ShowNotification($"تم تصدير العقد الرسمي {contract.ContractNumber} بصيغة PDF");
+    }
+
     private async Task DecomposeContract(Contract contract)
     {
-        int count = await ContractSvc.DecomposeContractToTasksAsync(contract.Id);
-        await LoadContractsAsync();
-        if (count > 0)
+        if (IsBusy) return;
+        IsBusy = true;
+        try
         {
-            State.ShowNotification($"تم بنجاح تفكيك العقد وتوليد {count} مهام لفريق العمل");
+            int count = await ContractSvc.DecomposeContractToTasksAsync(contract.Id);
+            await LoadContractsAsync();
+            if (SelectedContract != null)
+            {
+                SelectedContract = Contracts.FirstOrDefault(c => c.Id == contract.Id);
+            }
+            if (count > 0)
+            {
+                State.ShowNotification($"تم بنجاح تفكيك العقد وتوليد {count} مهام لفريق العمل");
+            }
+            else
+            {
+                var hasActiveMembers = await Db.TeamMembers.AnyAsync(m => m.IsActive);
+                State.ShowNotification(
+                    hasActiveMembers
+                        ? "جميع بنود هذا العقد تم تحويلها مسبقاً لمهام عمل"
+                        : "لا يوجد أعضاء فريق نشطون لتكليف المهام إليهم — أضف كوادر فريق العمل أولاً",
+                    "warning");
+            }
         }
-        else
+        finally { IsBusy = false; }
+    }
+
+    private void HandleExternalRefresh() => _ = InvokeAsync(async () =>
+    {
+        if (!IsBusy && !ShowModal && !ShowDetailModal && !ShowLeadsModal)
         {
-            State.ShowNotification("جميع بنود هذا العقد تم تحويلها مسبقاً لمهام عمل", "warning");
+            await LoadContractsAsync();
         }
+        StateHasChanged();
+    });
+    public void Dispose()
+    {
+        State.OnChange -= HandleExternalRefresh;
+        ExtNotifier.OnExtensionsChanged -= HandleExternalRefresh;
     }
 }

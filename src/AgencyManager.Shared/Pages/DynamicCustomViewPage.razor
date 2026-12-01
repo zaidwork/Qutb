@@ -1,0 +1,150 @@
+@using AgencyManager.Core.Models
+@inject AgencyDynamicExtensionService ExtSvc
+@inject DynamicExtensionNotifier ExtNotifier
+@inject AppState State
+@implements IDisposable
+
+<div class="content-card">
+    @if (IsLoading)
+    {
+        <div style="padding: 36px; text-align: center; color: var(--text-muted);">جاري تحميل البيانات الحية...</div>
+    }
+    else if (Evaluated == null)
+    {
+        <div style="padding: 36px; text-align: center;">
+            <h3 style="margin: 0 0 8px;">هذه الشاشة المخصصة غير موجودة أو تم تعطيلها</h3>
+            <p style="color: var(--text-muted); font-size: 13px; margin: 0 0 14px;">يمكنك إدارتها أو استعادتها من تبويب «التطويرات» داخل مساعد زيد الذكي.</p>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="@(() => State.SetTab("Dashboard"))">العودة للوحة الرئيسية</button>
+        </div>
+    }
+    else
+    {
+        <div class="card-header-bar" style="flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
+            <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="width: 38px; height: 38px; border-radius: 12px; display: inline-flex; align-items: center; justify-content: center; font-size: 18px; background: @(Evaluated.Definition.AccentHex)1A; border: 1px solid @(Evaluated.Definition.AccentHex)44; color: @Evaluated.Definition.AccentHex;">
+                    @Evaluated.Definition.Icon
+                </span>
+                <div>
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <h3 style="margin: 0; font-size: 17px;">@Evaluated.Definition.Title</h3>
+                        <span class="badge badge-blue" style="font-size: 10.5px;">✦ شاشة ديناميكية من بناء زيد</span>
+                    </div>
+                    <div style="font-size: 12.5px; color: var(--text-muted); margin-top: 2px;">
+                        @(string.IsNullOrWhiteSpace(Evaluated.Definition.Description) ? Evaluated.SummaryText : Evaluated.Definition.Description)
+                    </div>
+                </div>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <input class="form-control" style="width: 220px; font-size: 12.5px; padding: 6px 10px;" placeholder="بحث سريع في النتائج..." @bind="SearchQuery" @bind:event="oninput" />
+                <button type="button" class="btn btn-secondary btn-sm" @onclick="LoadViewAsync">تحديث حي ↻</button>
+                @if (State.IsAdmin)
+                {
+                    <button type="button" class="btn btn-ghost btn-sm" @onclick="@(() => State.SetTab("ZaidAi"))">إدارة عبر زيد ✦</button>
+                }
+            </div>
+        </div>
+
+        <div style="padding: 10px 14px; border-radius: 12px; background: @(Evaluated.Definition.AccentHex)10; border: 1px solid @(Evaluated.Definition.AccentHex)33; font-size: 13px; font-weight: 700; color: var(--text-primary); margin-bottom: 14px;">
+            @Evaluated.SummaryText
+        </div>
+
+        var visibleRows = FilteredRows;
+        if (visibleRows.Count == 0)
+        {
+            <div style="padding: 36px; text-align: center; color: var(--text-muted); font-size: 13.5px;">
+                لا توجد سجلات مطابقة لهذا العرض المخصص حالياً.
+            </div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            @foreach (var col in Evaluated.Columns)
+                            {
+                                <th>@col</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in visibleRows)
+                        {
+                            <tr>
+                                @foreach (var cell in row)
+                                {
+                                    <td>@cell</td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter] public string ViewKey { get; set; } = string.Empty;
+
+    private EvaluatedCustomView? Evaluated;
+    private bool IsLoading = true;
+    private string SearchQuery = string.Empty;
+    private string _loadedKey = string.Empty;
+
+    private List<List<string>> FilteredRows
+    {
+        get
+        {
+            if (Evaluated == null) return [];
+            if (string.IsNullOrWhiteSpace(SearchQuery)) return Evaluated.Rows;
+            return Evaluated.Rows
+                .Where(r => r.Any(cell => ZaidPersonaHelper.ContainsNormalized(cell, SearchQuery)))
+                .ToList();
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        ExtNotifier.OnExtensionsChanged += HandleExtensionsChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.Equals(_loadedKey, ViewKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _loadedKey = ViewKey;
+            await LoadViewAsync();
+        }
+    }
+
+    private void HandleExtensionsChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadViewAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadViewAsync()
+    {
+        IsLoading = true;
+        try
+        {
+            Evaluated = string.IsNullOrWhiteSpace(ViewKey)
+                ? null
+                : await ExtSvc.EvaluateCustomViewAsync(ViewKey);
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        ExtNotifier.OnExtensionsChanged -= HandleExtensionsChanged;
+    }
+}

@@ -1,326 +1,2128 @@
+@using Microsoft.Extensions.DependencyInjection
+@using AgencyManager.Core.Common
+@using AgencyManager.Core.Interfaces
 @inherits LayoutComponentBase
 @inject AppState State
 @inject AppDbContext Db
+@inject IDbContextFactory<AppDbContext> DbFactory
+@inject NavigationManager Nav
 @inject AdminPinService PinService
-@implements IDisposable
+@inject SystemLockNotifier LockNotifier
+@inject SupabaseCloudService CloudSvc
+@inject ZaidAiService ZaidSvc
+@inject DynamicExtensionNotifier ExtNotifier
+@inject GitHubAutoUpdateService UpdateSvc
+@inject IAppShutdownService ShutdownSvc
+@inject IDesktopToastService ToastSvc
+@inject IServiceScopeFactory ScopeFactory
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
 @if (PinService.IsLocked)
 {
-    <!-- شاشة التحقق الأمني الاحترافية للمدير العام -->
-    <PinLockScreen OnUnlocked="HandleUnlocked" />
+    <ErrorBoundary>
+        <ChildContent>
+            <PinLockScreen OnUnlocked="HandleUnlocked" />
+        </ChildContent>
+        <ErrorContent Context="ex">
+            <div style="min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #F1F5F9;">
+                <div class="content-card" style="max-width: 520px; text-align: center;">
+                    <h3>تعذر تحميل شاشة القفل مؤقتاً</h3>
+                    <p style="font-size: 13px; color: var(--text-muted);">@ex.Message</p>
+                    <button type="button" class="btn btn-primary" @onclick="RecoverFromErrorBoundary">إعادة التحميل الآمن 🔄</button>
+                </div>
+            </div>
+        </ErrorContent>
+    </ErrorBoundary>
 }
 else
 {
     <div class="app-shell">
-        <!-- القائمة الجانبية التنفيذية لإدارة الوكالة -->
-        <aside class="sidebar">
+        <!-- خلفية أبل السينمائية الحية للواجهات الزجاجية (macOS Sonoma Ambient Mesh) -->
+        <div class="apple-ambient-canvas" aria-hidden="true">
+            <div class="app-ambient-orb app-orb-1"></div>
+            <div class="app-ambient-orb app-orb-2"></div>
+            <div class="app-ambient-orb app-orb-3"></div>
+            <div class="app-ambient-orb app-orb-4"></div>
+            <div class="app-frost-layer"></div>
+        </div>
+
+        @if (ShowMobileSidebar)
+        {
+            <div class="sidebar-mobile-backdrop" @onclick="@(() => ShowMobileSidebar = false)"></div>
+        }
+
+        @if (ShowPeriodDropdown || ShowNotificationDropdown || ShowSpotlight)
+        {
+            <div class="apple-click-backdrop" @onclick="CloseAllPopovers"></div>
+        }
+
+        <!-- القائمة الجانبية الزجاجية العائمة لشركة أبل (RTL - على اليمين) -->
+        <aside class="sidebar @(ShowMobileSidebar ? "mobile-open" : "")">
             <div class="sidebar-header">
-                <div class="brand-icon">
-                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                        <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
-                    </svg>
-                </div>
-                <div class="brand-text">
-                    <h2>إدارة الوكالة</h2>
-                    <span>المنظومة التنفيذية المركزية</span>
+                <div class="sidebar-brand-group">
+                    <div class="brand-icon-apple">
+                        <img src="_content/AgencyManager.Shared/brand/vivid-pulse-mark.png" alt="Vivid Pulse" />
+                    </div>
+                    <div class="brand-text">
+                        <h2>Vivid Pulse</h2>
+                        <div class="brand-status-tag">
+                            <span class="live-dot-green"></span>
+                            <span>@DisplayBrandSlogan</span>
+                        </div>
+                    </div>
                 </div>
             </div>
 
             <nav class="sidebar-menu">
-                <div class="menu-label">القيادة والمالية</div>
-                <button class="nav-item @(State.CurrentTab == "Dashboard" ? "active" : "")" @onclick="@(() => State.SetTab("Dashboard"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="3" width="7" height="9" rx="1.5"></rect>
-                            <rect x="14" y="3" width="7" height="5" rx="1.5"></rect>
-                            <rect x="14" y="12" width="7" height="9" rx="1.5"></rect>
-                            <rect x="3" y="16" width="7" height="5" rx="1.5"></rect>
-                        </svg>
-                    </span>
-                    <span>المؤشرات والمالية</span>
-                </button>
+                @if (State.CanAccessTab("ZaidAi"))
+                {
+                    <!-- المساعد التنفيذي زيد AI (أدمن فقط) -->
+                    <button class="nav-item zaid-nav-item @(State.CurrentTab == "ZaidAi" ? "active" : "")" data-nav="ZaidAi" @onclick="@(() => NavigateTo("ZaidAi"))">
+                        <div class="nav-item-content">
+                            <span style="font-weight: 800;">@TabLabel("ZaidAi", "مساعد زيد AI")</span>
+                            <span class="badge-pill" style="background: rgba(255,255,255,0.92); color: var(--primary-blue); border: 1px solid var(--primary-blue-border);">✦ ذكي</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M12 2L14.8 8.6L21.5 9.3L16.4 14L17.9 20.6L12 17.1L6.1 20.6L7.6 14L2.5 9.3L9.2 8.6L12 2Z"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
 
-                <button class="nav-item @(State.CurrentTab == "Contracts" ? "active" : "")" @onclick="@(() => State.SetTab("Contracts"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-                            <polyline points="14 2 14 8 20 8"></polyline>
-                            <line x1="16" y1="13" x2="8" y2="13"></line>
-                            <line x1="16" y1="17" x2="8" y2="17"></line>
-                        </svg>
-                    </span>
-                    <span>العقود والطباعة الرسمية</span>
-                </button>
+                @if (State.CanAccessTab("Dashboard"))
+                {
+                    <!-- 1. نظرة عامة (الداشبورد) -->
+                    <button class="nav-item @(State.CurrentTab == "Dashboard" ? "active" : "")" data-nav="Dashboard" @onclick="@(() => NavigateTo("Dashboard"))">
+                        <div class="nav-item-content">
+                            <span>@TabLabel("Dashboard", "نظرة عامة")</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                                <polyline points="9 22 9 12 15 12 15 22"></polyline>
+                            </svg>
+                        </span>
+                    </button>
+                }
 
-                <button class="nav-item @(State.CurrentTab == "Clients" ? "active" : "")" @onclick="@(() => State.SetTab("Clients"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
-                            <circle cx="9" cy="7" r="4"></circle>
-                            <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
-                            <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-                        </svg>
-                    </span>
-                    <span>حسابات وديون الزبائن</span>
-                </button>
+                @if (State.CanAccessTab("Contracts"))
+                {
+                    <!-- 2. المشاريع والعقود -->
+                    <button class="nav-item @(State.CurrentTab == "Contracts" ? "active" : "")" data-nav="Contracts" @onclick="@(() => NavigateTo("Contracts"))">
+                        <div class="nav-item-content">
+                            <span>@TabLabel("Contracts", "المشاريع والعقود")</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                                <polyline points="2 17 12 22 22 17"></polyline>
+                                <polyline points="2 12 12 17 22 12"></polyline>
+                            </svg>
+                        </span>
+                    </button>
+                }
 
-                <button class="nav-item @(State.CurrentTab == "Checks" ? "active" : "")" @onclick="@(() => State.SetTab("Checks"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="2" y="5" width="20" height="14" rx="2"></rect>
-                            <line x1="2" y1="10" x2="22" y2="10"></line>
-                            <circle cx="6" cy="15" r="1"></circle>
-                            <line x1="10" y1="15" x2="18" y2="15"></line>
-                        </svg>
-                    </span>
-                    <span>حافظة الشيكات المؤجلة</span>
-                    @if (DueSoonChecksCount > 0)
+                @if (State.CanAccessTab("Clients"))
+                {
+                    <!-- 3. العملاء -->
+                    <button class="nav-item @(State.CurrentTab == "Clients" ? "active" : "")" data-nav="Clients" @onclick="@(() => NavigateTo("Clients"))">
+                        <div class="nav-item-content">
+                            <span>@TabLabel("Clients", "العملاء")</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                                <circle cx="9" cy="7" r="4"></circle>
+                                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.CanAccessTab("Finance"))
+                {
+                    <!-- 4. المالية -->
+                    <button class="nav-item @(State.CurrentTab == "Finance" ? "active" : "")" data-nav="Finance" @onclick="@(() => NavigateTo("Finance"))">
+                        <div class="nav-item-content">
+                            <span>@TabLabel("Finance", "المالية")</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <line x1="12" y1="1" x2="12" y2="23"></line>
+                                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.CanAccessTab("Checks"))
+                {
+                    <!-- 5. الشيكات -->
+                    <button class="nav-item @(State.CurrentTab == "Checks" ? "active" : "")" data-nav="Checks" @onclick="@(() => NavigateTo("Checks"))">
+                        <div class="nav-item-content">
+                            <span>@TabLabel("Checks", "الشيكات")</span>
+                            @if (DueSoonChecksCount > 0)
+                            {
+                                <span class="badge-pill">@DueSoonChecksCount</span>
+                            }
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="1" y="4" width="22" height="16" rx="2" ry="2"></rect>
+                                <line x1="1" y1="10" x2="23" y2="10"></line>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.CanAccessTab("Tasks"))
+                {
+                    <!-- 6. الفريق -->
+                    <button class="nav-item @(State.CurrentTab == "Tasks" ? "active" : "")" data-nav="Tasks" @onclick="@(() => NavigateTo("Tasks"))">
+                        <div class="nav-item-content">
+                            <span>@TabLabel("Tasks", "الفريق")</span>
+                            @if (ActiveTasksCount > 0)
+                            {
+                                <span class="badge-pill">@ActiveTasksCount</span>
+                            }
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <polyline points="9 11 12 14 22 4"></polyline>
+                                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.CanAccessTab("Vault"))
+                {
+                    <!-- 7. خزنة البيانات -->
+                    <button class="nav-item @(State.CurrentTab == "Vault" ? "active" : "")" data-nav="Vault" @onclick="@(() => NavigateTo("Vault"))">
+                        <div class="nav-item-content">
+                            <span>خزنة البيانات</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.CanAccessTab("ClientPortal"))
+                {
+                    <!-- 8. بوابة العميل -->
+                    <button class="nav-item @(State.CurrentTab == "ClientPortal" ? "active" : "")" data-nav="ClientPortal" @onclick="@(() => NavigateTo("ClientPortal"))">
+                        <div class="nav-item-content">
+                            <span>بوابة العميل</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+                                <polyline points="15 3 21 3 21 9"></polyline>
+                                <line x1="10" y1="14" x2="21" y2="3"></line>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.CanAccessTab("CloudAdmin"))
+                {
+                    var cloudAlertCount = CloudSvc.UnreadIncomingMessagesCount + CloudSvc.PendingAdvancesCount;
+                    <!-- 9. مركز إدارة البوابة السحابية والحسابات والمراسلة (أدمن فقط) -->
+                    <button class="nav-item @(State.CurrentTab == "CloudAdmin" ? "active" : "")" data-nav="CloudAdmin" @onclick="@(() => NavigateTo("CloudAdmin"))">
+                        <div class="nav-item-content">
+                            <span>إدارة البوابة والحسابات</span>
+                            @if (cloudAlertCount > 0)
+                            {
+                                <span class="badge-pill" style="background: #FFF1F2; color: #E11D48; border: 1px solid #FECDD3;">@cloudAlertCount</span>
+                            }
+                            else
+                            {
+                                <span class="badge-pill" style="background: @(CloudSvc.IsConnected ? "var(--status-success-bg)" : "var(--primary-blue-soft)"); color: @(CloudSvc.IsConnected ? "var(--status-success)" : "var(--primary-blue)"); border: 1px solid @(CloudSvc.IsConnected ? "var(--status-success-border)" : "var(--primary-blue-border)");">
+                                    @(CloudSvc.IsConnected ? "متصل" : "مركز")
+                                </span>
+                            }
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (State.IsAdmin && DynamicCustomViews.Count > 0)
+                {
+                    <div style="margin: 10px 8px 4px; font-size: 10.5px; font-weight: 800; color: var(--text-muted); letter-spacing: 0.3px;">
+                        ✦ شاشات زيد المخصصة
+                    </div>
+                    @foreach (var cv in DynamicCustomViews)
                     {
-                        <span class="badge-pill">@DueSoonChecksCount</span>
+                        var cvTab = $"CustomView:{cv.Key}";
+                        <button class="nav-item @(State.CurrentTab == cvTab ? "active" : "")" data-nav="@cvTab" @onclick="@(() => NavigateTo(cvTab))">
+                            <div class="nav-item-content">
+                                <span>@cv.Title</span>
+                            </div>
+                            <span class="icon" style="color: @cv.AccentHex; font-size: 15px;">@cv.Icon</span>
+                        </button>
                     }
-                </button>
+                }
+            </nav>
 
-                <div class="menu-label">الفريق والعمليات</div>
-                <button class="nav-item @(State.CurrentTab == "Tasks" ? "active" : "")" @onclick="@(() => State.SetTab("Tasks"))">
+            <div class="sidebar-footer">
+                <!-- زر الإعدادات -->
+                <button class="nav-item @(State.CurrentTab == "Settings" ? "active" : "")" data-nav="Settings" @onclick="@(() => NavigateTo("Settings"))">
+                    <div class="nav-item-content">
+                        <span>الإعدادات</span>
+                    </div>
                     <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="9 11 12 14 22 4"></polyline>
-                            <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
-                        </svg>
-                    </span>
-                    <span>متابعة مهام الفريق</span>
-                    @if (ActiveTasksCount > 0)
-                    {
-                        <span class="badge-pill">@ActiveTasksCount</span>
-                    }
-                </button>
-
-                <button class="nav-item @(State.CurrentTab == "Finance" ? "active" : "")" @onclick="@(() => State.SetTab("Finance"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <circle cx="12" cy="12" r="10"></circle>
-                            <polyline points="12 6 12 12 16 14"></polyline>
-                        </svg>
-                    </span>
-                    <span>الاشتراكات والمصاريف</span>
-                </button>
-
-                <button class="nav-item @(State.CurrentTab == "Vault" ? "active" : "")" @onclick="@(() => State.SetTab("Vault"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                        </svg>
-                    </span>
-                    <span>خزنة السيرفرات المشفرة</span>
-                </button>
-
-                <div class="menu-label">بوابات خارجية</div>
-                <button class="nav-item @(State.CurrentTab == "ClientPortal" ? "active" : "")" @onclick="@(() => State.SetTab("ClientPortal"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <circle cx="12" cy="12" r="10"></circle>
-                            <line x1="2" y1="12" x2="22" y2="12"></line>
-                            <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path>
-                        </svg>
-                    </span>
-                    <span>بوابة متابعة العميل</span>
-                </button>
-
-                <div class="menu-label">النظام والأمان</div>
-                <button class="nav-item @(State.CurrentTab == "Settings" ? "active" : "")" @onclick="@(() => State.SetTab("Settings"))">
-                    <span class="icon">
-                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <circle cx="12" cy="12" r="3"></circle>
                             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
                         </svg>
                     </span>
-                    <span>إعدادات وأمان النظام</span>
                 </button>
-            </nav>
 
-            <div class="sidebar-footer">
+                <!-- بطاقة المستخدم السفلية مع القفل السريع -->
                 <div class="active-user-badge">
-                    <div class="user-avatar-circle">AD</div>
-                    <div class="user-info-text">
-                        <div class="name">المدير العام</div>
-                        <div class="role">نظام محمي ومشفر</div>
-                    </div>
                     <button class="sidebar-lock-btn" title="قفل النظام فوراً" @onclick="LockApp">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
                         </svg>
                     </button>
+
+                    <div class="user-identity-box" style="cursor: pointer;" @onclick="@(() => NavigateTo("Settings"))">
+                        <div class="user-info-text">
+                            <div class="name">
+                                <span>@DisplayAdminName</span>
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                                    <polyline points="6 9 12 15 18 9"></polyline>
+                                </svg>
+                            </div>
+                            <div style="font-size: 10px; color: var(--text-muted); font-weight: 500;">@DisplayAdminRoleLabel</div>
+                        </div>
+                        <div class="user-avatar-circle" style="background: linear-gradient(135deg, var(--primary-blue), var(--primary-blue-hover)); color: #FFFFFF;">
+                            <span>@DisplayAdminInitial</span>
+                        </div>
+                    </div>
                 </div>
             </div>
         </aside>
 
-        <!-- منطقة العمل الرئيسية -->
+        <!-- منطقة العمل الرئيسية الزجاجية لشركة أبل -->
         <div class="main-wrapper">
-            <!-- الشريط العلوي الاحترافي المنظم -->
-            <header class="topbar">
-                <div class="topbar-breadcrumb">
-                    <div class="crumb-root">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-                            <polyline points="9 22 9 12 15 12 15 22"></polyline>
+            <!-- الشريط العلوي الاحترافي الدقيق -->
+            <header class="apple-topbar">
+                <!-- الجهة اليمنى: زر القائمة للهاتف، الترحيب، اسم الصفحة، وفلتر الفترة -->
+                <div class="apple-topbar-right">
+                    <button class="apple-circle-btn mobile-nav-toggle" title="القائمة" @onclick="@(() => ShowMobileSidebar = !ShowMobileSidebar)">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <line x1="3" y1="6" x2="21" y2="6"></line>
+                            <line x1="3" y1="12" x2="21" y2="12"></line>
+                            <line x1="3" y1="18" x2="21" y2="18"></line>
                         </svg>
-                        <span>لوحة الإدارة</span>
+                    </button>
+                    <div>
+                        <div class="greeting-text">أهلاً، @DisplayAdminName</div>
+                        <div style="display: flex; align-items: center; gap: 10px; position: relative;">
+                            <h1 class="page-main-title">@GetTabTitle(State.CurrentTab)</h1>
+
+                            <!-- زر القائمة المنسدلة للفترة الزمنية -->
+                            <div class="apple-dropdown-pill" @onclick="TogglePeriodMenu" @onclick:stopPropagation="true">
+                                <span>@State.SelectedPeriodLabel</span>
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                                    <polyline points="6 9 12 15 18 9"></polyline>
+                                </svg>
+                            </div>
+
+                            @if (ShowPeriodDropdown)
+                            {
+                                <div class="apple-glass-dropdown animate-fade-in" @onclick:stopPropagation="true">
+                                    <div class="dropdown-item @(State.SelectedPeriod == "month" ? "selected" : "")" @onclick="@(() => SelectPeriod("month", "هذا الشهر"))">
+                                        <span>هذا الشهر (الحالي)</span>
+                                    </div>
+                                    <div class="dropdown-item @(State.SelectedPeriod == "quarter" ? "selected" : "")" @onclick="@(() => SelectPeriod("quarter", $"الربع الحالي (Q{((DateTime.Now.Month - 1) / 3) + 1})"))">
+                                        <span>الربع الحالي (Q@(((DateTime.Now.Month - 1) / 3) + 1))</span>
+                                    </div>
+                                    <div class="dropdown-item @(State.SelectedPeriod == "year" ? "selected" : "")" @onclick="@(() => SelectPeriod("year", $"السنة المالية {DateTime.Now.Year}"))">
+                                        <span>السنة المالية @DateTime.Now.Year</span>
+                                    </div>
+                                    <div class="dropdown-item @(State.SelectedPeriod == "all" ? "selected" : "")" @onclick="@(() => SelectPeriod("all", "كافة التعاقدات"))">
+                                        <span>كافة التعاقدات التراكمية</span>
+                                    </div>
+                                </div>
+                            }
+                        </div>
                     </div>
-                    <span class="crumb-separator">/</span>
-                    <span class="crumb-active">@GetTabTitle(State.CurrentTab)</span>
                 </div>
 
-                <div class="topbar-actions">
-                    <button class="btn btn-primary btn-sm" @onclick="@(() => State.SetTab("Contracts"))">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                            <line x1="12" y1="5" x2="12" y2="19"></line>
-                            <line x1="5" y1="12" x2="19" y2="12"></line>
+                <!-- الوسط: بحث Apple Spotlight التفاعلي مع Ctrl+K -->
+                <div class="apple-search-container" style="z-index: 1010;" @onclick:stopPropagation="true">
+                    <span class="apple-search-icon">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="11" cy="11" r="8"></circle>
+                            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
                         </svg>
-                        <span>عقد جديد</span>
+                    </span>
+                    <input id="apple-spotlight-input"
+                           type="text"
+                           class="apple-search-input"
+                           placeholder="بحث Spotlight في النظام..."
+                           value="@SearchText"
+                           @oninput="OnSpotlightInput"
+                           @onfocus="OpenSpotlight"
+                           @onkeydown="HandleSearchKeyDown" />
+                    @if (!string.IsNullOrEmpty(SearchText))
+                    {
+                        <button type="button" class="spotlight-clear-btn" @onclick="@(() => { SearchText = string.Empty; BuildSpotlightResults(); })">✕</button>
+                    }
+                    else
+                    {
+                        <span class="apple-search-shortcut">Ctrl K</span>
+                    }
+
+                    @if (ShowSpotlight)
+                    {
+                        <div class="apple-spotlight-popover animate-fade-in">
+                            <div class="spotlight-head">
+                                <span>@(string.IsNullOrWhiteSpace(SearchText) ? "انتقال سريع وإجراءات فورية" : $"نتائج Spotlight ({SpotlightResults.Count})")</span>
+                                <span class="font-mono" style="font-size: 10.5px; color: var(--text-subtle);">ESC للإغلاق</span>
+                            </div>
+
+                            @if (SpotlightResults.Count == 0)
+                            {
+                                <div style="padding: 20px; text-align: center; font-size: 12.5px; color: var(--text-muted);">
+                                    لا توجد نتائج مطابقة لعبارة "@SearchText"
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="spotlight-list">
+                                    @foreach (var item in SpotlightResults.Take(8))
+                                    {
+                                        <div class="spotlight-item" @onclick="@(() => ExecuteSpotlightResult(item))">
+                                            <div class="spotlight-item-right">
+                                                <span class="spotlight-squircle @item.ColorClass">
+                                                    @if (item.Category == "Contract")
+                                                    {
+                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><polyline points="2 17 12 22 22 17"></polyline></svg>
+                                                    }
+                                                    else if (item.Category == "Client")
+                                                    {
+                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+                                                    }
+                                                    else if (item.Category == "Task")
+                                                    {
+                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
+                                                    }
+                                                    else if (item.Category == "Check")
+                                                    {
+                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="1" y="4" width="22" height="16" rx="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>
+                                                    }
+                                                    else
+                                                    {
+                                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+                                                    }
+                                                </span>
+                                                <div>
+                                                    <div class="spotlight-title">@item.Title</div>
+                                                    <div class="spotlight-sub">@item.Subtitle</div>
+                                                </div>
+                                            </div>
+                                            <span class="spotlight-kind">@item.KindLabel</span>
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <!-- الجهة اليسرى: زر التحديث الحي، زر العقد الجديد، الإشعارات، والأفاتار -->
+                <div class="apple-topbar-left" style="position: relative; z-index: 1010;" @onclick:stopPropagation="true">
+                    @if (AvailableUpdate is { UpdateAvailable: true } && !ShowUpdateModal)
+                    {
+                        <button type="button" class="apple-update-pill animate-fade-in" title="يتوفر إصدار جديد جاهز للتطبيق الفوري" @onclick="@(() => { UpdateError = null; ShowUpdateModal = true; })">
+                            <span class="update-pulse-dot"></span>
+                            <span>تحديث v@AvailableUpdate.LatestVersion</span>
+                        </button>
+                    }
+                    @if (State.CanAccessTab("Contracts"))
+                    {
+                        <button class="apple-btn-pill primary" @onclick="HandleNewContractClick">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                <line x1="12" y1="5" x2="12" y2="19"></line>
+                                <line x1="5" y1="12" x2="19" y2="12"></line>
+                            </svg>
+                            <span>عقد جديد</span>
+                        </button>
+                    }
+
+                    <!-- جرس الإشعارات التفاعلي الحي -->
+                    <button class="apple-circle-btn" title="الإشعارات والتنبيهات" @onclick="ToggleNotifications">
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                        </svg>
+                        @if (LiveAlerts.Count > 0)
+                        {
+                            <span class="apple-notification-dot"></span>
+                        }
                     </button>
+
+                    @if (ShowNotificationDropdown)
+                    {
+                        <div class="apple-glass-dropdown notifications-menu animate-fade-in">
+                            <div class="dropdown-header">
+                                <strong>مركز التنبيهات الذكية</strong>
+                                <span class="badge @(LiveAlerts.Count > 0 ? "badge-blue" : "badge-green")">
+                                    @(LiveAlerts.Count > 0 ? $"{LiveAlerts.Count} تنبيهات" : "مكتمل")
+                                </span>
+                            </div>
+
+                            @if (LiveAlerts.Count == 0)
+                            {
+                                <div style="padding: 20px 14px; text-align: center; font-size: 12.5px; color: var(--text-muted);">
+                                    لا توجد استحقاقات أو مهام عاجلة حالياً
+                                </div>
+                            }
+                            else
+                            {
+                                @foreach (var alert in LiveAlerts.Take(5))
+                                {
+                                    <div class="notif-item" @onclick="@(() => { ShowNotificationDropdown = false; NavigateTo(alert.TargetTab); })">
+                                        <span class="notif-squircle @alert.ToneClass">
+                                            @if (alert.Kind == "check")
+                                            {
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="1" y="4" width="22" height="16" rx="2"></rect><line x1="1" y1="10" x2="23" y2="10"></line></svg>
+                                            }
+                                            else if (alert.Kind == "sub")
+                                            {
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                                            }
+                                            else
+                                            {
+                                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                                            }
+                                        </span>
+                                        <div class="notif-text">
+                                            <div class="notif-title">@alert.Title</div>
+                                            <div class="notif-sub">@alert.Subtitle</div>
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        </div>
+                    }
+
+                    <!-- أيقونة المدير العام -->
+                    <div class="apple-user-pill" @onclick="@(() => NavigateTo("Settings"))" title="إعدادات الحساب والنظام">
+                        <div class="apple-user-img" style="background: linear-gradient(135deg, var(--primary-blue), var(--primary-blue-hover)); display: flex; align-items: center; justify-content: center; color: white; font-weight: 800; font-size: 13px;">
+                            @DisplayAdminInitial
+                        </div>
+                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+                            <polyline points="6 9 12 15 18 9"></polyline>
+                        </svg>
+                    </div>
                 </div>
             </header>
 
-            <!-- الشاشات الرئيسية مع حاوية محددة العرض متناسقة لمنع التشتت البصري -->
+            <!-- منطقة التمرير للمحتوى مع الحركات السلسة ومظلة حماية الأخطاء -->
             <main class="page-container">
                 <div class="page-content-wrapper animate-fade-in">
-                    @switch (State.CurrentTab)
-                    {
-                        case "Dashboard":
-                            <DashboardView />
-                            break;
-                        case "Contracts":
-                            <ContractsView />
-                            break;
-                        case "Clients":
-                            <ClientsView />
-                            break;
-                        case "Checks":
-                            <ChecksView />
-                            break;
-                        case "Tasks":
-                            <TasksView />
-                            break;
-                        case "Finance":
-                            <FinanceView />
-                            break;
-                        case "Vault":
-                            <VaultView />
-                            break;
-                        case "ClientPortal":
-                            <ClientPortalView />
-                            break;
-                        case "Settings":
-                            <SettingsView />
-                            break;
-                        default:
-                            <DashboardView />
-                            break;
-                    }
+                    <ErrorBoundary @ref="_errorBoundary">
+                        <ChildContent>
+                            @if (Nav.Uri.Contains("/Error", StringComparison.OrdinalIgnoreCase) || Nav.Uri.Contains("/not-found", StringComparison.OrdinalIgnoreCase))
+                            {
+                                @Body
+                            }
+                            else if (!State.CanAccessTab(State.CurrentTab))
+                            {
+                                <TasksView />
+                            }
+                            else
+                            {
+                                @switch (State.CurrentTab)
+                                {
+                                    case "Dashboard":
+                                        <DashboardView />
+                                        break;
+                                    case "ZaidAi":
+                                        <ZaidView />
+                                        break;
+                                    case "Contracts":
+                                        <ContractsView />
+                                        break;
+                                    case "Clients":
+                                        <ClientsView />
+                                        break;
+                                    case "Checks":
+                                        <ChecksView />
+                                        break;
+                                    case "Tasks":
+                                        <TasksView />
+                                        break;
+                                    case "Finance":
+                                        <FinanceView />
+                                        break;
+                                    case "Vault":
+                                        <VaultView />
+                                        break;
+                                    case "ClientPortal":
+                                        <ClientPortalView />
+                                        break;
+                                    case "CloudAdmin":
+                                        <CloudAdminView />
+                                        break;
+                                    case "Settings":
+                                        <SettingsView />
+                                        break;
+                                    case string customTab when customTab.StartsWith("CustomView:", StringComparison.Ordinal):
+                                        <DynamicCustomViewPage ViewKey="@customTab[11..]" />
+                                        break;
+                                    default:
+                                        <DashboardView />
+                                        break;
+                                }
+                            }
+                        </ChildContent>
+                        <ErrorContent Context="ex">
+                            <div class="content-card" style="max-width: 620px; margin: 40px auto; text-align: center; border-color: #FCA5A5;">
+                                <div style="font-size: 28px; margin-bottom: 8px;">🛡️</div>
+                                <h3 style="margin: 0 0 8px;">التقط الصندوق الأسود خطأً غير متوقع في هذه الشاشة</h3>
+                                <p style="font-size: 12.5px; color: var(--text-muted); margin-bottom: 14px;">بياناتك في قاعدة SQLite آمنة ولم يتوقف البرنامج: @ex.Message</p>
+                                <div style="display: flex; justify-content: center; gap: 8px; flex-wrap: wrap;">
+                                    <button type="button" class="btn btn-primary" @onclick="RecoverFromErrorBoundary">إعادة تنشيط الشاشة 🔄</button>
+                                    <button type="button" class="btn btn-secondary" @onclick="@(() => { State.SetTab("Dashboard"); RecoverFromErrorBoundary(); })">العودة للرئيسية</button>
+                                </div>
+                            </div>
+                        </ErrorContent>
+                    </ErrorBoundary>
                 </div>
             </main>
         </div>
     </div>
 }
 
-<!-- توست الإشعارات الاحترافي -->
-@if (State.ShowToast)
+<!-- نافذة التحديث الذرّي الحي من GitHub (Apple Liquid Glass Update Modal) -->
+@if (ShowUpdateModal && AvailableUpdate is { UpdateAvailable: true } upd)
 {
-    <div class="toast-container">
-        <div class="toast">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#22C55E" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12"></polyline>
-            </svg>
-            <span>@State.ToastMessage</span>
-            <button style="background: none; border: none; color: #94A3B8; cursor: pointer; margin-right: 12px; font-size: 13px;" @onclick="State.CloseNotification">✕</button>
+    <div class="update-modal-backdrop animate-fade-in">
+        <div class="update-modal-card" @onclick:stopPropagation="true">
+            <div class="update-modal-header">
+                <div class="update-rocket-badge">🚀</div>
+                <div style="flex: 1; min-width: 0;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: var(--text-primary);">يتوفر تحديث جديد للنظام</h3>
+                        <span class="badge badge-blue font-mono dir-ltr">v@upd.CurrentVersion → v@upd.LatestVersion</span>
+                        @if (upd.IsMandatory)
+                        {
+                            <span class="badge" style="background: #FEE2E2; color: #B91C1C; border: 1px solid #FECACA;">تحديث إجباري</span>
+                        }
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
+                        @upd.ReleaseTitle • المصدر الموثّق: <span class="font-mono dir-ltr">@State.Preferences.GitHubUpdateRepo</span>
+                    </div>
+                </div>
+                @if (!upd.IsMandatory && !IsApplyingUpdate)
+                {
+                    <button type="button" class="btn btn-secondary btn-xs" style="border-radius: 50%; width: 30px; height: 30px; padding: 0;" @onclick="@(() => ShowUpdateModal = false)">✕</button>
+                }
+            </div>
+
+            <div class="update-meta-strip">
+                <span class="update-meta-chip">📦 @(string.IsNullOrWhiteSpace(upd.PackageFileName) ? "حزمة التحديث" : upd.PackageFileName)</span>
+                @if (upd.SizeBytes > 0)
+                {
+                    <span class="update-meta-chip font-mono dir-ltr">@FormatUpdateBytes(upd.SizeBytes)</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(upd.ExpectedSha256))
+                {
+                    <span class="update-meta-chip safe">🛡️ SHA-256 موثّق</span>
+                }
+                else
+                {
+                    <span class="update-meta-chip warn">⚠️ بصمة SHA-256 مفقودة</span>
+                }
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(upd.ReleaseNotes))
+            {
+                <div class="update-notes-box">
+                    <div style="font-size: 11px; font-weight: 800; color: var(--text-muted); margin-bottom: 6px;">ما الجديد في هذا الإصدار:</div>
+                    <div style="white-space: pre-wrap; font-size: 12.5px; line-height: 1.65; color: var(--text-secondary);">@upd.ReleaseNotes</div>
+                </div>
+            }
+
+            <div class="update-safety-note">
+                🛡️ <strong>حماية ذرّية كاملة:</strong> يتم أخذ نسخة احتياطية مشفّرة لقاعدة بياناتك تلقائياً قبل استبدال ملفات البرنامج، ومع استعادة فورية تلقائية (Auto-Rollback) في حال أي طارئ.
+            </div>
+            @if (string.IsNullOrWhiteSpace(upd.ExpectedSha256))
+            {
+                <div style="background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; border-radius: 12px; padding: 9px 12px; font-size: 12px; font-weight: 600;">
+                    🔒 زر التثبيت التلقائي معطّل أمنياً لأن هذا الإصدار على GitHub لم يُرفق معه <span class="font-mono dir-ltr">update-manifest.json</span> أو ملف <span class="font-mono dir-ltr">.sha256</span>. انشره عبر <span class="font-mono dir-ltr">GitHub Actions</span> أو <span class="font-mono dir-ltr">publish-release.ps1</span> لتفعيل التحديث الفوري.
+                </div>
+            }
+
+            @if (IsApplyingUpdate && UpdateProgress != null)
+            {
+                <div class="update-progress-wrap">
+                    <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 6px;">
+                        <span>@UpdateProgress.StageArabic</span>
+                        <span class="font-mono dir-ltr">@UpdateProgress.Percent%</span>
+                    </div>
+                    <div class="update-progress-track">
+                        <div class="update-progress-fill" style="width: @(UpdateProgress.Percent)%;"></div>
+                    </div>
+                </div>
+            }
+
+            @if (!string.IsNullOrWhiteSpace(UpdateError))
+            {
+                <div style="background: #FEF2F2; border: 1px solid #FECACA; color: #B91C1C; border-radius: 12px; padding: 10px 12px; font-size: 12.5px; font-weight: 600;">
+                    @UpdateError
+                </div>
+            }
+
+            <div class="update-modal-actions">
+                @if (ShutdownSvc.CanRestartSelf)
+                {
+                    <button type="button" class="btn btn-primary" disabled="@(IsApplyingUpdate || string.IsNullOrWhiteSpace(upd.ExpectedSha256))" @onclick="ApplyUpdateNowAsync">
+                        @(IsApplyingUpdate ? "جاري التحميل والتجهيز..." : "تحديث وإعادة التشغيل الآن 🚀")
+                    </button>
+                }
+                else if (GitHubAutoUpdateService.IsAllowedGitHubUrl(upd.HtmlReleaseUrl))
+                {
+                    <a class="btn btn-primary" href="@upd.HtmlReleaseUrl" target="_blank" rel="noopener noreferrer">
+                        فتح صفحة الإصدار على GitHub ↗
+                    </a>
+                }
+
+                @if (!upd.IsMandatory && !IsApplyingUpdate)
+                {
+                    <button type="button" class="btn btn-secondary" @onclick="@(() => ShowUpdateModal = false)">تذكيري لاحقاً</button>
+                    <button type="button" class="btn btn-secondary" style="color: var(--text-muted);" @onclick="SkipAvailableUpdate">تخطي هذا الإصدار</button>
+                }
+            </div>
         </div>
     </div>
 }
 
+<!-- شريط الحالة السحري العائم أثناء تنفيذ زيد للأوامر أمامك -->
+@if (State.ZaidMagicHudVisible)
+{
+    <div class="zaid-magic-hud animate-fade-in">
+        <div class="zaid-avatar" style="width: 30px; height: 30px; font-size: 13px; border-radius: 10px;">ز</div>
+        <div style="font-size: 12.5px; font-weight: 700; color: var(--text-primary);">@State.ZaidMagicHudText</div>
+        <button type="button" class="btn btn-secondary btn-xs" @onclick="StopZaidMagicAsync">إيقاف</button>
+        <button type="button" class="btn btn-primary btn-xs" @onclick="@(() => NavigateTo("ZaidAi"))">رجوع لزيد</button>
+    </div>
+}
+
+<!-- توست الإشعارات الزجاجي بأسلوب أبل -->
+@if (State.ShowToast)
+{
+    <div class="toast-container animate-fade-in">
+        <div class="toast">
+            @if (State.ToastType == "warning")
+            {
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#D97706" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                    <line x1="12" y1="9" x2="12" y2="13"></line>
+                    <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                </svg>
+            }
+            else if (State.ToastType == "error")
+            {
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#E11D48" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="15" y1="9" x2="9" y2="15"></line>
+                    <line x1="9" y1="9" x2="15" y2="15"></line>
+                </svg>
+            }
+            else if (State.ToastType == "info")
+            {
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--primary-blue)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                </svg>
+            }
+            else
+            {
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#059669" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path>
+                    <polyline points="22 4 12 14.01 9 11.01"></polyline>
+                </svg>
+            }
+            <span>@State.ToastMessage</span>
+            <button style="background: none; border: none; color: #64748B; cursor: pointer; margin-right: 12px; font-size: 13px;" @onclick="State.CloseNotification">✕</button>
+        </div>
+    </div>
+}
+
+<style>
+    .apple-click-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 990;
+        background: transparent;
+    }
+
+    .apple-glass-dropdown {
+        position: absolute;
+        top: 44px;
+        right: 0;
+        background: rgba(255, 255, 255, 0.94);
+        backdrop-filter: var(--backdrop-blur);
+        -webkit-backdrop-filter: var(--backdrop-blur);
+        border: 1px solid rgba(255, 255, 255, 0.98);
+        border-radius: var(--radius-md);
+        box-shadow: var(--shadow-float);
+        min-width: 220px;
+        z-index: 1020;
+        overflow: hidden;
+        padding: 6px;
+    }
+
+    .apple-glass-dropdown.notifications-menu {
+        left: 0;
+        right: auto;
+        min-width: 315px;
+    }
+
+    .dropdown-header {
+        padding: 10px 12px;
+        font-size: 12.5px;
+        border-bottom: 1px solid rgba(226, 232, 240, 0.7);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+
+    .dropdown-item {
+        padding: 9px 12px;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        cursor: pointer;
+        transition: var(--transition-apple);
+    }
+
+    .dropdown-item:hover {
+        background: rgba(15, 23, 42, 0.04);
+        color: var(--primary-blue);
+    }
+
+    .dropdown-item.selected {
+        background: var(--primary-blue-soft);
+        color: var(--primary-blue);
+        font-weight: 700;
+    }
+
+    .notif-item {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        cursor: pointer;
+        transition: var(--transition-apple);
+    }
+
+    .notif-item:hover {
+        background: rgba(15, 23, 42, 0.04);
+    }
+
+    .notif-squircle {
+        width: 30px;
+        height: 30px;
+        border-radius: 9px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .notif-squircle.amber { background: var(--accent-yellow-soft); color: var(--accent-yellow-dark); border: 1px solid var(--accent-yellow-border); }
+    .notif-squircle.red { background: var(--status-danger-bg); color: var(--status-danger); border: 1px solid var(--status-danger-border); }
+    .notif-squircle.blue { background: var(--primary-blue-soft); color: var(--primary-blue); border: 1px solid var(--primary-blue-border); }
+
+    .notif-text .notif-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--text-primary);
+    }
+
+    .notif-text .notif-sub {
+        font-size: 11px;
+        color: var(--text-muted);
+        margin-top: 2px;
+    }
+
+    .spotlight-clear-btn {
+        position: absolute;
+        left: 12px;
+        top: 50%;
+        transform: translateY(-50%);
+        background: rgba(148, 163, 184, 0.2);
+        border: none;
+        width: 19px;
+        height: 19px;
+        border-radius: 50%;
+        font-size: 10px;
+        color: var(--text-muted);
+        cursor: pointer;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .apple-spotlight-popover {
+        position: absolute;
+        top: 46px;
+        right: -40px;
+        left: -40px;
+        background: rgba(255, 255, 255, 0.94);
+        backdrop-filter: var(--backdrop-blur);
+        -webkit-backdrop-filter: var(--backdrop-blur);
+        border: 1px solid rgba(255, 255, 255, 0.98);
+        border-radius: 18px;
+        box-shadow: var(--shadow-float);
+        padding: 8px;
+        z-index: 1030;
+    }
+
+    .spotlight-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 6px 10px 8px 10px;
+        font-size: 11px;
+        font-weight: 700;
+        color: var(--text-muted);
+        border-bottom: 1px solid rgba(226, 232, 240, 0.6);
+        margin-bottom: 4px;
+    }
+
+    .spotlight-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        max-height: 320px;
+        overflow-y: auto;
+    }
+
+    .spotlight-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 8px 10px;
+        border-radius: 11px;
+        cursor: pointer;
+        transition: var(--transition-apple);
+    }
+
+    .spotlight-item:hover {
+        background: var(--primary-blue-soft);
+    }
+
+    .spotlight-item-right {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+    }
+
+    .spotlight-squircle {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .spotlight-squircle.blue { background: var(--primary-blue-soft); color: var(--primary-blue); }
+    .spotlight-squircle.green { background: var(--status-success-bg); color: var(--status-success); }
+    .spotlight-squircle.amber { background: var(--accent-yellow-soft); color: var(--accent-yellow-dark); }
+    .spotlight-squircle.gray { background: #F1F5F9; color: var(--text-secondary); }
+
+    .spotlight-title {
+        font-size: 12.5px;
+        font-weight: 700;
+        color: var(--text-primary);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 220px;
+    }
+
+    .spotlight-sub {
+        font-size: 11px;
+        color: var(--text-muted);
+    }
+
+    .spotlight-kind {
+        font-size: 10.5px;
+        font-weight: 700;
+        color: var(--text-muted);
+        background: rgba(148, 163, 184, 0.14);
+        padding: 2px 8px;
+        border-radius: var(--radius-pill);
+        flex-shrink: 0;
+    }
+
+    .apple-update-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 6px 13px;
+        border-radius: var(--radius-pill);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        background: linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(59, 130, 246, 0.14));
+        color: #047857;
+        font-size: 12px;
+        font-weight: 800;
+        cursor: pointer;
+        transition: var(--transition-apple);
+    }
+    .apple-update-pill:hover {
+        transform: translateY(-1px);
+        box-shadow: 0 6px 18px rgba(16, 185, 129, 0.22);
+    }
+    .update-pulse-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #10B981;
+        box-shadow: 0 0 0 4px rgba(16, 185, 129, 0.22);
+    }
+
+    .update-modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 2400;
+        background: rgba(15, 23, 42, 0.45);
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+    }
+    .update-modal-card {
+        width: 100%;
+        max-width: 560px;
+        background: rgba(255, 255, 255, 0.96);
+        border: 1px solid rgba(255, 255, 255, 0.98);
+        border-radius: 22px;
+        box-shadow: 0 28px 70px rgba(15, 23, 42, 0.28);
+        padding: 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+    }
+    .update-modal-header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+    .update-rocket-badge {
+        width: 46px;
+        height: 46px;
+        border-radius: 14px;
+        background: linear-gradient(135deg, var(--primary-blue), #10B981);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 22px;
+        flex-shrink: 0;
+        box-shadow: 0 10px 24px rgba(37, 99, 235, 0.24);
+    }
+    .update-meta-strip {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .update-meta-chip {
+        font-size: 11.5px;
+        font-weight: 700;
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #F1F5F9;
+        color: var(--text-secondary);
+        border: 1px solid #E2E8F0;
+    }
+    .update-meta-chip.safe {
+        background: #ECFDF5;
+        color: #047857;
+        border-color: #A7F3D0;
+    }
+    .update-meta-chip.warn {
+        background: #FFFBEB;
+        color: #B45309;
+        border-color: #FDE68A;
+    }
+    .update-notes-box {
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 14px;
+        padding: 12px 14px;
+        max-height: 210px;
+        overflow-y: auto;
+    }
+    .update-safety-note {
+        font-size: 12px;
+        color: #1E3A8A;
+        background: rgba(59, 130, 246, 0.08);
+        border: 1px solid rgba(59, 130, 246, 0.2);
+        border-radius: 12px;
+        padding: 10px 12px;
+        line-height: 1.55;
+    }
+    .update-progress-wrap {
+        background: #F8FAFC;
+        border: 1px solid #E2E8F0;
+        border-radius: 12px;
+        padding: 10px 12px;
+    }
+    .update-progress-track {
+        width: 100%;
+        height: 9px;
+        background: #E2E8F0;
+        border-radius: 999px;
+        overflow: hidden;
+    }
+    .update-progress-fill {
+        height: 100%;
+        background: linear-gradient(90deg, var(--primary-blue), #10B981);
+        border-radius: 999px;
+        transition: width 0.25s ease;
+    }
+    .update-modal-actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: flex-start;
+        padding-top: 4px;
+    }
+</style>
+
 @code {
     private int ActiveTasksCount = 0;
     private int DueSoonChecksCount = 0;
+    private bool ShowMobileSidebar = false;
+
+    private bool ShowPeriodDropdown = false;
+    private bool ShowNotificationDropdown = false;
+    private bool ShowSpotlight = false;
+    private string SearchText = "";
+
+    private DotNetObjectReference<MainLayout>? _dotNetRef;
+    private ErrorBoundary? _errorBoundary;
+    private bool _shortcutsInitialized = false;
+    private CancellationTokenSource? _cloudLoopCts;
+    private CancellationTokenSource? _spotlightCts;
+    private bool _disposed = false;
+    private Guid? _lastNotifiedMsgId;
+    private int _lastNotifiedAdvanceCount;
+
+    private List<AlertItem> LiveAlerts = new();
+    private List<SpotlightResult> SpotlightResults = new();
+    private List<CustomViewDefinition> DynamicCustomViews = new();
+    private List<UiOverrideDefinition> DynamicUiOverrides = new();
+
+    private UpdateCheckResult? AvailableUpdate;
+    private bool ShowUpdateModal = false;
+    private bool IsApplyingUpdate = false;
+    private UpdateProgressInfo? UpdateProgress;
+    private string? UpdateError;
+    private bool _updateCheckedThisSession = false;
+
+    private void RecoverFromErrorBoundary() => _errorBoundary?.Recover();
+
+    private string DisplayBrandSlogan
+    {
+        get
+        {
+            var ov = DynamicUiOverrides.LastOrDefault(o => o.IsEnabled && o.TargetKind.Equals("brand_slogan", StringComparison.OrdinalIgnoreCase));
+            return ov != null && !string.IsNullOrWhiteSpace(ov.Value) ? ov.Value : State.Preferences.AgencySlogan;
+        }
+    }
+
+    private string TabLabel(string tabKey, string defaultLabel) =>
+        AgencyDynamicExtensionService.ResolveTabLabel(tabKey, defaultLabel, DynamicUiOverrides);
+
+    private string DisplayAdminName =>
+        State.CurrentUser != null && !string.Equals(State.CurrentUser.Username, "admin", StringComparison.OrdinalIgnoreCase)
+            ? (string.IsNullOrWhiteSpace(State.CurrentUser.FullName) ? "عضو" : State.CurrentUser.FullName)
+            : (string.IsNullOrWhiteSpace(State.AdminGreetingName) ? "كمال" : State.AdminGreetingName);
+
+    private string DisplayAdminRoleLabel =>
+        State.CurrentUser != null && !string.Equals(State.CurrentUser.Username, "admin", StringComparison.OrdinalIgnoreCase)
+            ? State.CurrentUser.DisplayRoleTitle
+            : State.Preferences.AdminRoleTitle;
+
+    private string DisplayAdminInitial => string.IsNullOrWhiteSpace(DisplayAdminName) ? "V" : DisplayAdminName.Substring(0, 1);
 
     protected override async Task OnInitializedAsync()
     {
         State.OnChange += OnStateChanged;
-        
-        var admin = await Db.TeamMembers.FirstOrDefaultAsync(m => m.Role == RoleType.Admin);
-        if (admin != null)
+        State.OnZaidVisualSequenceRequested += ExecuteZaidVisualSequenceAsync;
+        ZaidSvc.RegisterSettingsHandlers(UpdatePreferencesFromZaid, () => State.Preferences);
+        PinService.OnLockStateChanged += OnPinLockChanged;
+        LockNotifier.LockRequested += OnSystemLockRequested;
+        CloudSvc.OnCloudStateChanged += OnCloudStateChanged;
+        ExtNotifier.OnExtensionsChanged += OnDynamicExtensionsChanged;
+        UpdateSvc.OnUpdateAvailable += OnGitHubUpdateDetected;
+
+        if (!string.IsNullOrWhiteSpace(DbInitializer.LastAutoRecoveryNotice))
         {
-            State.SetCurrentUser(admin);
+            State.ShowNotification(DbInitializer.LastAutoRecoveryNotice, "warning");
         }
 
-        await RefreshCounters();
+        if (!PinService.IsLocked)
+        {
+            await using var initDb = await DbFactory.CreateDbContextAsync();
+            var admin = await initDb.TeamMembers.AsNoTracking().FirstOrDefaultAsync(m => m.Role == RoleType.Admin);
+            if (admin != null)
+            {
+                State.SetCurrentUser(admin);
+                if (string.IsNullOrWhiteSpace(State.Preferences.AdminGreetingName))
+                {
+                    State.AdminGreetingName = "كمال";
+                }
+            }
+
+            await RefreshDynamicUiAsync();
+            await RefreshCountersAndAlerts();
+            BuildSpotlightResults();
+            StartCloudMonitorLoop();
+            TriggerStartupUpdateCheck();
+        }
     }
 
-    private void HandleUnlocked()
+    private void OnGitHubUpdateDetected(UpdateCheckResult result)
     {
+        if (_disposed || !result.UpdateAvailable) return;
+        _ = InvokeAsync(() =>
+        {
+            AvailableUpdate = result;
+            var isSkipped = !result.IsMandatory &&
+                            !string.IsNullOrWhiteSpace(State.Preferences.SkippedUpdateVersion) &&
+                            string.Equals(State.Preferences.SkippedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase);
+            if (!isSkipped && !PinService.IsLocked)
+            {
+                ShowUpdateModal = true;
+            }
+            StateHasChanged();
+        });
+    }
+
+    private void TriggerStartupUpdateCheck()
+    {
+        if (_disposed || _updateCheckedThisSession || !State.Preferences.AutoCheckUpdatesOnStartup) return;
+        _updateCheckedThisSession = true;
+        var repo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
+            ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
+            : State.Preferences.GitHubUpdateRepo;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(1200);
+                if (_disposed) return;
+                await UpdateSvc.CheckForUpdatesAsync(repo);
+            }
+            catch { }
+        });
+    }
+
+    private async Task ApplyUpdateNowAsync()
+    {
+        if (AvailableUpdate == null || IsApplyingUpdate) return;
+        IsApplyingUpdate = true;
+        UpdateError = null;
+        UpdateProgress = new UpdateProgressInfo("بدء تجهيز التحديث الذرّي...", 2, 0, AvailableUpdate.SizeBytes);
+        StateHasChanged();
+
+        try
+        {
+            var progress = new Progress<UpdateProgressInfo>(info =>
+            {
+                UpdateProgress = info;
+                _ = InvokeAsync(StateHasChanged);
+            });
+
+            var staged = await UpdateSvc.DownloadAndStageUpdateAsync(AvailableUpdate, progress: progress);
+            if (!staged.Success)
+            {
+                UpdateError = staged.Message;
+                State.ShowNotification(staged.Message, "error");
+                return;
+            }
+
+            State.ShowNotification("جاري إغلاق التطبيق وتبديل الإصدار تلقائياً...", "success");
+            await Task.Delay(400);
+            var launched = UpdateSvc.LaunchStagedUpdaterAndExit(staged, () => ShutdownSvc.RequestShutdown());
+            if (!launched)
+            {
+                UpdateError = "تم إلغاء تشغيل المحدّث أو لم تُمنح صلاحية الكتابة على مجلد البرنامج. أعد المحاولة والموافقة على نافذة الصلاحيات.";
+            }
+        }
+        catch (Exception ex)
+        {
+            UpdateError = $"تعذر إكمال التحديث: {ex.Message}";
+            State.ShowNotification(UpdateError, "error");
+        }
+        finally
+        {
+            IsApplyingUpdate = false;
+            StateHasChanged();
+        }
+    }
+
+    private void SkipAvailableUpdate()
+    {
+        if (AvailableUpdate != null && !AvailableUpdate.IsMandatory)
+        {
+            State.Preferences.SkippedUpdateVersion = AvailableUpdate.LatestVersion;
+            State.SavePreferences();
+            ShowUpdateModal = false;
+            State.ShowNotification($"تم تخطي تنبيه الإصدار v{AvailableUpdate.LatestVersion} (يمكنك التحديث بأي وقت من الإعدادات)", "info");
+        }
+    }
+
+    private static string FormatUpdateBytes(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes / (1024.0 * 1024.0):F1} MB";
+    }
+
+    private void OnDynamicExtensionsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            await RefreshDynamicUiAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task RefreshDynamicUiAsync()
+    {
+        try
+        {
+            await using var extDb = await DbFactory.CreateDbContextAsync();
+            var extSvc = new AgencyDynamicExtensionService(extDb);
+            DynamicCustomViews = await extSvc.GetCustomViewsAsync(includeDisabled: false);
+            DynamicUiOverrides = await extSvc.GetUiOverridesAsync(includeDisabled: false);
+        }
+        catch { }
+    }
+
+    private void OnCloudStateChanged()
+    {
+        if (!State.CanAccessTab("CloudAdmin") || PinService.IsLocked) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (!State.CanAccessTab("CloudAdmin") || PinService.IsLocked) return;
+            if (CloudSvc.LatestIncomingMessageId.HasValue &&
+                CloudSvc.LatestIncomingMessageId != _lastNotifiedMsgId &&
+                CloudSvc.UnreadIncomingMessagesCount > 0)
+            {
+                _lastNotifiedMsgId = CloudSvc.LatestIncomingMessageId;
+                if (State.CurrentTab != "CloudAdmin")
+                {
+                    State.ShowNotification($"رسالة جديدة في البوابة — {CloudSvc.LatestIncomingMessagePreview}", "info");
+                }
+                await ToastSvc.ShowToastAsync(
+                    "رسالة جديدة في البوابة السحابية",
+                    CloudSvc.LatestIncomingMessagePreview,
+                    () => _ = InvokeAsync(() => State.NavigateWithQuickAction("CloudAdmin", "CloudChat")));
+            }
+
+            if (CloudSvc.PendingAdvancesCount > _lastNotifiedAdvanceCount)
+            {
+                await ToastSvc.ShowToastAsync(
+                    "طلب سلفة جديد من بوابة الفريق",
+                    $"لديك {CloudSvc.PendingAdvancesCount} طلبات سلف بانتظار المراجعة",
+                    () => _ = InvokeAsync(() => State.NavigateWithQuickAction("CloudAdmin", "CloudAdvances")));
+            }
+            _lastNotifiedAdvanceCount = CloudSvc.PendingAdvancesCount;
+
+            await RefreshCountersAndAlerts();
+            StateHasChanged();
+        });
+    }
+
+    private void StartCloudMonitorLoop()
+    {
+        if (_disposed || PinService.IsLocked) return;
+        if (!State.CanAccessTab("CloudAdmin")) return;
+        _cloudLoopCts?.Cancel();
+        _cloudLoopCts?.Dispose();
+        _cloudLoopCts = new CancellationTokenSource();
+        var token = _cloudLoopCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var restored = await CloudSvc.TryRestoreSessionAsync();
+                if (restored && !token.IsCancellationRequested && !PinService.IsLocked && State.CanAccessTab("CloudAdmin"))
+                {
+                    await CloudSvc.RefreshLiveActivitySummaryAsync();
+                    using var initScope = ScopeFactory.CreateScope();
+                    var initDb = initScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    await CloudSvc.SyncWithCloudAsync(initDb);
+                }
+
+                int tick = 0;
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(6));
+                while (await timer.WaitForNextTickAsync(token))
+                {
+                    if (PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) continue;
+                    tick++;
+                    try
+                    {
+                        if (await CloudSvc.TryRestoreSessionAsync())
+                        {
+                            await CloudSvc.RefreshLiveActivitySummaryAsync();
+                            if (tick % 5 == 0)
+                            {
+                                using var syncScope = ScopeFactory.CreateScope();
+                                var syncDb = syncScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                                await CloudSvc.SyncWithCloudAsync(syncDb);
+                            }
+                        }
+                    }
+                    catch { /* تخطي الخطأ العابر دون قتل حلقة المراقبة */ }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!PinService.IsLocked && !_shortcutsInitialized)
+        {
+            _shortcutsInitialized = true;
+            try
+            {
+                _dotNetRef?.Dispose();
+                _dotNetRef = DotNetObjectReference.Create(this);
+                await JS.InvokeVoidAsync("agencyInterop.setupGlobalShortcuts", _dotNetRef);
+                await JS.InvokeVoidAsync("agencyInterop.setupIdleAutoLock", _dotNetRef, State.Preferences.AutoLockMinutes);
+                await ApplyPreferencesToUi();
+            }
+            catch { }
+        }
+        else if (firstRender)
+        {
+            await ApplyPreferencesToUi();
+        }
+    }
+
+    [JSInvokable]
+    public async Task HandleIdleAutoLock()
+    {
+        if (!PinService.IsLocked && State.Preferences.AutoLockMinutes > 0)
+        {
+            _shortcutsInitialized = false;
+            try
+            {
+                await JS.InvokeVoidAsync("agencyInterop.removeGlobalShortcuts");
+                await JS.InvokeVoidAsync("agencyInterop.removeIdleAutoLock");
+            }
+            catch { }
+            PinService.Lock($"قفل تلقائي بعد {State.Preferences.AutoLockMinutes} دقيقة خمول");
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void OnSystemLockRequested(string reason)
+    {
+        if (State.Preferences.LockOnWake && !PinService.IsLocked)
+        {
+            _shortcutsInitialized = false;
+            _ = InvokeAsync(async () =>
+            {
+                try
+                {
+                    await JS.InvokeVoidAsync("agencyInterop.removeGlobalShortcuts");
+                    await JS.InvokeVoidAsync("agencyInterop.removeIdleAutoLock");
+                }
+                catch { }
+                PinService.Lock(reason);
+                StateHasChanged();
+            });
+        }
+    }
+
+    private async Task ApplyPreferencesToUi()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("agencyInterop.applyAccentColor", State.Preferences.AccentColor, State.Preferences.CustomAccentHex);
+            await JS.InvokeVoidAsync("agencyInterop.applyGlassBlur", State.Preferences.GlassBlurLevel);
+            await JS.InvokeVoidAsync("agencyInterop.applyAnimations", State.Preferences.EnableSpringAnimations);
+            await JS.InvokeVoidAsync("agencyInterop.applyCompactMode", State.Preferences.CompactMode);
+        }
+        catch { }
+    }
+
+    [JSInvokable]
+    public async Task HandleSpotlightShortcut()
+    {
+        ShowPeriodDropdown = false;
+        ShowNotificationDropdown = false;
+        ShowSpotlight = true;
+        await BuildSpotlightResultsAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task HandleEscapeShortcut()
+    {
+        if (ShowSpotlight || ShowPeriodDropdown || ShowNotificationDropdown || ShowMobileSidebar)
+        {
+            CloseAllPopovers();
+            ShowMobileSidebar = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void CloseAllPopovers()
+    {
+        ShowPeriodDropdown = false;
+        ShowNotificationDropdown = false;
+        ShowSpotlight = false;
+    }
+
+    private void NavigateTo(string tabName)
+    {
+        CloseAllPopovers();
+        ShowMobileSidebar = false;
+        State.SetTab(tabName);
+    }
+
+    private void TogglePeriodMenu()
+    {
+        ShowPeriodDropdown = !ShowPeriodDropdown;
+        ShowNotificationDropdown = false;
+        ShowSpotlight = false;
+    }
+
+    private void SelectPeriod(string key, string label)
+    {
+        ShowPeriodDropdown = false;
+        State.SetPeriod(key, label);
+        State.ShowNotification($"تم تحديث النطاق الزمني إلى: {label}", "info");
+    }
+
+    private async Task ToggleNotifications()
+    {
+        ShowNotificationDropdown = !ShowNotificationDropdown;
+        ShowPeriodDropdown = false;
+        ShowSpotlight = false;
+        if (ShowNotificationDropdown)
+        {
+            await RefreshCountersAndAlerts();
+        }
+    }
+
+    private void HandleNewContractClick()
+    {
+        CloseAllPopovers();
+        State.NavigateWithQuickAction("Contracts", "NewContract");
+    }
+
+    private async Task OpenSpotlight()
+    {
+        ShowPeriodDropdown = false;
+        ShowNotificationDropdown = false;
+        ShowSpotlight = true;
+        await BuildSpotlightResultsAsync();
+    }
+
+    private async Task OnSpotlightInput(ChangeEventArgs e)
+    {
+        SearchText = e.Value?.ToString() ?? "";
+        ShowSpotlight = true;
+        _spotlightCts?.Cancel();
+        _spotlightCts?.Dispose();
+        _spotlightCts = new CancellationTokenSource();
+        var token = _spotlightCts.Token;
+        try
+        {
+            await Task.Delay(180, token);
+            if (!token.IsCancellationRequested)
+            {
+                await BuildSpotlightResultsAsync();
+            }
+        }
+        catch (TaskCanceledException) { }
+    }
+
+    private void HandleSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && SpotlightResults.Count > 0)
+        {
+            ExecuteSpotlightResult(SpotlightResults[0]);
+        }
+        else if (e.Key == "Escape")
+        {
+            ShowSpotlight = false;
+        }
+    }
+
+    private void ExecuteSpotlightResult(SpotlightResult item)
+    {
+        ShowSpotlight = false;
+        SearchText = "";
+        if (!string.IsNullOrEmpty(item.QuickAction))
+        {
+            State.NavigateWithQuickAction(item.TargetTab, item.QuickAction);
+        }
+        else if (item.PortalContractId.HasValue)
+        {
+            State.OpenClientPortal(item.PortalContractId.Value);
+        }
+        else
+        {
+            State.SetTab(item.TargetTab);
+        }
+    }
+
+    private void BuildSpotlightResults()
+    {
+        SpotlightResults = new List<SpotlightResult>
+        {
+            new() { Category = "Action", KindLabel = "ذكاء", Title = "مساعد زيد الذكي (Zaid AI)", Subtitle = "إضافة وتنفيذ ذكي باللهجة الفلسطينية، قراءة صور، وذاكرة دائمة", TargetTab = "ZaidAi", ColorClass = "blue" },
+            new() { Category = "Action", KindLabel = "البوابة", Title = "إدارة البوابة السحابية والحسابات", Subtitle = "إنشاء حسابات أدمن وعملاء وفريق، المراسلة، والمزامنة", TargetTab = "CloudAdmin", QuickAction = "CloudSetup", ColorClass = "blue" },
+            new() { Category = "Action", KindLabel = "البوابة", Title = "إنشاء حساب دخول بوابة (أي إيميل)", Subtitle = "إنشاء حساب عميل أو موظف أو أدمن دون تأكيد بريد", TargetTab = "CloudAdmin", QuickAction = "CloudAccounts", ColorClass = "green" },
+            new() { Category = "Action", KindLabel = "البوابة", Title = "المراسلة وجروبات الفريق السحابية", Subtitle = "محادثات العملاء وجروبات العمل المباشرة", TargetTab = "CloudAdmin", QuickAction = "CloudChat", ColorClass = "blue" },
+            new() { Category = "Action", KindLabel = "إجراء سريع", Title = "إنشاء عقد رسمي جديد", Subtitle = "فتح نموذج التعاقد وتفكيك البنود", TargetTab = "Contracts", QuickAction = "NewContract", ColorClass = "blue" },
+            new() { Category = "Action", KindLabel = "إجراء سريع", Title = "تسجيل سند قبض", Subtitle = "إضافة دفعة مالية من عميل", TargetTab = "Clients", QuickAction = "NewPayment", ColorClass = "green" },
+            new() { Category = "Action", KindLabel = "إجراء سريع", Title = "قيد شيك مصرفي جديد", Subtitle = "إضافة شيك مؤجل للحافظة", TargetTab = "Checks", QuickAction = "NewCheck", ColorClass = "amber" },
+            new() { Category = "Action", KindLabel = "إجراء سريع", Title = "تكليف مهمة عمل جديدة", Subtitle = "إسناد مهمة لعضو فريق", TargetTab = "Tasks", QuickAction = "NewTask", ColorClass = "blue" },
+            new() { Category = "Nav", KindLabel = "قسم", Title = "خزنة البيانات المشفرة", Subtitle = "كلمات السر والسيرفرات AES-256-GCM", TargetTab = "Vault", ColorClass = "gray" },
+            new() { Category = "Nav", KindLabel = "قسم", Title = "المالية والاشتراكات", Subtitle = "الأدوات والرواتب وسجل المصروفات", TargetTab = "Finance", ColorClass = "gray" },
+            new() { Category = "Action", KindLabel = "تحديثات", Title = "التحديثات الذرّية للنظام (GitHub — Qutb)", Subtitle = "فحص وتثبيت أحدث إصدارات النظام من مستودع GitHub", TargetTab = "Settings", QuickAction = "Updates", ColorClass = "green" }
+        }.Where(r => State.CanAccessTab(r.TargetTab)).ToList();
+    }
+
+    private async Task BuildSpotlightResultsAsync()
+    {
+        if (string.IsNullOrWhiteSpace(SearchText))
+        {
+            BuildSpotlightResults();
+            return;
+        }
+
+        var q = SearchText.Trim().ToLower();
+        var results = new List<SpotlightResult>();
+
+        var staticMatches = new List<SpotlightResult>
+        {
+            new() { Category = "Action", KindLabel = "البوابة", Title = "إدارة البوابة السحابية والحسابات", Subtitle = "بورتل، سحابة، مزامنة، وتأسيس الأدمن", TargetTab = "CloudAdmin", QuickAction = "CloudSetup", ColorClass = "blue" },
+            new() { Category = "Action", KindLabel = "البوابة", Title = "إنشاء حساب بوابة (أدمن / عميل / فريق)", Subtitle = "اختراع أي إيميل وتفعيله دون تأكيد", TargetTab = "CloudAdmin", QuickAction = "CloudAccounts", ColorClass = "green" },
+            new() { Category = "Action", KindLabel = "البوابة", Title = "المراسلة وجروبات الفريق", Subtitle = "شات العملاء والفرق وإدارة الجروبات", TargetTab = "CloudAdmin", QuickAction = "CloudChat", ColorClass = "blue" },
+            new() { Category = "Action", KindLabel = "البوابة", Title = "طلبات السلف والمصاريف السحابية", Subtitle = "مراجعة السلف ومزامنة المصروفات", TargetTab = "CloudAdmin", QuickAction = "CloudAdvances", ColorClass = "amber" }
+        };
+        results.AddRange(staticMatches.Where(s =>
+            s.Title.ToLower().Contains(q) || s.Subtitle.ToLower().Contains(q)));
+
+        await using var spotlightDb = await DbFactory.CreateDbContextAsync();
+        var contracts = await spotlightDb.Contracts.Include(c => c.Client).AsNoTracking().ToListAsync();
+        foreach (var c in contracts.Where(c =>
+            c.Title.ToLower().Contains(q) ||
+            c.ContractNumber.ToLower().Contains(q) ||
+            (c.Client != null && (c.Client.FullName.ToLower().Contains(q) || c.Client.CompanyName.ToLower().Contains(q)))).Take(3))
+        {
+            results.Add(new SpotlightResult
+            {
+                Category = "Contract",
+                KindLabel = "عقد",
+                Title = c.Title,
+                Subtitle = $"{c.ContractNumber} • {c.Client?.CompanyName ?? c.Client?.FullName ?? ""}",
+                TargetTab = "Contracts",
+                ColorClass = "blue"
+            });
+        }
+
+        var clients = await spotlightDb.Clients.AsNoTracking().ToListAsync();
+        foreach (var cl in clients.Where(cl =>
+            cl.FullName.ToLower().Contains(q) ||
+            cl.CompanyName.ToLower().Contains(q) ||
+            cl.Phone.Contains(q)).Take(3))
+        {
+            results.Add(new SpotlightResult
+            {
+                Category = "Client",
+                KindLabel = "عميل",
+                Title = cl.FullName,
+                Subtitle = string.IsNullOrWhiteSpace(cl.CompanyName) ? cl.Phone : cl.CompanyName,
+                TargetTab = "Clients",
+                ColorClass = "green"
+            });
+        }
+
+        var tasksQuery = spotlightDb.TaskItems.Include(t => t.AssignedToUser).AsNoTracking().AsQueryable();
+        if (!State.IsAdmin && State.CurrentRole != RoleType.ProjectManager && State.CurrentUser != null)
+        {
+            var myId = State.CurrentUser.Id;
+            tasksQuery = tasksQuery.Where(t => t.AssignedToUserId == myId);
+        }
+        var tasks = await tasksQuery.ToListAsync();
+        foreach (var t in tasks.Where(t =>
+            t.Title.ToLower().Contains(q) ||
+            (t.AssignedToUser != null && t.AssignedToUser.FullName.ToLower().Contains(q))).Take(3))
+        {
+            results.Add(new SpotlightResult
+            {
+                Category = "Task",
+                KindLabel = "مهمة",
+                Title = t.Title,
+                Subtitle = $"{t.AssignedToUser?.FullName ?? "الفريق"} • {t.Status.ToArabic()}",
+                TargetTab = "Tasks",
+                ColorClass = "amber"
+            });
+        }
+
+        var checks = await spotlightDb.BankChecks.AsNoTracking().ToListAsync();
+        foreach (var ch in checks.Where(ch =>
+            ch.CheckNumber.ToLower().Contains(q) ||
+            ch.BankName.ToLower().Contains(q) ||
+            ch.DrawerName.ToLower().Contains(q)).Take(2))
+        {
+            results.Add(new SpotlightResult
+            {
+                Category = "Check",
+                KindLabel = "شيك",
+                Title = $"{ch.BankName} ({ch.CheckNumber})",
+                Subtitle = $"{CurrencyHelper.FormatIls(ch.Amount)} • {ch.Status.ToArabic()}",
+                TargetTab = "Checks",
+                ColorClass = "amber"
+            });
+        }
+
+        SpotlightResults = results.Where(r => State.CanAccessTab(r.TargetTab)).ToList();
+    }
+
+    private async Task HandleUnlocked()
+    {
+        _shortcutsInitialized = false;
+        if (State.CurrentUser == null)
+        {
+            await using var uDb = await DbFactory.CreateDbContextAsync();
+            var admin = await uDb.TeamMembers.AsNoTracking().FirstOrDefaultAsync(m => m.Role == RoleType.Admin);
+            if (admin != null) State.SetCurrentUser(admin);
+        }
+        await RefreshDynamicUiAsync();
+        await RefreshCountersAndAlerts();
+        StartCloudMonitorLoop();
+        TriggerStartupUpdateCheck();
         StateHasChanged();
     }
 
     private void LockApp()
     {
+        _shortcutsInitialized = false;
+        _ = InvokeAsync(async () =>
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("agencyInterop.removeGlobalShortcuts");
+                await JS.InvokeVoidAsync("agencyInterop.removeIdleAutoLock");
+            }
+            catch { }
+        });
         PinService.Lock();
         StateHasChanged();
     }
 
-    private async Task RefreshCounters()
+    private void OnPinLockChanged()
     {
-        ActiveTasksCount = await Db.TaskItems.CountAsync(t => t.Status != TaskItemStatus.Completed);
-        DueSoonChecksCount = await Db.BankChecks.CountAsync(c => c.Status == CheckStatus.InVault && c.DueDate <= DateTime.Now.AddDays(3));
+        if (!_disposed) InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RefreshCountersAndAlerts()
+    {
+        if (_disposed || PinService.IsLocked) return;
+        await using var rDb = await DbFactory.CreateDbContextAsync();
+        var alertDays = Math.Max(1, State.Preferences.ChequeAlertDays);
+        var activeTasksQuery = rDb.TaskItems.AsNoTracking().Where(t => t.Status != TaskItemStatus.Completed);
+        if (!State.IsAdmin && State.CurrentRole != RoleType.ProjectManager && State.CurrentUser != null)
+        {
+            var myId = State.CurrentUser.Id;
+            activeTasksQuery = activeTasksQuery.Where(t => t.AssignedToUserId == myId);
+        }
+        ActiveTasksCount = await activeTasksQuery.CountAsync();
+
+        var vaultChecks = await rDb.BankChecks
+            .AsNoTracking()
+            .Where(c => c.Status == CheckStatus.InVault || c.Status == CheckStatus.Deposited)
+            .OrderBy(c => c.DueDate)
+            .ToListAsync();
+
+        var dueChecks = vaultChecks.Where(c => c.DaysUntilDue <= alertDays).ToList();
+        DueSoonChecksCount = dueChecks.Count;
+
+        var alerts = new List<AlertItem>();
+
+        if (State.CanAccessTab("Checks"))
+        {
+            foreach (var chk in dueChecks.Take(2))
+            {
+                alerts.Add(new AlertItem
+                {
+                    Kind = "check",
+                    ToneClass = chk.DaysUntilDue < 0 ? "red" : "amber",
+                    Title = chk.DaysUntilDue < 0 ? $"شيك متأخر: {chk.BankName}" : $"شيك مستحق قريباً: {chk.BankName}",
+                    Subtitle = $"{CurrencyHelper.FormatIls(chk.Amount)} • {DateHelper.FormatRelativeDays(chk.DaysUntilDue)}",
+                    TargetTab = "Checks"
+                });
+            }
+        }
+
+        if (State.CanAccessTab("Finance"))
+        {
+            var subs = await rDb.SubscriptionItems.AsNoTracking().Where(s => s.IsActive).ToListAsync();
+            foreach (var sub in subs.Where(s => s.DaysUntilRenewal <= s.AlertDaysBefore).OrderBy(s => s.DaysUntilRenewal).Take(2))
+            {
+                alerts.Add(new AlertItem
+                {
+                    Kind = "sub",
+                    ToneClass = sub.DaysUntilRenewal < 0 ? "red" : "amber",
+                    Title = $"تجديد اشتراك: {sub.ServiceName}",
+                    Subtitle = $"{CurrencyHelper.FormatIls(sub.Cost)} • {DateHelper.FormatRenewalDays(sub.DaysUntilRenewal)}",
+                    TargetTab = "Finance"
+                });
+            }
+        }
+
+        var urgentTasksQuery = rDb.TaskItems
+            .AsNoTracking()
+            .Where(t => t.Status != TaskItemStatus.Completed && t.Deadline <= DateTime.Now.AddDays(3));
+        if (!State.IsAdmin && State.CurrentRole != RoleType.ProjectManager && State.CurrentUser != null)
+        {
+            var myId = State.CurrentUser.Id;
+            urgentTasksQuery = urgentTasksQuery.Where(t => t.AssignedToUserId == myId);
+        }
+        var urgentTasks = await urgentTasksQuery
+            .OrderBy(t => t.Deadline)
+            .Take(2)
+            .ToListAsync();
+
+        foreach (var task in urgentTasks)
+        {
+            alerts.Add(new AlertItem
+            {
+                Kind = "task",
+                ToneClass = "blue",
+                Title = task.Title,
+                Subtitle = $"الديدلاين: {task.Deadline:yyyy/MM/dd} • {task.Status.ToArabic()}",
+                TargetTab = "Tasks"
+            });
+        }
+
+        if (State.CanAccessTab("CloudAdmin") && CloudSvc.UnreadIncomingMessagesCount > 0)
+        {
+            alerts.Insert(0, new AlertItem
+            {
+                Kind = "task",
+                ToneClass = "blue",
+                Title = $"{CloudSvc.UnreadIncomingMessagesCount} رسالة جديدة في البوابة",
+                Subtitle = CloudSvc.LatestIncomingMessagePreview,
+                TargetTab = "CloudAdmin"
+            });
+        }
+
+        if (State.CanAccessTab("CloudAdmin") && CloudSvc.PendingAdvancesCount > 0)
+        {
+            alerts.Insert(0, new AlertItem
+            {
+                Kind = "sub",
+                ToneClass = "amber",
+                Title = $"{CloudSvc.PendingAdvancesCount} طلب سلفة بانتظار المراجعة",
+                Subtitle = "انقر لفتح مركز البوابة واعتمادها أو رفضها",
+                TargetTab = "CloudAdmin"
+            });
+        }
+
+        LiveAlerts = alerts;
     }
 
     private void OnStateChanged()
     {
         InvokeAsync(async () =>
         {
-            await RefreshCounters();
+            if (_dotNetRef != null && !PinService.IsLocked)
+            {
+                try { await JS.InvokeVoidAsync("agencyInterop.setupIdleAutoLock", _dotNetRef, State.Preferences.AutoLockMinutes); } catch { }
+            }
+            await RefreshCountersAndAlerts();
             StateHasChanged();
         });
     }
 
-    private string GetTabTitle(string tab) => tab switch
+    private string GetTabTitle(string tab)
     {
-        "Dashboard" => "المؤشرات والمالية العامة",
-        "Contracts" => "العقود والطباعة الرسمية",
-        "Clients" => "دفتر حسابات وديون الزبائن",
-        "Checks" => "حافظة الشيكات المصرفية المؤجلة",
-        "Tasks" => "متابعة وتكليف مهام الفريق",
-        "Finance" => "اشتراكات الأدوات ومصروفات الفريق",
-        "Vault" => "خزنة السيرفرات والباسوردات المشفرة",
-        "ClientPortal" => "بوابة متابعة العميل",
-        "Settings" => "إعدادات وأمان النظام المركزي",
-        _ => "لوحة التحكم"
-    };
+        if (tab.StartsWith("CustomView:", StringComparison.Ordinal))
+        {
+            var key = tab[11..];
+            var cv = DynamicCustomViews.FirstOrDefault(v => v.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+            return cv != null ? $"{cv.Icon} {cv.Title}" : "شاشة مخصصة";
+        }
+        var defaultTitle = tab switch
+        {
+            "Dashboard" => "نظرة عامة",
+            "ZaidAi" => "مساعد زيد التنفيذي",
+            "Contracts" => "المشاريع والعقود",
+            "Clients" => "العملاء",
+            "Checks" => "الشيكات المصرفية",
+            "Tasks" => "مهام الفريق",
+            "Finance" => "المالية والمصروفات",
+            "Vault" => "خزنة البيانات المشفرة",
+            "ClientPortal" => "بوابة العميل",
+            "CloudAdmin" => "إدارة البوابة والحسابات السحابية",
+            "Settings" => "الإعدادات",
+            _ => "نظرة عامة"
+        };
+        return TabLabel(tab, defaultTitle);
+    }
 
-    public void Dispose()
+    private bool _zaidVisualCancelled = false;
+
+    private async Task StopZaidMagicAsync()
     {
+        _zaidVisualCancelled = true;
+        State.SetZaidMagicHud(false);
+        try { await JS.InvokeVoidAsync("zaidMagic.setCancelled", true); } catch { }
+    }
+
+    private async Task ExecuteZaidVisualSequenceAsync(List<ZaidVisualStep> steps)
+    {
+        if (steps == null || steps.Count == 0) return;
+
+        await InvokeAsync(async () =>
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("zaidMagic.setSoundMuted", !ZaidSvc.LocalSettings.KeyboardSoundEnabled);
+                if (!ZaidSvc.LocalSettings.MagicCursorEnabled)
+                {
+                    var last = steps.Last();
+                    State.ShowNotification(last.ToastMessage, "success");
+                    try { await JS.InvokeVoidAsync("zaidMagic.playSuccessChime"); } catch { }
+                    return;
+                }
+
+                _zaidVisualCancelled = false;
+                await JS.InvokeVoidAsync("zaidMagic.setCancelled", false);
+                State.HideZaidEntities(steps.Where(s => s.CreatedEntityId.HasValue).Select(s => s.CreatedEntityId!.Value));
+
+                foreach (var step in steps)
+                {
+                    if (_zaidVisualCancelled) break;
+                    State.SetZaidMagicHud(true, $"زيد ينفّذ: {step.ToastMessage}");
+
+                    if (!string.Equals(State.CurrentTab, step.TabName, StringComparison.OrdinalIgnoreCase) && State.CanAccessTab(step.TabName))
+                    {
+                        await JS.InvokeVoidAsync("zaidMagic.clickElement", $"[data-nav='{step.TabName}']", $"فتح {GetTabTitle(step.TabName)}", false);
+                        if (_zaidVisualCancelled) break;
+                        State.SetTab(step.TabName);
+                        StateHasChanged();
+                        await Task.Delay(260);
+                    }
+
+                    if (_zaidVisualCancelled) break;
+
+                    if (step.TabName == "Finance" && (step.OpenModalSelector == "[data-zaid-open='add-expense']" || step.SearchSelector == "[data-zaid-search='expenses']"))
+                    {
+                        await JS.InvokeVoidAsync("zaidMagic.clickElement", "[data-zaid-subtab='expenses']", "تبويب المصروفات", true);
+                        await Task.Delay(260);
+                    }
+                    else if (step.TabName == "Finance" && (step.OpenModalSelector == "[data-zaid-open='add-sub']" || step.SearchSelector == "[data-zaid-search='subscriptions']"))
+                    {
+                        await JS.InvokeVoidAsync("zaidMagic.clickElement", "[data-zaid-subtab='subscriptions']", "تبويب الاشتراكات", true);
+                        await Task.Delay(260);
+                    }
+                    else if (step.TabName == "Tasks" && step.OpenModalSelector == "[data-zaid-open='add-member']")
+                    {
+                        await JS.InvokeVoidAsync("zaidMagic.clickElement", "[data-zaid-subtab='team']", "دليل الفريق", true);
+                        await Task.Delay(260);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(step.SearchSelector) && !string.IsNullOrWhiteSpace(step.SearchText) && !_zaidVisualCancelled)
+                    {
+                        await JS.InvokeAsync<bool>("zaidMagic.typeIntoField", step.SearchSelector, $"يبحث عن: {step.SearchText}", step.SearchText);
+                        await Task.Delay(260);
+                    }
+
+                    if (_zaidVisualCancelled) break;
+
+                    if (!string.IsNullOrWhiteSpace(step.OpenModalSelector))
+                    {
+                        var opened = await JS.InvokeAsync<bool>("zaidMagic.clickElement", step.OpenModalSelector, "فتح النموذج...", true);
+                        if (opened)
+                        {
+                            await Task.Delay(280);
+                            foreach (var field in step.Fields)
+                            {
+                                if (_zaidVisualCancelled) break;
+                                await JS.InvokeVoidAsync("zaidMagic.typeIntoField", field.Selector, $"يكتب {field.Label}...", field.Value);
+                            }
+
+                            if (!_zaidVisualCancelled)
+                            {
+                                var closeSelector = !string.IsNullOrWhiteSpace(step.SubmitButtonSelector) ? "[data-zaid-close='modal']" : null;
+                                await JS.InvokeVoidAsync("zaidMagic.flashSavedAndClose", step.SubmitButtonSelector, closeSelector, "حفظ وإتمام ✓");
+                                if (step.CreatedEntityId.HasValue)
+                                {
+                                    State.RevealZaidEntity(step.CreatedEntityId.Value);
+                                    StateHasChanged();
+                                }
+                            }
+                        }
+                        else
+                        {
+                            if (step.CreatedEntityId.HasValue) State.RevealZaidEntity(step.CreatedEntityId.Value);
+                            await JS.InvokeVoidAsync("zaidMagic.playSuccessChime");
+                        }
+                    }
+                    else
+                    {
+                        if (step.CreatedEntityId.HasValue)
+                        {
+                            State.RevealZaidEntity(step.CreatedEntityId.Value);
+                            StateHasChanged();
+                        }
+                        if (!string.IsNullOrWhiteSpace(step.SearchSelector))
+                        {
+                            await JS.InvokeVoidAsync("zaidMagic.flashSavedAndClose", step.SearchSelector, null, step.ToastMessage);
+                        }
+                        else
+                        {
+                            await JS.InvokeVoidAsync("zaidMagic.playSuccessChime");
+                        }
+                    }
+
+                    State.ShowNotification(step.ToastMessage, "success");
+                    await Task.Delay(850);
+                }
+
+                if (!_zaidVisualCancelled && State.CurrentTab != "ZaidAi" && State.CanAccessTab("ZaidAi"))
+                {
+                    State.SetZaidMagicHud(true, "زيد عائد للمحادثة لإخبارك بالنتيجة...");
+                    await JS.InvokeVoidAsync("zaidMagic.clickElement", "[data-nav='ZaidAi']", "العودة للمحادثة...", false);
+                    State.SetTab("ZaidAi");
+                    StateHasChanged();
+                }
+            }
+            catch { }
+            finally
+            {
+                State.RevealAllZaidEntities();
+                if (State.PendingZaidStreamMessageId.HasValue && State.CurrentTab != "ZaidAi" && State.CanAccessTab("ZaidAi"))
+                {
+                    State.SetTab("ZaidAi");
+                }
+                State.SetZaidMagicHud(false);
+                try { await JS.InvokeVoidAsync("zaidMagic.hideCursor"); } catch { }
+                StateHasChanged();
+            }
+        });
+    }
+
+    private string UpdatePreferencesFromZaid(System.Text.Json.JsonElement args)
+    {
+        var p = State.Preferences;
+        if (args.TryGetProperty("agency_name", out var an) && an.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(an.GetString())) p.AgencyName = an.GetString()!.Trim();
+        if (args.TryGetProperty("agency_slogan", out var asl) && asl.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(asl.GetString())) p.AgencySlogan = asl.GetString()!.Trim();
+        if (args.TryGetProperty("agency_phone", out var ap) && ap.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(ap.GetString())) p.AgencyPhone = ap.GetString()!.Trim();
+        if (args.TryGetProperty("agency_tax_number", out var at) && at.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(at.GetString())) p.AgencyTaxNumber = at.GetString()!.Trim();
+        if (args.TryGetProperty("agency_address", out var aa) && aa.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(aa.GetString())) p.AgencyAddress = aa.GetString()!.Trim();
+        if (args.TryGetProperty("admin_greeting_name", out var ag) && ag.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(ag.GetString())) p.AdminGreetingName = ag.GetString()!.Trim();
+        if (args.TryGetProperty("accent_color", out var ac) && ac.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(ac.GetString())) p.AccentColor = ac.GetString()!.Trim().ToLowerInvariant();
+        if (args.TryGetProperty("custom_accent_hex", out var chx) && chx.ValueKind == System.Text.Json.JsonValueKind.String)
+        {
+            var rawHex = chx.GetString()?.Trim() ?? "";
+            p.CustomAccentHex = System.Text.RegularExpressions.Regex.IsMatch(rawHex, "^#[0-9A-Fa-f]{6}$") ? rawHex : "";
+        }
+        if (args.TryGetProperty("custom_accent_name", out var chn) && chn.ValueKind == System.Text.Json.JsonValueKind.String) p.CustomAccentName = chn.GetString()?.Trim() ?? "";
+        if (args.TryGetProperty("glass_blur_level", out var gbl) && gbl.ValueKind == System.Text.Json.JsonValueKind.String && !string.IsNullOrWhiteSpace(gbl.GetString())) p.GlassBlurLevel = gbl.GetString()!.Trim().ToLowerInvariant();
+        if (args.TryGetProperty("compact_mode", out var cm) && cm.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False) p.CompactMode = cm.GetBoolean();
+        if (args.TryGetProperty("default_vat_rate", out var vr) && vr.TryGetDecimal(out var dvr) && dvr >= 0m) p.DefaultVatRate = Math.Clamp(dvr, 0m, 100m);
+        if (args.TryGetProperty("cheque_alert_days", out var cd) && cd.TryGetInt32(out var icd) && icd > 0) p.ChequeAlertDays = Math.Clamp(icd, 1, 365);
+
+        State.SavePreferences();
+        _ = InvokeAsync(ApplyPreferencesToUi);
+        return "تم تحديث وحفظ إعدادات الوكالة والمظهر وتطبيقها مباشرة.";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
         State.OnChange -= OnStateChanged;
+        State.OnZaidVisualSequenceRequested -= ExecuteZaidVisualSequenceAsync;
+        ZaidSvc.UnregisterSettingsHandlers();
+        PinService.OnLockStateChanged -= OnPinLockChanged;
+        LockNotifier.LockRequested -= OnSystemLockRequested;
+        CloudSvc.OnCloudStateChanged -= OnCloudStateChanged;
+        ExtNotifier.OnExtensionsChanged -= OnDynamicExtensionsChanged;
+        UpdateSvc.OnUpdateAvailable -= OnGitHubUpdateDetected;
+        _spotlightCts?.Cancel();
+        _spotlightCts?.Dispose();
+        _cloudLoopCts?.Cancel();
+        _cloudLoopCts?.Dispose();
+        try
+        {
+            await JS.InvokeVoidAsync("agencyInterop.removeGlobalShortcuts");
+            await JS.InvokeVoidAsync("agencyInterop.removeIdleAutoLock");
+        }
+        catch { }
+        finally
+        {
+            _dotNetRef?.Dispose();
+            _dotNetRef = null;
+        }
+    }
+
+    private class AlertItem
+    {
+        public string Kind { get; set; } = "task";
+        public string ToneClass { get; set; } = "blue";
+        public string Title { get; set; } = "";
+        public string Subtitle { get; set; } = "";
+        public string TargetTab { get; set; } = "Dashboard";
+    }
+
+    private class SpotlightResult
+    {
+        public string Category { get; set; } = "";
+        public string KindLabel { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Subtitle { get; set; } = "";
+        public string TargetTab { get; set; } = "Dashboard";
+        public string? QuickAction { get; set; }
+        public Guid? PortalContractId { get; set; }
+        public string ColorClass { get; set; } = "blue";
     }
 }
-
-<style>
-    .sidebar-lock-btn {
-        background: #1C2230;
-        border: 1px solid rgba(255, 255, 255, 0.1);
-        border-radius: 8px;
-        padding: 6px 8px;
-        cursor: pointer;
-        color: #94A3B8;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        transition: all 0.15s ease;
-        margin-right: auto;
-    }
-
-    .sidebar-lock-btn:hover {
-        background: rgba(220, 38, 38, 0.15);
-        border-color: rgba(220, 38, 38, 0.3);
-        color: #EF4444;
-        transform: scale(1.05);
-    }
-</style>

@@ -1,0 +1,1360 @@
+@using System.Text.Json
+@inject AppDbContext Db
+@inject AppState State
+@inject ZaidAiService ZaidSvc
+@inject SupabaseCloudService CloudSvc
+@inject PdfReportService PdfSvc
+@inject AgencyDynamicExtensionService ExtSvc
+@inject DynamicExtensionNotifier ExtNotifier
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+@if (!State.IsAdmin)
+{
+    <div class="content-card" style="padding: 36px; text-align: center;">
+        <h3 style="margin: 0 0 8px;">المساعد التنفيذي زيد مخصص للمدير العام فقط</h3>
+        <p style="color: var(--text-muted); margin: 0;">لا تملك صلاحية استخدام أدوات الإدارة الذكية.</p>
+    </div>
+}
+else
+{
+    var isEmptyHero = Messages.Count == 0 && !IsThinking;
+    var pinnedThreads = Threads.Where(t => t.IsPinned).ToList();
+    var recentThreads = Threads.Where(t => !t.IsPinned).ToList();
+
+    <div class="zaid-chatgpt-shell">
+        <!-- القائمة الجانبية الزجاجية على اليمين (RTL) لإدارة المحادثات والذاكرة -->
+        @if (SidebarOpen)
+        {
+            <aside class="zaid-threads-sidebar">
+                <div class="zaid-sidebar-top">
+                    <div class="zaid-sidebar-brand-row">
+                        <div class="zaid-brand-pill">
+                            <span class="zaid-brand-mark">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                                    <path d="M12 2L14.6 8.8L21.5 11.4L14.6 14L12 20.8L9.4 14L2.5 11.4L9.4 8.8L12 2Z" />
+                                </svg>
+                            </span>
+                            <span>مساعد زيد الذكي</span>
+                        </div>
+                        <button type="button" class="zaid-icon-btn" title="طي القائمة الجانبية" @onclick="@(() => SidebarOpen = false)">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="3" y="3" width="18" height="18" rx="3" />
+                                <line x1="15" y1="3" x2="15" y2="21" />
+                            </svg>
+                        </button>
+                    </div>
+
+                    <button type="button" class="zaid-newchat-btn" @onclick="StartNewThreadAsync">
+                        <span>دردشة جديدة</span>
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 20h9" />
+                            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                        </svg>
+                    </button>
+
+                    <div class="zaid-sidebar-search">
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="11" cy="11" r="8" />
+                            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+                        </svg>
+                        <input placeholder="بحث في المحادثات..."
+                               value="@ThreadSearchQuery"
+                               @oninput="HandleThreadSearchInputAsync" />
+                    </div>
+
+                    <div class="zaid-segmented">
+                        <button type="button"
+                                class="zaid-segmented-btn @(SidebarTab == "chats" ? "active" : "")"
+                                @onclick="@(() => SidebarTab = "chats")">
+                            المحادثات (@Threads.Count)
+                        </button>
+                        <button type="button"
+                                class="zaid-segmented-btn @(SidebarTab == "memory" ? "active" : "")"
+                                @onclick="@(() => SidebarTab = "memory")">
+                            الذاكرة (@Memories.Count)
+                        </button>
+                        <button type="button"
+                                class="zaid-segmented-btn @(SidebarTab == "evolutions" ? "active" : "")"
+                                @onclick="@(() => SidebarTab = "evolutions")">
+                            التطويرات (@Evolutions.Count)
+                        </button>
+                    </div>
+                </div>
+
+                <div class="zaid-threads-scroll">
+                    @if (SidebarTab == "chats")
+                    {
+                        @if (Threads.Count == 0)
+                        {
+                            <div style="text-align: center; padding: 28px 12px; color: var(--text-muted); font-size: 12px; line-height: 1.6;">
+                                @(string.IsNullOrWhiteSpace(ThreadSearchQuery)
+                                    ? "لا توجد محادثات سابقة بعد. اكتب سؤالك في المنتصف للبدء."
+                                    : "لا توجد محادثات مطابقة لبحثك.")
+                            </div>
+                        }
+                        else
+                        {
+                            @if (pinnedThreads.Count > 0)
+                            {
+                                <div class="zaid-thread-section-lbl">مثبتة</div>
+                                @foreach (var th in pinnedThreads)
+                                {
+                                    var isSelected = ActiveThreadId == th.ThreadId;
+                                    <div class="zaid-thread-row @(isSelected ? "active" : "")" @onclick="@(() => SelectThreadAsync(th.ThreadId))">
+                                        <span class="zaid-thread-title" title="@th.Title">@th.Title</span>
+                                        <div class="zaid-thread-actions" @onclick:stopPropagation="true">
+                                            <button type="button" class="zaid-mini-act" title="إلغاء التثبيت" @onclick="@(() => TogglePinThreadAsync(th.ThreadId))">📌</button>
+                                            <button type="button" class="zaid-mini-act del" title="حذف المحادثة" @onclick="@(() => DeleteThreadAsync(th.ThreadId))">×</button>
+                                        </div>
+                                    </div>
+                                }
+                            }
+
+                            @if (recentThreads.Count > 0)
+                            {
+                                <div class="zaid-thread-section-lbl">المحادثات الأخيرة</div>
+                                @foreach (var th in recentThreads)
+                                {
+                                    var isSelected = ActiveThreadId == th.ThreadId;
+                                    <div class="zaid-thread-row @(isSelected ? "active" : "")" @onclick="@(() => SelectThreadAsync(th.ThreadId))">
+                                        <span class="zaid-thread-title" title="@th.Title">@th.Title</span>
+                                        <div class="zaid-thread-actions" @onclick:stopPropagation="true">
+                                            <button type="button" class="zaid-mini-act" title="تثبيت المحادثة" @onclick="@(() => TogglePinThreadAsync(th.ThreadId))">📌</button>
+                                            <button type="button" class="zaid-mini-act del" title="حذف المحادثة" @onclick="@(() => DeleteThreadAsync(th.ThreadId))">×</button>
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        }
+                    }
+                    else if (SidebarTab == "memory")
+                    {
+                        <div style="padding: 4px 2px 10px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid rgba(15,23,42,0.06); margin-bottom: 8px;">
+                            <input class="form-control" style="font-size: 12px; padding: 7px 10px;" placeholder="عنوان القاعدة الدائمة..." @bind="NewMemKey" />
+                            <textarea class="form-control" rows="2" style="font-size: 12px; padding: 7px 10px;" placeholder="تفاصيل التفضيل أو القاعدة..." @bind="NewMemContent"></textarea>
+                            <div style="display: flex; gap: 6px;">
+                                <select class="form-control" style="font-size: 11.5px; padding: 5px 8px;" @bind="NewMemCategory">
+                                    <option value="preference">تفضيل عام</option>
+                                    <option value="client_note">ملاحظة عميل</option>
+                                    <option value="workflow">أسلوب عمل</option>
+                                    <option value="fact">حقيقة ثابتة</option>
+                                </select>
+                                <button type="button" class="btn btn-primary btn-xs" style="white-space: nowrap;" @onclick="AddManualMemoryAsync">+ حفظ</button>
+                            </div>
+                        </div>
+
+                        @if (Memories.Count == 0)
+                        {
+                            <div style="text-align: center; padding: 20px 10px; color: var(--text-muted); font-size: 12px;">
+                                الذاكرة الدائمة فارغة حالياً. أضف قاعدة هنا أو اطلب من زيد تذكّرها أثناء الدردشة.
+                            </div>
+                        }
+                        else
+                        {
+                            @foreach (var mem in Memories)
+                            {
+                                <div style="padding: 9px 11px; border-radius: 12px; background: rgba(255,255,255,0.78); border: 1px solid rgba(15,23,42,0.07); display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px;">
+                                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                                        <span style="font-weight: 800; font-size: 12px; color: var(--text-primary);">@mem.Key</span>
+                                        <button type="button" class="zaid-mini-act del" @onclick="@(() => DeleteMemoryAsync(mem.Id))">×</button>
+                                    </div>
+                                    <div style="font-size: 11.5px; color: var(--text-secondary); line-height: 1.5;">@mem.Content</div>
+                                    <div style="font-size: 10px; color: var(--text-subtle); display: flex; justify-content: space-between;">
+                                        <span>@TranslateMemCategory(mem.Category)</span>
+                                        <span>استخدام: @mem.UsageCount</span>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    }
+                    else
+                    {
+                        <div style="padding: 4px 2px 10px; border-bottom: 1px solid rgba(15,23,42,0.06); margin-bottom: 8px; font-size: 11.5px; color: var(--text-muted); line-height: 1.5;">
+                            كل منصب جديد أو حقل مخصص أو بطاقة KPI أو شاشة أو قاعدة أتمتة يطوّرها زيد تظهر حياً هنا ويمكنك إيقافها أو التراجع عنها بضغطة زر.
+                        </div>
+
+                        @if (Evolutions.Count == 0)
+                        {
+                            <div style="text-align: center; padding: 18px 10px; color: var(--text-muted); font-size: 12px;">
+                                ما في تطويرات مخصصة لسه — جرب تطلب من زيد يضيف منصب «مدير سوشيال ميديا» أو حقل مخصص للعملاء!
+                            </div>
+                        }
+                        else
+                        {
+                            @foreach (var ext in Evolutions)
+                            {
+                                <div style="padding: 9px 11px; border-radius: 12px; background: rgba(255,255,255,0.82); border: 1px solid rgba(15,23,42,0.08); display: flex; flex-direction: column; gap: 5px; margin-bottom: 7px; opacity: @(ext.IsEnabled ? "1" : "0.62");">
+                                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                                        <span style="font-weight: 800; font-size: 12px; color: var(--text-primary);">@ext.DisplayTitle</span>
+                                        <span class="badge @(ext.IsEnabled ? "badge-green" : "badge-gray")" style="font-size: 9.5px;">@(ext.IsEnabled ? "حيّ" : "متوقف")</span>
+                                    </div>
+                                    <div style="font-size: 10.5px; color: var(--primary-blue); font-weight: 700;">
+                                        @AgencyDynamicExtensionService.TranslateExtensionTypeArabic(ext.ExtensionType) • <code class="dir-ltr">@ext.Key</code>
+                                    </div>
+                                    <div style="display: flex; gap: 5px; justify-content: flex-end; margin-top: 2px;">
+                                        <button type="button" class="btn btn-secondary btn-xs" style="font-size: 10.5px; padding: 3px 8px;" @onclick="@(() => ToggleEvolutionAsync(ext.Id))">
+                                            @(ext.IsEnabled ? "إيقاف" : "تفعيل")
+                                        </button>
+                                        <button type="button" class="btn btn-danger-ghost btn-xs" style="font-size: 10.5px; padding: 3px 8px;" @onclick="@(() => DeleteEvolutionAsync(ext.Id))">
+                                            حذف
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        }
+
+                        @if (RecentRevisions.Count > 0)
+                        {
+                            <div class="zaid-thread-section-lbl" style="margin-top: 10px;">سجل التعديلات (تراجع فوري ↩)</div>
+                            @foreach (var rev in RecentRevisions.Take(10))
+                            {
+                                <div style="padding: 7px 9px; border-radius: 10px; background: rgba(248,250,252,0.9); border: 1px solid rgba(15,23,42,0.06); margin-bottom: 5px; display: flex; flex-direction: column; gap: 3px;">
+                                    <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                                        <span style="font-size: 11px; font-weight: 700; color: var(--text-primary);">
+                                            @(!string.IsNullOrWhiteSpace(rev.NewTitle) ? rev.NewTitle : rev.PreviousTitle)
+                                        </span>
+                                        @if (rev.Action != "rollback")
+                                        {
+                                            <button type="button" class="btn btn-ghost btn-xs" style="font-size: 10px; padding: 2px 6px; color: var(--primary-blue);" @onclick="@(() => RollbackEvolutionAsync(rev.Id))">
+                                                تراجع ↩
+                                            </button>
+                                        }
+                                    </div>
+                                    <div style="font-size: 10px; color: var(--text-muted);">
+                                        @rev.Action • @rev.Reason • @rev.CreatedAtUtc.ToLocalTime().ToString("MM-dd HH:mm")
+                                    </div>
+                                </div>
+                            }
+                        }
+                    }
+                </div>
+
+                <div class="zaid-sidebar-footer">
+                    <div style="display: flex; align-items: center; gap: 7px; min-width: 0;">
+                        <span style="width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: @(HealthInfo?.NeedsSecretConfig == true || HealthInfo?.NeedsCloudLogin == true ? "#F59E0B" : "#10B981");"></span>
+                        <span style="font-size: 11px; font-weight: 700; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                            @(ZaidSvc.ActiveProvider) • @(ZaidSvc.ActiveModel)
+                        </span>
+                    </div>
+                    <button type="button" class="zaid-icon-btn" title="إعدادات البوابة والمفاتيح" @onclick="@(() => ShowSettingsModal = true)">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="3" />
+                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09c-.658.003-1.25.396-1.51 1z" />
+                        </svg>
+                    </button>
+                </div>
+            </aside>
+        }
+
+        <!-- المسرح الرئيسي الهادئ الشفاف (Light Apple Liquid Glass) -->
+        <main class="zaid-main-stage">
+            <header class="zaid-stage-topbar">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    @if (!SidebarOpen)
+                    {
+                        <button type="button" class="zaid-icon-btn" title="إظهار المحادثات" @onclick="@(() => SidebarOpen = true)">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="3" y="3" width="18" height="18" rx="3" />
+                                <line x1="15" y1="3" x2="15" y2="21" />
+                            </svg>
+                        </button>
+                    }
+
+                    <div style="display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 10px; background: rgba(255,255,255,0.68); border: 1px solid rgba(15,23,42,0.06);">
+                        <strong style="font-size: 13px; color: var(--text-primary);">زيد</strong>
+                        <span style="font-size: 11px; color: var(--text-muted);">• المساعد التنفيذي</span>
+                    </div>
+
+                    @if (Radar != null)
+                    {
+                        var alertCount = Radar.OverdueChecksCount + Radar.BouncedChecksCount + Radar.OverdueTasksCount + Radar.OverloadedMembersCount;
+                        <button type="button"
+                                class="zaid-toggle-chip @(ShowRadarPanel ? "on" : "")"
+                                @onclick="@(() => ShowRadarPanel = !ShowRadarPanel)">
+                            <span style="width: 7px; height: 7px; border-radius: 50%; background: @(alertCount > 0 ? "#F59E0B" : "#10B981");"></span>
+                            <span>رادار الوكالة @(alertCount > 0 ? $"({alertCount})" : "")</span>
+                        </button>
+                    }
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                    <button type="button" class="zaid-verbosity-chip" @onclick="CycleResponseVerbosity" title="ضبط طول وتفصيل الردود">
+                        <span>طول الرد: @GetVerbosityLabel(ResponseVerbosity)</span>
+                    </button>
+                    <button type="button" class="zaid-toggle-chip @(MagicCursorEnabled ? "on" : "")" @onclick="ToggleMagicCursor" title="تحريك الماوس السحري المباشر داخل الواجهات">
+                        <span>عرض سحري</span>
+                    </button>
+                    <button type="button" class="zaid-toggle-chip @(KeyboardSoundEnabled ? "on" : "")" @onclick="ToggleKeyboardSound" title="صوت الاستجابة الهادئ">
+                        <span>@(KeyboardSoundEnabled ? "صوت مفعّل" : "صامت")</span>
+                    </button>
+
+                    @if (!SidebarOpen)
+                    {
+                        <button type="button" class="zaid-toggle-chip" @onclick="StartNewThreadAsync" title="دردشة جديدة">
+                            <span>+ محادثة جديدة</span>
+                        </button>
+                    }
+
+                    @if (Messages.Count > 0)
+                    {
+                        @if (ConfirmClearChat)
+                        {
+                            <button type="button" class="btn btn-danger btn-xs" @onclick="ClearChatAsync">تأكيد الحذف</button>
+                            <button type="button" class="btn btn-secondary btn-xs" @onclick="@(() => ConfirmClearChat = false)">إلغاء</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-danger-ghost btn-xs" @onclick="@(() => ConfirmClearChat = true)" title="حذف هذه المحادثة">
+                                مسح المحادثة
+                            </button>
+                        }
+                    }
+                </div>
+            </header>
+
+            @if (HealthInfo?.NeedsCloudLogin == true)
+            {
+                <div style="margin: 10px 18px 0; padding: 10px 14px; border-radius: 14px; background: rgba(255, 251, 235, 0.88); border: 1px solid #FCD34D; display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <div style="font-size: 12px; color: #78350F;">
+                        <strong>يلزم ربط جلسة الأدمن السحابية:</strong> سجّل الدخول في إدارة البوابة لتشغيل بوابة زيد السرية.
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" @onclick="@(() => State.NavigateWithQuickAction("CloudAdmin", "CloudSetup"))">
+                        فتح إدارة البوابة
+                    </button>
+                </div>
+            }
+            else if (HealthInfo?.NeedsSecretConfig == true)
+            {
+                <div style="margin: 10px 18px 0; padding: 10px 14px; border-radius: 14px; background: var(--primary-blue-soft); border: 1px solid var(--primary-blue-border); display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <div style="font-size: 12px; color: var(--text-primary);">
+                        <strong>بوابة زيد جاهزة:</strong> أضف <code class="dir-ltr">CEREBRAS_API_KEYS</code> أو <code class="dir-ltr">GROQ_API_KEYS</code> في Supabase Secrets.
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" @onclick="@(() => ShowSettingsModal = true)">
+                        الإعدادات
+                    </button>
+                </div>
+            }
+
+            @if (ShowRadarPanel && Radar != null)
+            {
+                <div class="zaid-radar-strip">
+                    <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1;">
+                        <span class="badge @(Radar.TotalOutstandingDebt > 0m ? "badge-amber" : "badge-green")" style="font-size: 11px;">
+                            ذمم للتحصيل: @CurrencyHelper.FormatIls(Radar.TotalOutstandingDebt)
+                        </span>
+                        <span class="badge @(Radar.EstimatedMonthlyNetMargin >= 0m ? "badge-green" : "badge-red")" style="font-size: 11px;">
+                            صافي الشهر: @CurrencyHelper.FormatIls(Radar.EstimatedMonthlyNetMargin)
+                        </span>
+                        <span class="badge badge-blue" style="font-size: 11px;">
+                            سيولة متاحة: @CurrencyHelper.FormatIls(Radar.CurrentLiquidCash)
+                        </span>
+                        @if (Radar.OverdueChecksCount + Radar.BouncedChecksCount > 0)
+                        {
+                            <span class="badge badge-red" style="font-size: 11px;">
+                                @(Radar.OverdueChecksCount + Radar.BouncedChecksCount) شيكات حرجة
+                            </span>
+                        }
+                        @if (Radar.OverdueTasksCount > 0)
+                        {
+                            <span class="badge badge-amber" style="font-size: 11px;">
+                                @Radar.OverdueTasksCount مهام متأخرة
+                            </span>
+                        }
+                    </div>
+                    <button type="button" class="btn btn-primary btn-xs" disabled="@IsThinking"
+                            @onclick="@(() => UseQuickPrompt("اعمل لي تحليل تنفيذي شامل لوضع الوكالة اليوم وخطة أولويات التحصيل والتشغيل"))">
+                        تحليل اليوم الشامل
+                    </button>
+                </div>
+            }
+
+            <!-- المحتوى + صندوق الإدخال الدائري المركزي أو السفلي -->
+            <div class="zaid-stage-body @(isEmptyHero ? "is-empty" : "")">
+                @if (isEmptyHero)
+                {
+                    <div class="zaid-empty-hero">
+                        <div class="zaid-hero-orb">
+                            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+                                <path d="M12 2L14.6 8.8L21.5 11.4L14.6 14L12 20.8L9.4 14L2.5 11.4L9.4 8.8L12 2Z" />
+                            </svg>
+                        </div>
+                        <h2 class="zaid-hero-title">يعطيك العافية @(State.AdminGreetingName)، من وين نبلّش؟</h2>
+                        <p class="zaid-hero-sub">
+                            @if (Radar != null)
+                            {
+                                <span>السيولة الجاهزة @CurrencyHelper.FormatIls(Radar.CurrentLiquidCash) • ذمم للتحصيل @CurrencyHelper.FormatIls(Radar.TotalOutstandingDebt) • واعي بالسيستم وبقدر أضيف مناصب وحقول وشاشات وأتمتة حياً ع الواجهة!</span>
+                            }
+                            else
+                            {
+                                <span>متصل بكامل بيانات الوكالة وبقدر أعدّل وأطوّر الشاشات والمناصب والأتمتة حياً وبلهجة شامية أصيلة</span>
+                            }
+                        </p>
+                        <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 7px; margin-top: 12px; max-width: 660px;">
+                            <button type="button" class="zaid-toggle-chip" @onclick="@(() => UseQuickPrompt("شو قدراتك بالضبط وشو التطويرات المفعّلة بالسيستم هسّا؟"))">
+                                🧠 افحص وعيك وقدراتك
+                            </button>
+                            <button type="button" class="zaid-toggle-chip" @onclick="@(() => UseQuickPrompt("ضيفلي منصب جديد اسمه مدير سوشيال ميديا براتب افتراضي 4500 شيكل ولون برتقالي وخليه يظهر ع كل الشاشات"))">
+                                ✦ إضافة منصب حي ع الشاشات
+                            </button>
+                            <button type="button" class="zaid-toggle-chip" @onclick="@(() => UseQuickPrompt("اعملي محاكاة مالية لـ 6 شهور لو وظفنا Media Buyer براتب 4500 شيكل وزدنا إيرادنا الشهري 7000 شيكل"))">
+                                📊 محاكاة مالية «شو بصير لو؟»
+                            </button>
+                            <button type="button" class="zaid-toggle-chip" @onclick="@(() => UseQuickPrompt("حلل لي ربحية كل منصب وكفاءة كل عميل بالساعة ورتبهم بجدول واضح"))">
+                                ⚡ تحليلات Super-Admin
+                            </button>
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div id="zaid-chat-scroll" class="zaid-messages-scroll">
+                        <div class="zaid-thread-column">
+                            @foreach (var msg in Messages.Where(m => !State.IsPendingZaidStreamMessage(m.Id)))
+                            {
+                                var isUser = msg.Role == "user";
+                                var imgNames = DeserializeList<string>(msg.ImagePreviewsJson);
+                                var actionLogs = DeserializeList<string>(msg.ActionLogsJson);
+                                var pendingCards = DeserializeList<ZaidPendingAction>(msg.PendingConfirmationsJson);
+
+                                <div class="zaid-bubble @(isUser ? "user" : "assistant")">
+                                    @if (!isUser)
+                                    {
+                                        <div class="zaid-assistant-head">
+                                            <span class="zaid-assistant-badge">✦</span>
+                                            <strong style="font-size: 13px; color: var(--text-primary);">زيد</strong>
+                                            @if (!string.IsNullOrWhiteSpace(msg.AckPhrase))
+                                            {
+                                                <span class="zaid-ack-pill">@msg.AckPhrase</span>
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (imgNames.Count > 0)
+                                    {
+                                        <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
+                                            @foreach (var name in imgNames)
+                                            {
+                                                <span class="badge badge-blue" style="font-size: 11px;">🖼️ @name</span>
+                                            }
+                                        </div>
+                                    }
+
+                                    <div style="line-height: 1.72; user-select: text;">
+                                        @if (!isUser && StreamingMessageId == msg.Id)
+                                        {
+                                            <span style="white-space: pre-wrap;">@StreamingReplyText</span><span class="zaid-type-caret"></span>
+                                        }
+                                        else if (!isUser)
+                                        {
+                                            @((MarkupString)ZaidPersonaHelper.RenderSafeRichHtml(msg.Content))
+                                        }
+                                        else
+                                        {
+                                            <span style="white-space: pre-wrap;">@msg.Content</span>
+                                        }
+                                    </div>
+
+                                    @if (actionLogs.Count > 0 && StreamingMessageId != msg.Id)
+                                    {
+                                        <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; max-width: 100%; min-width: 0;">
+                                            @foreach (var log in actionLogs)
+                                            {
+                                                var safeChipText = ZaidPersonaHelper.SanitizeActionChipText(log);
+                                                if (!string.IsNullOrWhiteSpace(safeChipText))
+                                                {
+                                                    <span class="zaid-action-chip">✓ @safeChipText</span>
+                                                }
+                                            }
+                                        </div>
+                                    }
+
+                                    @if (StreamingMessageId != msg.Id)
+                                    {
+                                        @foreach (var card in pendingCards)
+                                        {
+                                            <div class="zaid-confirm-card @(card.Status == "executed" ? "done" : card.DangerLevel == "danger" ? "danger" : "")">
+                                                <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                                                    <strong style="font-size: 13px;">@card.TitleArabic</strong>
+                                                    <span class="badge @(card.Status == "executed" ? "badge-green" : card.Status == "cancelled" ? "badge-gray" : "badge-amber")">
+                                                        @(card.Status == "executed" ? "تم التنفيذ" : card.Status == "cancelled" ? "ملغي" : "بانتظار موافقتك")
+                                                    </span>
+                                                </div>
+                                                <div style="font-size: 12px; color: var(--text-secondary);">@card.SummaryArabic</div>
+                                                @if (card.Status == "pending")
+                                                {
+                                                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                                                        <button type="button" class="btn btn-primary btn-sm" @onclick="@(() => ConfirmCardAsync(msg.Id, card.ActionId))">
+                                                            تأكيد وتنفيذ
+                                                        </button>
+                                                        <button type="button" class="btn btn-secondary btn-sm" @onclick="@(() => CancelCardAsync(msg.Id, card.ActionId))">
+                                                            إلغاء
+                                                        </button>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+
+                                        <div class="zaid-msg-actions">
+                                            <div style="display: flex; align-items: center; gap: 8px; color: var(--text-subtle);">
+                                                @if (!isUser && !string.IsNullOrWhiteSpace(msg.ProviderUsed))
+                                                {
+                                                    <span>@msg.ProviderUsed / @msg.ModelUsed</span>
+                                                    <span>•</span>
+                                                }
+                                                <span>@msg.CreatedAtUtc.ToLocalTime().ToString("HH:mm")</span>
+                                            </div>
+
+                                            @if (!string.IsNullOrWhiteSpace(msg.Content))
+                                            {
+                                                <button type="button"
+                                                        class="zaid-copy-btn @(CopiedMessageId == msg.Id ? "copied" : "") @(isUser ? "on-user" : "")"
+                                                        title="نسخ نص الرسالة"
+                                                        @onclick="@(() => CopyMessageAsync(msg.Id, msg.Content))">
+                                                    @(CopiedMessageId == msg.Id ? "✓ تم النسخ" : "نسخ")
+                                                </button>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+
+                            @if (IsThinking)
+                            {
+                                <div class="zaid-bubble assistant" style="max-width: 72%;">
+                                    <div class="zaid-assistant-head">
+                                        <span class="zaid-assistant-badge">✦</span>
+                                        <strong style="font-size: 13px;">زيد</strong>
+                                        <span class="zaid-ack-pill">@LiveThinkingAck</span>
+                                    </div>
+                                    <div style="font-size: 12.5px; color: var(--text-muted);">
+                                        جاري التحليل وتنفيذ المطلوب على النظام...
+                                    </div>
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+
+                <!-- الكبسولة الزجاجية الشفافة الموحدة للإدخال والإرسال -->
+                <div class="zaid-composer-shell">
+                    <div class="zaid-pill-composer">
+                        @if (PendingImages.Count > 0)
+                        {
+                            <div class="zaid-img-strip">
+                                @for (int idx = 0; idx < PendingImages.Count; idx++)
+                                {
+                                    var localIdx = idx;
+                                    var img = PendingImages[idx];
+                                    <div class="zaid-img-thumb" title="@img.FileName">
+                                        <img src="@($"data:{img.ContentType};base64,{img.Base64Data}")" alt="@img.FileName" />
+                                        <button type="button" class="zaid-img-remove" @onclick="@(() => RemoveImageAt(localIdx))">×</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <div class="zaid-pill-row">
+                            <label class="zaid-attach-circle" title="إرفاق صور (حتى 10 صور) أو الصق Ctrl+V">
+                                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <line x1="12" y1="5" x2="12" y2="19" />
+                                    <line x1="5" y1="12" x2="19" y2="12" />
+                                </svg>
+                                <InputFile OnChange="HandleImagesSelected" multiple accept=".png,.jpg,.jpeg,.webp,.gif,image/png,image/jpeg,image/webp,image/gif" style="display: none;" />
+                            </label>
+
+                            <textarea id="zaid-prompt-input"
+                                      class="zaid-textarea"
+                                      rows="1"
+                                      maxlength="@MaxPromptCharacters"
+                                      placeholder="اسأل زيد أو اكتب أوامرك لتنفيذها في النظام..."
+                                      value="@PromptInput"
+                                      @oninput="HandlePromptInputAsync"
+                                      @onkeydown="HandleComposerKeyDown"
+                                      disabled="@IsThinking"></textarea>
+
+                            <div class="zaid-composer-controls">
+                                <button type="button"
+                                        class="zaid-mode-chip"
+                                        title="تبديل وضع التنفيذ"
+                                        @onclick="ToggleMagicCursor">
+                                    <span>@(MagicCursorEnabled ? "تلقائي" : "فوري")</span>
+                                </button>
+
+                                <button type="button"
+                                        class="zaid-mic-circle @(IsDictating ? "listening" : "")"
+                                        title="الإملاء الصوتي بالعربية"
+                                        @onclick="ToggleDictationAsync">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
+                                        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                                        <line x1="12" y1="19" x2="12" y2="23" />
+                                        <line x1="8" y1="23" x2="16" y2="23" />
+                                    </svg>
+                                </button>
+
+                                <button type="button"
+                                        class="zaid-send-circle"
+                                        title="إرسال الأمر (Enter)"
+                                        @onclick="SendMessageAsync"
+                                        disabled="@IsThinking">
+                                    @if (IsThinking)
+                                    {
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+                                            <circle cx="12" cy="12" r="8" stroke-dasharray="32" stroke-dashoffset="10" />
+                                        </svg>
+                                    }
+                                    else
+                                    {
+                                        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                                            <line x1="12" y1="19" x2="12" y2="5" />
+                                            <polyline points="5 12 12 5 19 12" />
+                                        </svg>
+                                    }
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    @{
+                        var promptStats = ZaidPersonaHelper.CountWordsAndChars(PromptInput);
+                        var nearLimit = promptStats.Chars >= (MaxPromptCharacters * 85 / 100);
+                    }
+                    <div style="display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 10.5px; color: var(--text-subtle); padding: 6px 10px 0;">
+                        <span>الصور: @PendingImages.Count / 10 • لصق مباشر Ctrl+V</span>
+                        <span style="color: @(nearLimit ? "#D97706" : "var(--text-subtle)"); font-weight: @(nearLimit ? "700" : "400");">
+                            @promptStats.Words كلمة • @promptStats.Chars / @MaxPromptCharacters حرف
+                        </span>
+                        <span>Enter للإرسال • Shift+Enter لسطر جديد</span>
+                    </div>
+                </div>
+
+                @if (isEmptyHero)
+                {
+                    <div class="zaid-hero-suggestions">
+                        @foreach (var prompt in ActiveQuickPrompts.Take(4))
+                        {
+                            <button type="button" class="zaid-suggestion-line" @onclick="@(() => UseQuickPrompt(prompt))">
+                                <svg class="zaid-suggestion-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <polyline points="9 18 15 12 9 6" />
+                                </svg>
+                                <span>@prompt</span>
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+        </main>
+    </div>
+}
+
+<!-- مودال إعدادات المفاتيح السرية ووضع الأوفلاين -->
+@if (ShowSettingsModal)
+{
+    <div class="modal-overlay" @onclick="@(() => ShowSettingsModal = false)">
+        <div class="modal-content" style="max-width: 620px;" @onclick:stopPropagation="true">
+            <div class="modal-header">
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">🔐</div>
+                    <div>
+                        <h3 style="margin: 0;">إعدادات بوابة زيد والأسرار المحمية</h3>
+                        <p class="modal-subtitle">جميع المفاتيح تُحفظ في Supabase Secrets ولا تظهر لأي مستخدم أبداً</p>
+                    </div>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" @onclick="@(() => ShowSettingsModal = false)">✕</button>
+            </div>
+
+            <div class="apple-modal-section" style="padding: 14px;">
+                <div style="font-weight: 800; font-size: 13px; margin-bottom: 6px;">حالة القنوات في Supabase (<code class="dir-ltr">zaid-ai-proxy</code>):</div>
+                @if (HealthInfo != null && HealthInfo.Providers.Count > 0)
+                {
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px; margin-bottom: 10px;">
+                        @foreach (var p in HealthInfo.Providers)
+                        {
+                            <div style="padding: 8px 10px; border-radius: 10px; background: #FFFFFF; border: 1px solid @(p.Configured ? "#86EFAC" : "#E2E8F0");">
+                                <div style="font-weight: 800; font-size: 12px;">@p.Provider.ToUpperInvariant()</div>
+                                <div style="font-size: 11px; color: @(p.Configured ? "#047857" : "var(--text-muted)");">
+                                    @(p.Configured ? $"{p.KeyCount} مفاتيح نشطة ✓" : "غير مضبوط")
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+                <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.7;">
+                    لإضافة أو تدوير مفاتيحك من لوحة <strong>Supabase Dashboard -> Edge Functions -> Secrets</strong>:<br />
+                    • <code class="dir-ltr">CEREBRAS_API_KEYS</code> : مفاتيح Cerebras مفصولة بفاصلة <code class="dir-ltr">,</code>.<br />
+                    • <code class="dir-ltr">GROQ_API_KEYS</code> / <code class="dir-ltr">ZAI_API_KEYS</code> : مفاتيح احتياطية اختيارية.<br />
+                    • <code class="dir-ltr">CF_ACCOUNT_ID</code> و <code class="dir-ltr">CF_API_TOKEN</code> : لمزود Cloudflare Workers AI.
+                </div>
+            </div>
+
+            <div class="apple-modal-section" style="padding: 14px; margin-top: 10px;">
+                <div style="font-weight: 800; font-size: 13px; margin-bottom: 8px;">خيار أوفلاين / مزود محلي إضافي (DPAPI+AES):</div>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>رابط Endpoint المحلي (مثل Ollama)</label>
+                        <input class="form-control dir-ltr" placeholder="http://127.0.0.1:11434/v1/chat/completions" @bind="LocalEndpointInput" />
+                    </div>
+                    <div class="form-group">
+                        <label>اسم الموديل المحلي</label>
+                        <input class="form-control dir-ltr" placeholder="qwen2.5:7b" @bind="LocalModelInput" />
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>مفتاح محلي احتياطي (اختياري — يُشفر قبل الحفظ)</label>
+                    <input type="password" class="form-control dir-ltr" placeholder="اتركه فارغاً للإبقاء على الحالي" @bind="LocalApiKeyInput" />
+                </div>
+            </div>
+
+            <div class="apple-modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="RefreshHealthAsync">فحص الاتصال الآن</button>
+                <button type="button" class="btn btn-primary" @onclick="SaveLocalSettingsAsync">حفظ الإعدادات</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<ZaidChatMessage> Messages = new();
+    private List<ZaidChatThreadSummary> Threads = new();
+    private List<ZaidMemoryItem> Memories = new();
+    private List<ZaidImageInput> PendingImages = new();
+    private ZaidProxyHealthInfo? HealthInfo;
+    private ZaidAgencyRadarSnapshot? Radar;
+
+    private Guid ActiveThreadId;
+    private string ThreadSearchQuery = "";
+    private string SidebarTab = "chats"; // chats | memory
+    private bool SidebarOpen = true;
+    private bool ShowRadarPanel = false;
+    private bool IsDictating = false;
+
+    private string PromptInput = "";
+    private bool IsThinking = false;
+    private Guid? StreamingMessageId;
+    private Guid? CopiedMessageId;
+    private bool _disposed;
+    private bool ConfirmClearChat;
+    private bool IsConfirmingCard;
+    private string StreamingReplyText = "";
+    private CancellationTokenSource? _streamCts;
+    private string LiveThinkingAck = "جاري المعالجة...";
+    private bool ShowSettingsModal = false;
+
+    private bool MagicCursorEnabled = true;
+    private bool KeyboardSoundEnabled = true;
+    private string ResponseVerbosity = "balanced";
+    private const int MaxPromptCharacters = ZaidPersonaHelper.MaxUserPromptCharacters;
+
+    private string NewMemKey = "";
+    private string NewMemContent = "";
+    private string NewMemCategory = "preference";
+
+    private string LocalEndpointInput = "";
+    private string LocalModelInput = "";
+    private string LocalApiKeyInput = "";
+
+    private DotNetObjectReference<ZaidView>? _selfRef;
+    private Guid? _returnStreamId;
+    private string _returnStreamText = "";
+    private List<ZaidGeneratedPdf> _returnDownloads = new();
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+    private static readonly string[] QuickPrompts =
+    [
+        "أعطيني التقرير المالي التنفيذي وتوقعات السيولة 30/60/90 يوم",
+        "من العملاء أصحاب الذمم المفتوحة وما أولويات التحصيل اليوم؟",
+        "غيّر لون النظام أو نفّذ لي عدة مهام وعقود بأمر واحد",
+        "تحقق من الشيكات القريبة واستحقاقات الموظفين والمهام المتأخرة"
+    ];
+
+    private IReadOnlyList<string> ActiveQuickPrompts =>
+        Radar != null && Radar.SuggestedPrompts.Count > 0 ? Radar.SuggestedPrompts : QuickPrompts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        MagicCursorEnabled = ZaidSvc.LocalSettings.MagicCursorEnabled;
+        KeyboardSoundEnabled = ZaidSvc.LocalSettings.KeyboardSoundEnabled;
+        ResponseVerbosity = string.IsNullOrWhiteSpace(ZaidSvc.LocalSettings.ResponseVerbosity) ? "balanced" : ZaidSvc.LocalSettings.ResponseVerbosity;
+        LocalEndpointInput = ZaidSvc.LocalSettings.LocalOpenAiEndpoint;
+        LocalModelInput = ZaidSvc.LocalSettings.LocalOpenAiModel;
+
+        if (State.TryConsumePendingZaidStream(out var sId, out var sText, out var sFiles))
+        {
+            _returnStreamId = sId;
+            _returnStreamText = sText;
+            _returnDownloads = sFiles;
+            var msgThread = await Db.ZaidChatMessages.AsNoTracking()
+                .Where(m => m.Id == sId)
+                .Select(m => (Guid?)m.ThreadId)
+                .FirstOrDefaultAsync();
+            ActiveThreadId = msgThread ?? (State.ActiveZaidThreadId ?? Guid.NewGuid());
+        }
+        else
+        {
+            ActiveThreadId = State.ActiveZaidThreadId ?? Guid.NewGuid();
+        }
+        State.ActiveZaidThreadId = ActiveThreadId;
+        ExtNotifier.OnExtensionsChanged += HandleDynamicExtensionsChanged;
+
+        await LoadDataAsync();
+
+        if (_returnStreamId.HasValue && Messages.FirstOrDefault(m => m.Id == _returnStreamId.Value) is { } pendingMsg)
+        {
+            StreamingMessageId = pendingMsg.Id;
+            StreamingReplyText = string.Empty;
+        }
+
+        await RefreshHealthAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _selfRef = DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("zaidMagic.attachPasteImageHandler", "zaid-prompt-input", _selfRef);
+                await JS.InvokeVoidAsync("zaidMagic.setSoundMuted", !KeyboardSoundEnabled);
+                if (Messages.Count > 0)
+                {
+                    await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll");
+                }
+                if (string.IsNullOrWhiteSpace(PromptInput))
+                {
+                    var savedDraft = await JS.InvokeAsync<string>("agencyInterop.loadDraft", "zaid_prompt");
+                    if (!string.IsNullOrWhiteSpace(savedDraft))
+                    {
+                        PromptInput = savedDraft;
+                        StateHasChanged();
+                        await JS.InvokeVoidAsync("zaidMagic.autoResizeTextarea", "zaid-prompt-input");
+                    }
+                }
+            }
+            catch { }
+
+            if (_returnStreamId.HasValue)
+            {
+                var sid = _returnStreamId.Value;
+                var stext = _returnStreamText;
+                var sfiles = _returnDownloads.ToList();
+                _returnStreamId = null;
+                _returnStreamText = string.Empty;
+                _returnDownloads.Clear();
+
+                await Task.Delay(120);
+                await StreamReplyAsync(sid, stext);
+                foreach (var pdf in sfiles)
+                {
+                    try { await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", pdf.FileName, pdf.MimeType, pdf.Base64Data); } catch { }
+                }
+            }
+        }
+    }
+
+    private List<AgencyCustomExtension> Evolutions = new();
+    private List<AgencyExtensionRevision> RecentRevisions = new();
+
+    private async Task LoadDataAsync()
+    {
+        Db.ChangeTracker.Clear();
+        Threads = await ZaidSvc.LoadThreadsAsync(ThreadSearchQuery);
+        Messages = await ZaidSvc.LoadChatMessagesWithPendingCardsAsync(60, ActiveThreadId);
+        Memories = await new ZaidMemoryService(Db).RecallMemoriesAsync(null, 50);
+        Evolutions = await ExtSvc.GetAllExtensionsAsync();
+        RecentRevisions = await ExtSvc.GetRecentRevisionsAsync(20);
+        Radar = ZaidIntelligenceService.Analyze(Db);
+    }
+
+    private async Task ToggleEvolutionAsync(Guid extId)
+    {
+        var updated = await ExtSvc.ToggleExtensionAsync(extId, null, "Admin");
+        if (updated != null)
+        {
+            await LoadDataAsync();
+            State.ShowNotification($"تم {(updated.IsEnabled ? "تفعيل" : "إيقاف")} «{updated.DisplayTitle}» حياً على الواجهة", "info");
+        }
+    }
+
+    private async Task DeleteEvolutionAsync(Guid extId)
+    {
+        if (await ExtSvc.DeleteExtensionAsync(extId, "Admin", "حذف من مركز تطويرات زيد"))
+        {
+            await LoadDataAsync();
+            State.ShowNotification("تم حذف التطوير مع حفظ نسخة احتياطية بسجل التراجع", "warning");
+        }
+    }
+
+    private async Task RollbackEvolutionAsync(Guid revId)
+    {
+        var res = await ExtSvc.RollbackRevisionAsync(revId, "Admin");
+        await LoadDataAsync();
+        State.ShowNotification(res.Message, res.Ok ? "success" : "warning");
+    }
+
+    private async Task StartNewThreadAsync()
+    {
+        ConfirmClearChat = false;
+        ActiveThreadId = Guid.NewGuid();
+        State.ActiveZaidThreadId = ActiveThreadId;
+        SidebarTab = "chats";
+        Messages = [];
+        StateHasChanged();
+    }
+
+    private async Task SelectThreadAsync(Guid threadId)
+    {
+        ConfirmClearChat = false;
+        ActiveThreadId = threadId;
+        State.ActiveZaidThreadId = threadId;
+        Messages = await ZaidSvc.LoadChatMessagesWithPendingCardsAsync(60, ActiveThreadId);
+        StateHasChanged();
+        try { await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll"); } catch { }
+    }
+
+    private async Task HandleThreadSearchInputAsync(ChangeEventArgs e)
+    {
+        ThreadSearchQuery = e.Value?.ToString() ?? "";
+        Threads = await ZaidSvc.LoadThreadsAsync(ThreadSearchQuery);
+    }
+
+    private async Task TogglePinThreadAsync(Guid threadId)
+    {
+        await ZaidSvc.ToggleThreadPinAsync(threadId);
+        Threads = await ZaidSvc.LoadThreadsAsync(ThreadSearchQuery);
+    }
+
+    private async Task DeleteThreadAsync(Guid threadId)
+    {
+        await ZaidSvc.DeleteThreadAsync(threadId);
+        if (ActiveThreadId == threadId)
+        {
+            ActiveThreadId = Guid.NewGuid();
+            State.ActiveZaidThreadId = ActiveThreadId;
+            Messages = [];
+        }
+        Threads = await ZaidSvc.LoadThreadsAsync(ThreadSearchQuery);
+        State.ShowNotification("تم حذف المحادثة بنجاح", "info");
+    }
+
+    private async Task RefreshHealthAsync()
+    {
+        HealthInfo = await ZaidSvc.CheckProxyHealthAsync();
+        StateHasChanged();
+    }
+
+    private void CycleResponseVerbosity()
+    {
+        ResponseVerbosity = ResponseVerbosity switch
+        {
+            "concise" => "balanced",
+            "balanced" => "detailed",
+            _ => "concise"
+        };
+        ZaidSvc.LocalSettings.ResponseVerbosity = ResponseVerbosity;
+        ZaidSvc.SaveSettings(ZaidSvc.LocalSettings);
+        State.ShowNotification($"تم ضبط طول الرد على: {GetVerbosityLabel(ResponseVerbosity)}", "info");
+    }
+
+    private static string GetVerbosityLabel(string mode) => mode switch
+    {
+        "concise" => "مختصر",
+        "detailed" => "تفصيلي",
+        _ => "متوازن"
+    };
+
+    private void ToggleMagicCursor()
+    {
+        MagicCursorEnabled = !MagicCursorEnabled;
+        ZaidSvc.LocalSettings.MagicCursorEnabled = MagicCursorEnabled;
+        ZaidSvc.SaveSettings(ZaidSvc.LocalSettings);
+        State.ShowNotification(MagicCursorEnabled ? "وضع العرض السحري المباشر مفعّل" : "تم تفعيل وضع التنفيذ الصامت الفوري", "info");
+    }
+
+    private async Task ToggleKeyboardSound()
+    {
+        KeyboardSoundEnabled = !KeyboardSoundEnabled;
+        ZaidSvc.LocalSettings.KeyboardSoundEnabled = KeyboardSoundEnabled;
+        ZaidSvc.SaveSettings(ZaidSvc.LocalSettings);
+        try { await JS.InvokeVoidAsync("zaidMagic.setSoundMuted", !KeyboardSoundEnabled); } catch { }
+    }
+
+    private async Task ToggleDictationAsync()
+    {
+        try
+        {
+            var supported = await JS.InvokeAsync<bool>("zaidMagic.toggleDictation", _selfRef);
+            if (!supported)
+            {
+                State.ShowNotification("الإملاء الصوتي غير متاح في هذه النسخة من المتصفح، يمكنك الكتابة أو اللصق مباشرة.", "info");
+                return;
+            }
+            IsDictating = !IsDictating;
+        }
+        catch
+        {
+            IsDictating = false;
+            State.ShowNotification("تعذر تشغيل الميكروفون للإملاء الصوتي.", "warning");
+        }
+    }
+
+    [JSInvokable]
+    public async Task HandleDictatedText(string transcript)
+    {
+        if (!string.IsNullOrWhiteSpace(transcript))
+        {
+            PromptInput = string.IsNullOrWhiteSpace(PromptInput) ? transcript.Trim() : $"{PromptInput.Trim()} {transcript.Trim()}";
+            StateHasChanged();
+            try { await JS.InvokeVoidAsync("zaidMagic.autoResizeTextarea", "zaid-prompt-input"); } catch { }
+        }
+    }
+
+    [JSInvokable]
+    public void HandleDictationStopped()
+    {
+        IsDictating = false;
+        StateHasChanged();
+    }
+
+    private async Task HandleImagesSelected(InputFileChangeEventArgs e)
+    {
+        var files = e.GetMultipleFiles(ZaidImageHelper.MaxImagesPerRequest);
+        foreach (var file in files)
+        {
+            if (PendingImages.Count >= ZaidImageHelper.MaxImagesPerRequest)
+            {
+                State.ShowNotification($"الحد الأقصى {ZaidImageHelper.MaxImagesPerRequest} صور بالرسالة الواحدة", "warning");
+                break;
+            }
+            if (file.Size > ZaidImageHelper.MaxRawBytesPerImage)
+            {
+                State.ShowNotification($"الصورة {file.Name} أكبر من 5 ميجابايت", "warning");
+                continue;
+            }
+
+            try
+            {
+                using var stream = file.OpenReadStream(ZaidImageHelper.MaxRawBytesPerImage);
+                using var ms = new MemoryStream();
+                await stream.CopyToAsync(ms);
+                var mime = string.IsNullOrWhiteSpace(file.ContentType) ? "image/png" : file.ContentType;
+                PendingImages.Add(new ZaidImageInput(file.Name, mime, Convert.ToBase64String(ms.ToArray())));
+            }
+            catch (Exception ex)
+            {
+                State.ShowNotification($"تعذر قراءة الصورة {file.Name}: {ex.Message}", "error");
+            }
+        }
+    }
+
+    [JSInvokable]
+    public void HandlePastedImage(string fileName, string contentType, string base64Data)
+    {
+        if (PendingImages.Count >= ZaidImageHelper.MaxImagesPerRequest)
+        {
+            State.ShowNotification($"الحد الأقصى {ZaidImageHelper.MaxImagesPerRequest} صور بالرسالة", "warning");
+            return;
+        }
+        PendingImages.Add(new ZaidImageInput(fileName, contentType, base64Data));
+        State.ShowNotification("تم إرفاق الصورة من الحافظة", "success");
+        StateHasChanged();
+    }
+
+    private void RemoveImageAt(int index)
+    {
+        if (index >= 0 && index < PendingImages.Count)
+        {
+            PendingImages.RemoveAt(index);
+        }
+    }
+
+    private async Task UseQuickPrompt(string prompt)
+    {
+        PromptInput = prompt;
+        await SendMessageAsync();
+    }
+
+    private async Task HandlePromptInputAsync(ChangeEventArgs e)
+    {
+        PromptInput = e.Value?.ToString() ?? "";
+        try { await JS.InvokeVoidAsync("zaidMagic.autoResizeTextarea", "zaid-prompt-input"); } catch { }
+    }
+
+    private async Task HandleComposerKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey && !IsThinking)
+        {
+            await SendMessageAsync();
+        }
+    }
+
+    private async Task SendMessageAsync()
+    {
+        if (IsThinking) return;
+        var text = PromptInput.Trim();
+        if (string.IsNullOrWhiteSpace(text) && PendingImages.Count == 0) return;
+        if (text.Length > MaxPromptCharacters)
+        {
+            State.ShowNotification($"النص يتجاوز الحد الأقصى ({MaxPromptCharacters:N0} حرفاً). اختصره قليلاً أو قسّمه.", "warning");
+            return;
+        }
+
+        var attachedCopy = PendingImages.ToList();
+        try
+        {
+            await JS.InvokeVoidAsync("agencyInterop.saveDraft", "zaid_prompt", text);
+            await JS.InvokeVoidAsync("zaidMagic.resetTextareaHeight", "zaid-prompt-input");
+        }
+        catch { }
+
+        PromptInput = string.Empty;
+        PendingImages.Clear();
+        LiveThinkingAck = ZaidPersonaHelper.NextAckPhrase(LiveThinkingAck);
+        IsThinking = true;
+        StateHasChanged();
+        try { await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll"); } catch { }
+
+        try
+        {
+            var result = await ZaidSvc.RunAssistantTurnAsync(
+                text,
+                attachedCopy,
+                State.BuildDocumentInfo(),
+                State.AdminGreetingName,
+                State.CurrentRole,
+                ActiveThreadId);
+
+            if (!result.Ok && result.ActionLogs.Count == 0)
+            {
+                PromptInput = text;
+                PendingImages.AddRange(attachedCopy);
+            }
+            else
+            {
+                try { await JS.InvokeVoidAsync("agencyInterop.clearDraft", "zaid_prompt"); } catch { }
+            }
+
+            if (result.VisualSteps.Count > 0 && MagicCursorEnabled)
+            {
+                State.HideZaidEntities(result.VisualSteps.Where(s => s.CreatedEntityId.HasValue).Select(s => s.CreatedEntityId!.Value));
+            }
+
+            await LoadDataAsync();
+            var latestMsg = Messages.LastOrDefault(m => m.Role == "assistant");
+            if (result.VisualSteps.Count > 0 && MagicCursorEnabled && latestMsg != null && result.VisualSteps.Any(s => !string.Equals(s.TabName, "ZaidAi", StringComparison.OrdinalIgnoreCase)))
+            {
+                State.SetPendingZaidStream(latestMsg.Id, latestMsg.Content, result.GeneratedPdfs);
+                LiveThinkingAck = $"{result.AckPhrase} • جاري التنفيذ المباشر الآن...";
+                StateHasChanged();
+                await Task.Delay(220);
+                _ = State.TriggerZaidVisualSequenceAsync(result.VisualSteps);
+                return;
+            }
+
+            if (latestMsg != null && !string.IsNullOrWhiteSpace(latestMsg.Content))
+            {
+                await StreamReplyAsync(latestMsg.Id, latestMsg.Content);
+            }
+            try { await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll"); } catch { }
+
+            foreach (var pdf in result.GeneratedPdfs)
+            {
+                try { await JS.InvokeVoidAsync("agencyInterop.downloadFileFromBytes", pdf.FileName, pdf.MimeType, pdf.Base64Data); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            PromptInput = text;
+            PendingImages.AddRange(attachedCopy);
+            State.ShowNotification($"تعذر إرسال الرسالة، تم حفظ مسودتك: {ex.Message}", "error");
+        }
+        finally
+        {
+            IsThinking = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task StreamReplyAsync(Guid messageId, string fullText)
+    {
+        _streamCts?.Cancel();
+        _streamCts?.Dispose();
+        _streamCts = new CancellationTokenSource();
+        var ct = _streamCts.Token;
+
+        StreamingMessageId = messageId;
+        StreamingReplyText = string.Empty;
+        StateHasChanged();
+
+        var step = Math.Max(3, (int)Math.Ceiling(fullText.Length / 42.0));
+        int tick = 0;
+        try
+        {
+            for (int i = step; i < fullText.Length; i += step)
+            {
+                if (ct.IsCancellationRequested) break;
+                StreamingReplyText = fullText[..i];
+                tick++;
+                if (tick % 3 == 0 && KeyboardSoundEnabled)
+                {
+                    try { await JS.InvokeVoidAsync("zaidMagic.playKeyClick"); } catch { }
+                }
+                StateHasChanged();
+                if (tick % 4 == 0)
+                {
+                    try { await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll"); } catch { }
+                }
+                await Task.Delay(18, ct);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            StreamingMessageId = null;
+            StreamingReplyText = string.Empty;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ConfirmCardAsync(Guid messageId, string actionId)
+    {
+        if (IsConfirmingCard) return;
+        IsConfirmingCard = true;
+        try
+        {
+            var res = await ZaidSvc.ExecuteConfirmedCardAsync(messageId, actionId, State.BuildDocumentInfo(), State.CurrentRole);
+            await LoadDataAsync();
+            if (res.Executed)
+            {
+                State.ShowNotification(res.Message, "success");
+                if (res.VisualStep != null)
+                {
+                    _ = State.TriggerZaidVisualSequenceAsync([res.VisualStep]);
+                }
+            }
+            else
+            {
+                State.ShowNotification(res.Error ?? res.Message, "warning");
+            }
+            StateHasChanged();
+        }
+        finally { IsConfirmingCard = false; }
+    }
+
+    private async Task CancelCardAsync(Guid messageId, string actionId)
+    {
+        await ZaidSvc.CancelConfirmationCardAsync(messageId, actionId);
+        await LoadDataAsync();
+        State.ShowNotification("تم إلغاء الإجراء بناءً على طلبك", "info");
+    }
+
+    private async Task AddManualMemoryAsync()
+    {
+        if (string.IsNullOrWhiteSpace(NewMemKey) || string.IsNullOrWhiteSpace(NewMemContent))
+        {
+            State.ShowNotification("اكتب عنوان وتفاصيل القاعدة أولاً", "warning");
+            return;
+        }
+        await new ZaidMemoryService(Db).SaveMemoryAsync(NewMemCategory, NewMemKey, NewMemContent, 4);
+        NewMemKey = "";
+        NewMemContent = "";
+        await LoadDataAsync();
+        State.ShowNotification("تم حفظ القاعدة في ذاكرة زيد الدائمة", "success");
+    }
+
+    private async Task DeleteMemoryAsync(Guid id)
+    {
+        await new ZaidMemoryService(Db).DeleteMemoryAsync(id);
+        await LoadDataAsync();
+    }
+
+    private async Task ClearChatAsync()
+    {
+        ConfirmClearChat = false;
+        await ZaidSvc.ClearChatHistoryAsync(ActiveThreadId);
+        ActiveThreadId = Guid.NewGuid();
+        State.ActiveZaidThreadId = ActiveThreadId;
+        await LoadDataAsync();
+        State.ShowNotification("تم مسح المحادثة وبدء دردشة جديدة", "info");
+    }
+
+    private async Task SaveLocalSettingsAsync()
+    {
+        ZaidSvc.LocalSettings.LocalOpenAiEndpoint = LocalEndpointInput.Trim();
+        ZaidSvc.LocalSettings.LocalOpenAiModel = LocalModelInput.Trim();
+        ZaidSvc.SaveSettings(ZaidSvc.LocalSettings, LocalApiKeyInput);
+        LocalApiKeyInput = "";
+        ShowSettingsModal = false;
+        await RefreshHealthAsync();
+        State.ShowNotification("تم حفظ إعدادات زيد بشكل آمن ومشفر", "success");
+    }
+
+    private static List<T> DeserializeList<T>(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try { return JsonSerializer.Deserialize<List<T>>(json, JsonOpts) ?? []; }
+        catch { return []; }
+    }
+
+    private static string TranslateMemCategory(string cat) => cat switch
+    {
+        "client_note" => "ملاحظة عميل",
+        "workflow" => "أسلوب عمل",
+        "fact" => "حقيقة ثابتة",
+        "correction" => "تصحيح",
+        _ => "تفضيل"
+    };
+
+    private async Task CopyMessageAsync(Guid messageId, string? content)
+    {
+        var clean = ZaidPersonaHelper.StripReasoningTags(content);
+        if (string.IsNullOrWhiteSpace(clean)) return;
+        try
+        {
+            var ok = await JS.InvokeAsync<bool>("agencyInterop.copyToClipboard", clean);
+            if (!ok)
+            {
+                State.ShowNotification("تعذر نسخ النص إلى الحافظة", "warning");
+                return;
+            }
+            CopiedMessageId = messageId;
+            State.ShowNotification("تم نسخ النص إلى الحافظة", "success");
+            StateHasChanged();
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1800);
+                if (!_disposed && CopiedMessageId == messageId)
+                {
+                    CopiedMessageId = null;
+                    try { await InvokeAsync(StateHasChanged); } catch { }
+                }
+            });
+        }
+        catch
+        {
+            State.ShowNotification("تعذر نسخ النص إلى الحافظة", "warning");
+        }
+    }
+
+    private void HandleDynamicExtensionsChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(async () =>
+        {
+            Evolutions = await ExtSvc.GetAllExtensionsAsync();
+            RecentRevisions = await ExtSvc.GetRecentRevisionsAsync(20);
+            StateHasChanged();
+        });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _disposed = true;
+        ExtNotifier.OnExtensionsChanged -= HandleDynamicExtensionsChanged;
+        _streamCts?.Cancel();
+        _streamCts?.Dispose();
+        try { await JS.InvokeVoidAsync("zaidMagic.detachPasteImageHandler"); } catch { }
+        _selfRef?.Dispose();
+    }
+}

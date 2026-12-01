@@ -1,12 +1,31 @@
 @inject AppDbContext Db
 @inject AppState State
 @inject IJSRuntime JS
+@implements IDisposable
 
+<!-- 1. بطاقات المؤشرات المالية لمحفظة الشيكات بنظام أبل (تفاعلية للفلترة الفورية) -->
 <div class="kpi-grid">
-    <!-- إجمالي الشيكات في الخزنة -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => FilterStatus(null))">
         <div class="kpi-info">
-            <div class="kpi-label">إجمالي الشيكات في الخزنة (بانتظار الصرف)</div>
+            <div class="kpi-label">إجمالي محفظة الشيكات الكلية</div>
+            <div class="kpi-value blue">@CurrencyHelper.FormatIls(TotalChecksAmount)</div>
+            <div class="kpi-subtext">
+                <span>@Checks.Count شيكاً مسجلاً في النظام</span>
+            </div>
+        </div>
+        <div class="kpi-icon-badge blue">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+                <line x1="2" y1="10" x2="22" y2="10"></line>
+                <circle cx="6" cy="15" r="1"></circle>
+                <line x1="10" y1="15" x2="18" y2="15"></line>
+            </svg>
+        </div>
+    </div>
+
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => FilterStatus(CheckStatus.InVault))">
+        <div class="kpi-info">
+            <div class="kpi-label">الشيكات في الخزنة (بانتظار الصرف)</div>
             <div class="kpi-value yellow">@CurrencyHelper.FormatIls(TotalInVaultAmount)</div>
             <div class="kpi-subtext">
                 <span style="font-weight: 700; color: var(--accent-yellow-dark);">@ChecksInVaultCount شيكات</span> مؤجلة في الصندوق
@@ -20,17 +39,16 @@
         </div>
     </div>
 
-    <!-- شيكات تستحق خلال 3 أيام -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => FilterStatus(CheckStatus.InVault))">
         <div class="kpi-info">
-            <div class="kpi-label">شيكات تستحق الصرف قريباً</div>
+            <div class="kpi-label">شيكات تستحق خلال @State.Preferences.ChequeAlertDays أيام</div>
             <div class="kpi-value" style="color: var(--status-danger);">@CurrencyHelper.FormatIls(DueSoonAmount)</div>
             <div class="kpi-subtext">
-                <span style="color: var(--status-danger); font-weight: 700;">حان موعد إيداعها في البنك</span>
+                <span style="color: var(--status-danger); font-weight: 700;">@DueSoonCount شيكات حان موعد إيداعها</span>
             </div>
         </div>
         <div class="kpi-icon-badge red">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#DC2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#E11D48" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="10"></circle>
                 <line x1="12" y1="8" x2="12" y2="12"></line>
                 <line x1="12" y1="16" x2="12.01" y2="16"></line>
@@ -38,13 +56,12 @@
         </div>
     </div>
 
-    <!-- شيكات تم صرفها بنجاح -->
-    <div class="kpi-card">
+    <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => FilterStatus(CheckStatus.Cleared))">
         <div class="kpi-info">
             <div class="kpi-label">شيكات تم تحصيلها وصرفها</div>
             <div class="kpi-value" style="color: var(--status-success);">@CurrencyHelper.FormatIls(TotalClearedAmount)</div>
             <div class="kpi-subtext">
-                <span style="color: var(--status-success); font-weight: 700;">أموال دخلت الحساب البنكي</span>
+                <span style="color: var(--status-success); font-weight: 700;">قُيدت تلقائياً في حسابات العملاء</span>
             </div>
         </div>
         <div class="kpi-icon-badge green">
@@ -56,32 +73,47 @@
     </div>
 </div>
 
+<!-- 2. حافظة الشيكات المصرفية بأسلوب Apple Wallet -->
 <div class="content-card">
-    <div class="card-header-bar">
+    <div class="card-header-bar" style="flex-wrap: wrap; gap: 12px;">
         <div>
             <div style="display: flex; align-items: center; gap: 8px;">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="2" y="5" width="20" height="14" rx="2"></rect>
-                    <line x1="2" y1="10" x2="22" y2="10"></line>
-                    <circle cx="6" cy="15" r="1"></circle>
-                    <line x1="10" y1="15" x2="18" y2="15"></line>
-                </svg>
-                <h3 style="margin: 0;">حافظة الشيكات المصرفية المؤجلة</h3>
+                <div class="modal-icon-squircle" style="width: 32px; height: 32px; border-radius: 9px;">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+                        <line x1="2" y1="10" x2="22" y2="10"></line>
+                    </svg>
+                </div>
+                <div>
+                    <h3 style="margin: 0;">حافظة الشيكات المصرفية المؤجلة</h3>
+                    <p style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">
+                        متابعة تواريخ الاستحقاق والتحصيل والقيد التلقائي بالشيكل ₪
+                    </p>
+                </div>
             </div>
-            <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">
-                متابعة تواريخ الاستحقاق والتحصيل لتفادي تأخير السيولة بالشيكل ₪
-            </p>
         </div>
-        <button class="btn btn-primary btn-sm" @onclick="OpenNewCheckModal">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19"></line>
-                <line x1="5" y1="12" x2="19" y2="12"></line>
-            </svg>
-            <span>قيد شيك جديد</span>
-        </button>
+
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <div class="view-switcher-pill">
+                <button class="view-btn @(IsWalletView ? "active" : "")" @onclick="@(() => IsWalletView = true)" title="عرض بطاقات المحفظة">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
+                </button>
+                <button class="view-btn @(!IsWalletView ? "active" : "")" @onclick="@(() => IsWalletView = false)" title="عرض جدول تفصيلي">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line></svg>
+                </button>
+            </div>
+
+            <button class="apple-btn-pill primary" data-zaid-open="add-check" @onclick="OpenNewCheckModal">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+                <span>قيد شيك جديد</span>
+            </button>
+        </div>
     </div>
 
-    <!-- تصفية بحالة الشيك -->
+    <!-- شريط التصفية والبحث الموحد -->
     <div class="filter-toolbar">
         <div class="filter-segments">
             <button class="btn btn-sm @(SelectedStatus == null ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(null))">
@@ -97,123 +129,253 @@
                 مصروفة ومحصلة (@Checks.Count(c => c.Status == CheckStatus.Cleared))
             </button>
             <button class="btn btn-sm @(SelectedStatus == CheckStatus.Bounced ? "btn-primary" : "btn-secondary")" @onclick="@(() => FilterStatus(CheckStatus.Bounced))">
-                شيكات مرتجعة (@Checks.Count(c => c.Status == CheckStatus.Bounced))
+                مرتجعة (@Checks.Count(c => c.Status == CheckStatus.Bounced))
             </button>
+        </div>
+
+        <div class="apple-toolbar-search">
+            <span class="search-svg">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
+            </span>
+            <input type="text" placeholder="بحث برقم الشيك، البنك، الساحب..." data-zaid-search="checks" @bind="SearchText" @bind:event="oninput" />
+            @if (!string.IsNullOrEmpty(SearchText))
+            {
+                <button type="button" class="clear-btn" @onclick="@(() => SearchText = string.Empty)">✕</button>
+            }
         </div>
     </div>
 
-    <div class="data-table-container">
-        <table class="data-table">
-            <thead>
-                <tr>
-                    <th>رقم الشيك</th>
-                    <th>العميل والساحب</th>
-                    <th>البنك والفرع</th>
-                    <th>المبلغ (₪)</th>
-                    <th>تاريخ الاستحقاق والمهلة</th>
-                    <th>الحالة</th>
-                    <th style="min-width: 170px;">الإجراء</th>
-                </tr>
-            </thead>
-            <tbody>
-                @foreach (var check in FilteredChecks)
-                {
-                    <tr>
-                        <td>
-                            <strong style="font-size: 13.5px; color: var(--primary-blue);" class="dir-ltr font-mono">
-                                @check.CheckNumber
-                            </strong>
-                            <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
-                                استلام: <span class="dir-ltr font-mono">@check.ReceivedDate.ToString("yyyy/MM/dd")</span>
+    @if (FilteredChecks.Count == 0)
+    {
+        <div style="padding: 40px;">
+            <div class="apple-empty-state" style="box-shadow: none; background: rgba(255,255,255,0.4);">
+                <div class="apple-empty-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+                </div>
+                <h4>لا توجد شيكات مطابقة للتصفية الحالية</h4>
+                <p>يمكنك تغيير حالة الفلتر أو البحث أو تسجيل شيك مصرفي مؤجل جديد في الحافظة.</p>
+                <button class="apple-btn-pill primary" data-zaid-open="add-check" @onclick="OpenNewCheckModal">+ قيد شيك جديد</button>
+            </div>
+        </div>
+    }
+    else if (IsWalletView)
+    {
+        <!-- بطاقات الشيكات بأسلوب Apple Wallet -->
+        <div class="apple-wallet-grid">
+            @foreach (var check in FilteredChecks)
+            {
+                var isOverdue = check.Status == CheckStatus.InVault && check.DaysUntilDue < 0;
+                var isUrgent = check.Status == CheckStatus.InVault && check.DaysUntilDue <= State.Preferences.ChequeAlertDays && check.DaysUntilDue >= 0;
+
+                <div class="apple-check-card">
+                    <div class="check-card-head">
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                            <div class="bank-squircle">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
                             </div>
-                        </td>
-                        <td>
-                            <strong>@(check.Client?.FullName ?? check.DrawerName)</strong>
-                            <div style="font-size: 11px; color: var(--text-muted);">
-                                الساحب: @check.DrawerName
+                            <div>
+                                <div style="font-size: 14px; font-weight: 800; color: var(--text-primary);">@check.BankName</div>
+                                <div style="font-size: 11px; color: var(--text-muted);">@check.BranchName</div>
                             </div>
-                        </td>
-                        <td>
-                            <strong>@check.BankName</strong>
-                            <div style="font-size: 11px; color: var(--text-muted);">@check.BranchName</div>
-                        </td>
-                        <td>
-                            <strong style="font-size: 14px; color: var(--text-primary);" class="dir-ltr font-mono">
+                        </div>
+                        <span class="badge @GetCheckStatusBadge(check.Status)">@check.Status.ToArabic()</span>
+                    </div>
+
+                    <div class="check-amount-panel">
+                        <div>
+                            <div style="font-size: 10.5px; color: var(--text-muted); font-weight: 600;">قيمة الشيك</div>
+                            <div class="font-mono dir-ltr" style="font-size: 22px; font-weight: 900; color: var(--text-primary);">
                                 @CurrencyHelper.FormatIls(check.Amount)
-                            </strong>
-                        </td>
-                        <td>
-                            <div style="display: flex; flex-direction: column; gap: 3px;">
-                                <span class="dir-ltr font-mono" style="font-weight: 700; font-size: 12.5px;">
-                                    @check.DueDate.ToString("yyyy/MM/dd")
+                            </div>
+                        </div>
+                        <div style="text-align: left;">
+                            <div class="font-mono dir-ltr" style="font-size: 12px; font-weight: 700; color: var(--primary-blue);">#@check.CheckNumber</div>
+                            @if (check.Status == CheckStatus.InVault)
+                            {
+                                <span class="badge @(isOverdue ? "badge-red" : (isUrgent ? "badge-yellow" : "badge-gray"))" style="margin-top: 4px; font-size: 10.5px;">
+                                    @DateHelper.FormatRelativeDays(check.DaysUntilDue)
                                 </span>
-                                @if (check.Status == CheckStatus.InVault)
-                                {
-                                    var isOverdue = check.DaysUntilDue < 0;
-                                    var isUrgent = check.DaysUntilDue <= 3 && check.DaysUntilDue >= 0;
-                                    <span class="badge @(isOverdue ? "badge-red" : (isUrgent ? "badge-yellow" : "badge-gray"))" style="font-size: 10.5px;">
-                                        @DateHelper.FormatRelativeDays(check.DaysUntilDue)
-                                    </span>
-                                }
+                            }
+                        </div>
+                    </div>
+
+                    <div class="check-meta-grid">
+                        <div>
+                            <span class="meta-lbl">العميل / الساحب</span>
+                            <strong class="meta-val">@(check.Client?.FullName ?? check.DrawerName)</strong>
+                        </div>
+                        <div>
+                            <span class="meta-lbl">تاريخ الاستحقاق</span>
+                            <strong class="meta-val font-mono dir-ltr">@check.DueDate.ToString("yyyy/MM/dd")</strong>
+                        </div>
+                    </div>
+
+                    @if (!string.IsNullOrWhiteSpace(check.Notes))
+                    {
+                        <div style="font-size: 11.5px; color: var(--text-muted); background: rgba(248,250,252,0.7); padding: 6px 10px; border-radius: 8px;">
+                            @check.Notes
+                        </div>
+                    }
+
+                    <div class="check-card-actions">
+                        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                            @if (check.Status == CheckStatus.InVault)
+                            {
+                                <button class="btn btn-secondary btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.Deposited))">إيداع بالبنك</button>
+                            }
+                            @if (check.Status == CheckStatus.Deposited || check.Status == CheckStatus.InVault)
+                            {
+                                <button class="btn btn-success-glass btn-xs" @onclick="@(() => ClearCheck(check))">صرف وتحصيل</button>
+                                <button class="btn btn-danger-ghost btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.Bounced))">مرتجع</button>
+                            }
+                            @if (check.Status == CheckStatus.Cleared)
+                            {
+                                <span style="font-size: 11.5px; color: var(--status-success); font-weight: 700;">تم القيد بحساب العميل</span>
+                            }
+                            @if (check.Status == CheckStatus.Bounced)
+                            {
+                                <button class="btn btn-secondary btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.InVault))">إعادة للخزنة</button>
+                            }
+                            @if (check.Status != CheckStatus.Cleared && check.Client != null)
+                            {
+                                <button class="btn btn-secondary btn-xs" style="color: #059669;" @onclick="@(() => SendCheckWhatsAppReminder(check))">واتساب</button>
+                            }
+                        </div>
+
+                        @if (ConfirmDeleteCheckId == check.Id)
+                        {
+                            <div style="display:flex; gap:4px;">
+                                <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteCheck(check))">تأكيد</button>
+                                <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteCheckId = null)">إلغاء</button>
                             </div>
-                        </td>
-                        <td>
-                            <span class="badge @GetCheckStatusBadge(check.Status)">
-                                @check.Status.ToArabic()
-                            </span>
-                        </td>
-                        <td>
-                            <div style="display: flex; gap: 6px; align-items: center;">
-                                @if (check.Status == CheckStatus.InVault)
-                                {
-                                    <button class="btn btn-secondary btn-xs" title="تسجيل إيداع الشيك بالبنك" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.Deposited))">
-                                        إيداع بالبنك
-                                    </button>
-                                }
-                                @if (check.Status == CheckStatus.Deposited || check.Status == CheckStatus.InVault)
-                                {
-                                    <button class="btn btn-secondary btn-xs" style="color: var(--status-success); border-color: rgba(22, 163, 74, 0.3);" title="قيد تحصيل الشيك" @onclick="@(() => ClearCheck(check))">
-                                        صرف وتحصيل
-                                    </button>
-                                    <button class="btn btn-ghost btn-xs" style="color: var(--status-danger);" title="تسجيل شيك مرتجع" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.Bounced))">
-                                        مرتجع
-                                    </button>
-                                }
-                                @if (check.Status == CheckStatus.Cleared)
-                                {
-                                    <span style="font-size: 11.5px; color: var(--status-success); font-weight: 600;">
-                                        تم القيد بالحساب
-                                    </span>
-                                }
-                                @if (check.Status == CheckStatus.Bounced)
-                                {
-                                    <button class="btn btn-secondary btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.InVault))">
-                                        إعادة للخزنة
-                                    </button>
-                                }
-                            </div>
-                        </td>
+                        }
+                        else
+                        {
+                            <button class="btn btn-danger-ghost btn-xs" title="حذف الشيك" @onclick="@(() => ConfirmDeleteCheckId = check.Id)">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg>
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="data-table-container">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>رقم الشيك</th>
+                        <th>العميل والساحب</th>
+                        <th>البنك والفرع</th>
+                        <th>المبلغ (₪)</th>
+                        <th>تاريخ الاستحقاق</th>
+                        <th>الحالة</th>
+                        <th style="min-width: 190px;">الإجراء</th>
                     </tr>
-                }
-            </tbody>
-        </table>
-    </div>
+                </thead>
+                <tbody>
+                    @foreach (var check in FilteredChecks)
+                    {
+                        var isOverdue = check.DaysUntilDue < 0;
+                        var isUrgent = check.DaysUntilDue <= State.Preferences.ChequeAlertDays && check.DaysUntilDue >= 0;
+                        <tr>
+                            <td>
+                                <strong style="font-size: 13.5px; color: var(--primary-blue);" class="dir-ltr font-mono">@check.CheckNumber</strong>
+                                <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+                                    استلام: <span class="dir-ltr font-mono">@check.ReceivedDate.ToString("yyyy/MM/dd")</span>
+                                </div>
+                            </td>
+                            <td>
+                                <strong>@(check.Client?.FullName ?? check.DrawerName)</strong>
+                                <div style="font-size: 11px; color: var(--text-muted);">الساحب: @check.DrawerName</div>
+                            </td>
+                            <td>
+                                <strong>@check.BankName</strong>
+                                <div style="font-size: 11px; color: var(--text-muted);">@check.BranchName</div>
+                            </td>
+                            <td>
+                                <strong style="font-size: 14px; color: var(--text-primary);" class="dir-ltr font-mono">@CurrencyHelper.FormatIls(check.Amount)</strong>
+                            </td>
+                            <td>
+                                <div style="display: flex; flex-direction: column; gap: 3px;">
+                                    <span class="dir-ltr font-mono" style="font-weight: 700; font-size: 12.5px;">@check.DueDate.ToString("yyyy/MM/dd")</span>
+                                    @if (check.Status == CheckStatus.InVault)
+                                    {
+                                        <span class="badge @(isOverdue ? "badge-red" : (isUrgent ? "badge-yellow" : "badge-gray"))" style="font-size: 10.5px;">
+                                            @DateHelper.FormatRelativeDays(check.DaysUntilDue)
+                                        </span>
+                                    }
+                                </div>
+                            </td>
+                            <td>
+                                <span class="badge @GetCheckStatusBadge(check.Status)">@check.Status.ToArabic()</span>
+                            </td>
+                            <td>
+                                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                                    @if (check.Status == CheckStatus.InVault)
+                                    {
+                                        <button class="btn btn-secondary btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.Deposited))">إيداع</button>
+                                    }
+                                    @if (check.Status == CheckStatus.Deposited || check.Status == CheckStatus.InVault)
+                                    {
+                                        <button class="btn btn-success-glass btn-xs" @onclick="@(() => ClearCheck(check))">صرف وتحصيل</button>
+                                        <button class="btn btn-danger-ghost btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.Bounced))">مرتجع</button>
+                                    }
+                                    @if (check.Status == CheckStatus.Cleared)
+                                    {
+                                        <span style="font-size: 11.5px; color: var(--status-success); font-weight: 700;">تم القيد</span>
+                                    }
+                                    @if (check.Status == CheckStatus.Bounced)
+                                    {
+                                        <button class="btn btn-secondary btn-xs" @onclick="@(() => UpdateCheckStatus(check, CheckStatus.InVault))">إعادة للخزنة</button>
+                                    }
+                                    @if (check.Status != CheckStatus.Cleared && check.Client != null)
+                                    {
+                                        <button class="btn btn-secondary btn-xs" style="color: #059669;" @onclick="@(() => SendCheckWhatsAppReminder(check))">واتساب</button>
+                                    }
+                                    @if (ConfirmDeleteCheckId == check.Id)
+                                    {
+                                        <button class="btn btn-danger btn-xs" disabled="@IsBusy" @onclick="@(() => DeleteCheck(check))">تأكيد</button>
+                                        <button class="btn btn-ghost btn-xs" @onclick="@(() => ConfirmDeleteCheckId = null)">إلغاء</button>
+                                    }
+                                    else
+                                    {
+                                        <button class="btn btn-danger-ghost btn-xs" title="حذف الشيك" @onclick="@(() => ConfirmDeleteCheckId = check.Id)">حذف</button>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
 </div>
 
-<!-- مودال استلام شيك جديد -->
+<!-- مودال استلام وقيد شيك جديد بأسلوب أبل -->
 @if (ShowModal)
 {
     <div class="modal-overlay" @onclick="CloseModal">
         <div class="modal-content" @onclick:stopPropagation="true">
             <div class="modal-header">
-                <h3>استلام وقيد شيك مصرفي جديد</h3>
-                <button class="btn btn-ghost btn-sm" @onclick="CloseModal">✕</button>
+                <div class="modal-title-group">
+                    <div class="modal-icon-squircle">
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+                    </div>
+                    <div>
+                        <h3 style="margin: 0;">استلام وقيد شيك مصرفي جديد</h3>
+                        <p class="modal-subtitle">عند صرف الشيك تُسجّل القيمة تلقائياً كدفعة معتمدة للعميل والعقد</p>
+                    </div>
+                </div>
+                <button class="btn btn-ghost btn-sm" data-zaid-close="modal" @onclick="CloseModal">✕</button>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
                     <label>العميل</label>
-                    <select class="form-control" @bind="NewCheck.ClientId">
+                    <select class="form-control" value="@NewCheck.ClientId" @onchange="OnCheckClientChanged">
                         @foreach (var c in Clients)
                         {
                             <option value="@c.Id">@c.FullName (@c.CompanyName)</option>
@@ -221,77 +383,188 @@
                     </select>
                 </div>
                 <div class="form-group">
-                    <label>اسم صاحب الشيك / الساحب</label>
-                    <input class="form-control" placeholder="اسم الموقع على الشيك" @bind="NewCheck.DrawerName" />
+                    <label>العقد المرتبط (اختياري)</label>
+                    <select class="form-control" @bind="NewCheck.ContractId">
+                        <option value="">قيد عام على حساب العميل</option>
+                        @foreach (var ct in Contracts.Where(x => x.ClientId == NewCheck.ClientId && x.Status != ContractStatus.Cancelled))
+                        {
+                            <option value="@ct.Id">@ct.Title (@ct.ContractNumber)</option>
+                        }
+                    </select>
                 </div>
             </div>
 
             <div class="form-row">
+                <div class="form-group">
+                    <label>اسم صاحب الشيك / الساحب</label>
+                    <input class="form-control" data-zaid-field="check-drawer" placeholder="اسم الموقع على الشيك" @bind="NewCheck.DrawerName" />
+                </div>
                 <div class="form-group">
                     <label>رقم الشيك</label>
-                    <input class="form-control" placeholder="مثال: 009841" @bind="NewCheck.CheckNumber" />
-                </div>
-                <div class="form-group">
-                    <label>المبلغ بالشيكل (₪)</label>
-                    <input type="number" step="100" class="form-control" @bind="NewCheck.Amount" />
+                    <input class="form-control font-mono dir-ltr" data-zaid-field="check-number" placeholder="مثال: CHQ-009841" @bind="NewCheck.CheckNumber" />
                 </div>
             </div>
 
             <div class="form-row">
                 <div class="form-group">
-                    <label>اسم البنك المسحوب عليه</label>
-                    <input class="form-control" placeholder="بنك فلسطين، البنك العربي، بنك القدس..." @bind="NewCheck.BankName" />
+                    <label>المبلغ بالشيكل (₪)</label>
+                    <input type="number" step="100" class="form-control font-mono dir-ltr" data-zaid-field="check-amount" @bind="NewCheck.Amount" />
                 </div>
+                <div class="form-group">
+                    <label>اسم البنك المسحوب عليه</label>
+                    <input class="form-control" data-zaid-field="check-bank" placeholder="بنك فلسطين، البنك العربي، بنك القدس..." @bind="NewCheck.BankName" />
+                </div>
+            </div>
+
+            <div class="form-row">
                 <div class="form-group">
                     <label>الفرع والمدينة</label>
                     <input class="form-control" placeholder="فرع الماصيون - رام الله" @bind="NewCheck.BranchName" />
                 </div>
-            </div>
-
-            <div class="form-row">
                 <div class="form-group">
                     <label>تاريخ استلام الشيك</label>
                     <input type="date" class="form-control" @bind="NewCheck.ReceivedDate" />
                 </div>
+            </div>
+
+            <div class="form-row">
                 <div class="form-group">
-                    <label>تاريخ استحقاق الصرف (تاريخ الشيك)</label>
+                    <label>تاريخ استحقاق الصرف</label>
                     <input type="date" class="form-control" @bind="NewCheck.DueDate" />
+                </div>
+                <div class="form-group">
+                    <label>ملاحظات (الدفعة أو المشروع)</label>
+                    <input class="form-control" placeholder="دفعة ثانية من العقد..." @bind="NewCheck.Notes" />
                 </div>
             </div>
 
-            <div class="form-group">
-                <label>ملاحظات (الدفعة المقابلة أو المشروع)</label>
-                <input class="form-control" placeholder="دفعة ثانية من عقد رقم CNT-..." @bind="NewCheck.Notes" />
-            </div>
-
-            <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px;">
+            <div class="apple-modal-footer">
                 <button class="btn btn-secondary" @onclick="CloseModal">إلغاء</button>
-                <button class="btn btn-primary" @onclick="SaveCheck">قيد الشيك في الحافظة</button>
+                <button class="btn btn-primary" data-zaid-submit="save-check" @onclick="SaveCheck">قيد الشيك في الحافظة</button>
             </div>
         </div>
     </div>
 }
 
+<style>
+    .apple-wallet-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+        gap: 16px;
+        padding: 18px 20px;
+    }
+
+    .apple-check-card {
+        background: rgba(255, 255, 255, 0.74);
+        border: 1px solid rgba(255, 255, 255, 0.96);
+        border-radius: var(--radius-lg);
+        padding: 16px 18px;
+        box-shadow: var(--shadow-card);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        transition: var(--transition-apple);
+    }
+
+    .apple-check-card:hover {
+        transform: translateY(-2px);
+        box-shadow: var(--shadow-apple-hover);
+        background: rgba(255, 255, 255, 0.92);
+    }
+
+    .check-card-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        gap: 8px;
+    }
+
+    .bank-squircle {
+        width: 36px;
+        height: 36px;
+        border-radius: 10px;
+        background: var(--primary-blue-soft);
+        border: 1px solid var(--primary-blue-border);
+        color: var(--primary-blue);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
+    .check-amount-panel {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.55);
+        border: 1px solid rgba(255, 255, 255, 0.85);
+    }
+
+    .check-meta-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        font-size: 12px;
+    }
+
+    .check-meta-grid .meta-lbl {
+        display: block;
+        font-size: 10.5px;
+        color: var(--text-muted);
+        margin-bottom: 2px;
+    }
+
+    .check-meta-grid .meta-val {
+        color: var(--text-primary);
+        font-size: 12.5px;
+    }
+
+    .check-card-actions {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        padding-top: 10px;
+        border-top: 1px solid rgba(226, 232, 240, 0.6);
+    }
+</style>
+
 @code {
     private List<BankCheck> Checks = new();
     private List<Client> Clients = new();
+    private List<Contract> Contracts = new();
     private CheckStatus? SelectedStatus;
+    private string SearchText = "";
+    private bool IsWalletView = true;
     private bool ShowModal = false;
     private BankCheck NewCheck = new();
+    private Guid? ConfirmDeleteCheckId;
 
-    private decimal TotalInVaultAmount => Checks.Where(c => c.Status == CheckStatus.InVault).Sum(c => c.Amount);
-    private int ChecksInVaultCount => Checks.Count(c => c.Status == CheckStatus.InVault);
-    private decimal DueSoonAmount => Checks.Where(c => c.IsDueSoon).Sum(c => c.Amount);
+    private decimal TotalChecksAmount => Checks.Sum(c => c.Amount);
+    private decimal TotalInVaultAmount => Checks.Where(c => c.Status is CheckStatus.InVault or CheckStatus.Deposited).Sum(c => c.Amount);
+    private int ChecksInVaultCount => Checks.Count(c => c.Status is CheckStatus.InVault or CheckStatus.Deposited);
+    private decimal DueSoonAmount => Checks.Where(c => c.Status is CheckStatus.InVault or CheckStatus.Deposited && c.DaysUntilDue <= State.Preferences.ChequeAlertDays).Sum(c => c.Amount);
+    private int DueSoonCount => Checks.Count(c => c.Status is CheckStatus.InVault or CheckStatus.Deposited && c.DaysUntilDue <= State.Preferences.ChequeAlertDays);
     private decimal TotalClearedAmount => Checks.Where(c => c.Status == CheckStatus.Cleared).Sum(c => c.Amount);
 
     protected override async Task OnInitializedAsync()
     {
+        State.OnChange += HandleExternalRefresh;
         await LoadDataAsync();
         Clients = await Db.Clients.OrderBy(c => c.FullName).ToListAsync();
+        Contracts = await Db.Contracts.OrderByDescending(c => c.CreatedAt).ToListAsync();
+
+        if (State.ConsumeQuickAction("NewCheck") != null)
+        {
+            OpenNewCheckModal();
+        }
     }
 
     private async Task LoadDataAsync()
     {
+        Db.ChangeTracker.Clear();
         Checks = await Db.BankChecks
             .Include(c => c.Client)
             .Include(c => c.Contract)
@@ -300,13 +573,37 @@
     }
 
     private List<BankCheck> FilteredChecks => Checks
+        .Where(c => !State.IsZaidEntityHidden(c.Id))
         .Where(c => SelectedStatus == null || c.Status == SelectedStatus)
+        .Where(c => string.IsNullOrWhiteSpace(SearchText) ||
+            c.CheckNumber.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
+            c.BankName.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
+            c.DrawerName.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ||
+            (c.Client != null && (c.Client.FullName.Contains(SearchText, StringComparison.OrdinalIgnoreCase) || c.Client.CompanyName.Contains(SearchText, StringComparison.OrdinalIgnoreCase))))
         .ToList();
 
     private void FilterStatus(CheckStatus? status) => SelectedStatus = status;
 
+    private void OnCheckClientChanged(ChangeEventArgs e)
+    {
+        if (Guid.TryParse(e.Value?.ToString(), out var cid))
+        {
+            NewCheck.ClientId = cid;
+            NewCheck.ContractId = Contracts.FirstOrDefault(x => x.ClientId == cid && x.Status != ContractStatus.Cancelled)?.Id;
+            var cl = Clients.FirstOrDefault(c => c.Id == cid);
+            if (cl != null && string.IsNullOrWhiteSpace(NewCheck.DrawerName))
+            {
+                NewCheck.DrawerName = string.IsNullOrWhiteSpace(cl.CompanyName) ? cl.FullName : cl.CompanyName;
+            }
+        }
+    }
+
     private void OpenNewCheckModal()
     {
+        var defaultClient = Clients.FirstOrDefault();
+        var defaultCtr = defaultClient != null
+            ? Contracts.FirstOrDefault(x => x.ClientId == defaultClient.Id && x.Status != ContractStatus.Cancelled)
+            : null;
         NewCheck = new BankCheck
         {
             ReceivedDate = DateTime.Now,
@@ -314,56 +611,130 @@
             Amount = 2500,
             BankName = "بنك فلسطين",
             BranchName = "الفرع الرئيسي",
-            ClientId = Clients.FirstOrDefault()?.Id ?? Guid.Empty
+            ClientId = defaultClient?.Id ?? Guid.Empty,
+            ContractId = defaultCtr?.Id,
+            DrawerName = defaultClient?.CompanyName ?? defaultClient?.FullName ?? ""
         };
         ShowModal = true;
     }
 
-    private void CloseModal() => ShowModal = false;
+    private bool IsBusy = false;
+    private bool _isLoading = false;
+
+    private void CloseModal()
+    {
+        ShowModal = false;
+        ConfirmDeleteCheckId = null;
+    }
 
     private async Task SaveCheck()
     {
+        if (IsBusy) return;
         if (NewCheck.ClientId == Guid.Empty || NewCheck.Amount <= 0 || string.IsNullOrWhiteSpace(NewCheck.CheckNumber))
         {
             State.ShowNotification("يرجى إكمال رقم الشيك والعميل والمبلغ", "warning");
             return;
         }
 
-        Db.BankChecks.Add(NewCheck);
-        await Db.SaveChangesAsync();
-        CloseModal();
-        await LoadDataAsync();
-        State.ShowNotification($"تم قيد الشيك رقم {NewCheck.CheckNumber} بمبلغ {CurrencyHelper.FormatIls(NewCheck.Amount)} بنجاح");
+        if (NewCheck.ContractId.HasValue &&
+            !Contracts.Any(c => c.Id == NewCheck.ContractId.Value && c.ClientId == NewCheck.ClientId && c.Status != ContractStatus.Cancelled))
+        {
+            NewCheck.ContractId = null;
+        }
+
+        if (string.IsNullOrWhiteSpace(NewCheck.DrawerName))
+        {
+            var cl = Clients.FirstOrDefault(c => c.Id == NewCheck.ClientId);
+            NewCheck.DrawerName = cl?.FullName ?? "ساحب معتمد";
+        }
+
+        IsBusy = true;
+        try
+        {
+            Db.BankChecks.Add(NewCheck);
+            await Db.SaveChangesAsync();
+            CloseModal();
+            await LoadDataAsync();
+            State.ShowNotification($"تم قيد الشيك رقم {NewCheck.CheckNumber} بمبلغ {CurrencyHelper.FormatIls(NewCheck.Amount)} بنجاح");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task UpdateCheckStatus(BankCheck check, CheckStatus newStatus)
     {
-        check.Status = newStatus;
-        await Db.SaveChangesAsync();
-        await LoadDataAsync();
-        State.ShowNotification($"تم تحديث حالة الشيك إلى: {newStatus.ToArabic()}");
+        if (IsBusy) return;
+        if (newStatus == CheckStatus.Cleared)
+        {
+            await ClearCheck(check);
+            return;
+        }
+        IsBusy = true;
+        try
+        {
+            if (newStatus == CheckStatus.Bounced)
+            {
+                AgencyOperationsHelper.BounceCheckWithReversal(Db, check);
+            }
+            else if (check.Status == CheckStatus.Cleared)
+            {
+                AgencyOperationsHelper.ReverseCheckPayment(Db, check, newStatus);
+            }
+            else
+            {
+                check.Status = newStatus;
+            }
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification($"تم تحديث حالة الشيك إلى: {newStatus.ToArabic()}");
+        }
+        finally { IsBusy = false; }
     }
 
     private async Task ClearCheck(BankCheck check)
     {
-        check.Status = CheckStatus.Cleared;
-        
-        var payment = new PaymentRecord
+        if (IsBusy) return;
+        IsBusy = true;
+        try
         {
-            ClientId = check.ClientId,
-            ContractId = check.ContractId,
-            Amount = check.Amount,
-            Method = PaymentMethod.Check,
-            PaymentDate = DateTime.Now,
-            ReferenceNumber = $"شيك {check.CheckNumber} - {check.BankName}",
-            Notes = "تم صرف الشيك بنجاح وقيد المبلغ في حساب العميل",
-            IsConfirmed = true
-        };
+            var payment = AgencyOperationsHelper.ClearCheckToPayment(Db, check);
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification(payment != null
+                ? $"تم تحصيل الشيك وإيداع {CurrencyHelper.FormatIls(check.Amount)} في حسابات العميل رسمياً"
+                : $"الشيك #{check.CheckNumber} محصّل ومقيد مسبقاً");
+        }
+        finally { IsBusy = false; }
+    }
 
-        Db.PaymentRecords.Add(payment);
-        await Db.SaveChangesAsync();
-        await LoadDataAsync();
-        State.ShowNotification($"تم تحصيل الشيك وإيداع {CurrencyHelper.FormatIls(check.Amount)} في حسابات العميل رسمياً");
+    private async Task DeleteCheck(BankCheck check)
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmDeleteCheckId = null;
+        try
+        {
+            AgencyOperationsHelper.DeleteCheckWithReversal(Db, check);
+            await Db.SaveChangesAsync();
+            await LoadDataAsync();
+            State.ShowNotification("تم حذف سجل الشيك من الحافظة");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task SendCheckWhatsAppReminder(BankCheck check)
+    {
+        if (check.Client == null || string.IsNullOrWhiteSpace(check.Client.Phone))
+        {
+            State.ShowNotification("لا يوجد رقم هاتف مسجل للعميل", "warning");
+            return;
+        }
+
+        var msg = check.Status == CheckStatus.Bounced
+            ? WhatsAppService.GenerateCheckBouncedAlertMessage(check.Client, check)
+            : WhatsAppService.GenerateCheckDueReminderMessage(check.Client, check);
+        var url = WhatsAppService.CreateWhatsAppUrl(check.Client.Phone, msg);
+        await JS.InvokeVoidAsync("open", url, "_blank");
+        State.ShowNotification($"جاري فتح واتساب لإرسال تنبيه الشيك #{check.CheckNumber}");
     }
 
     private string GetCheckStatusBadge(CheckStatus status) => status switch
@@ -374,4 +745,16 @@
         CheckStatus.Bounced => "badge-red",
         _ => "badge-gray"
     };
+
+    private void HandleExternalRefresh() => _ = InvokeAsync(async () =>
+    {
+        if (!IsBusy && !ShowModal && !_isLoading)
+        {
+            _isLoading = true;
+            try { await LoadDataAsync(); }
+            finally { _isLoading = false; }
+        }
+        StateHasChanged();
+    });
+    public void Dispose() => State.OnChange -= HandleExternalRefresh;
 }

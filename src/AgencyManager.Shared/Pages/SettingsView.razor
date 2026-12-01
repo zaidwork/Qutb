@@ -1,457 +1,1447 @@
+@using AgencyManager.Core.Common
+@using AgencyManager.Core.Interfaces
 @inject AdminPinService PinService
 @inject BackupService BackupSvc
+@inject SecurityStorageOptions StorageOptions
+@inject ISecurityService Security
+@inject SecurityAuditService AuditSvc
+@inject TeamAuthService TeamAuth
+@inject IBiometricAuthService Biometrics
+@inject GitHubAutoUpdateService UpdateSvc
+@inject IAppShutdownService ShutdownSvc
 @inject AppState State
 @inject AppDbContext Db
 @inject IJSRuntime JS
 
-<div class="settings-container">
-    @if (!string.IsNullOrEmpty(SuccessMessage))
-    {
-        <div class="alert-success">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="20 6 9 17 4 12"></polyline>
+<div class="macos-settings-wrapper">
+    <!-- العمود الأيمن: شريط التنقل الشجري لأنظمة ماك (macOS System Settings Sidebar) -->
+    <aside class="settings-sidebar-apple">
+        <!-- شريط البحث السريع في الإعدادات -->
+        <div class="settings-search-box">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <span>@SuccessMessage</span>
+            <input type="text" 
+                   class="settings-search-input" 
+                   placeholder="بحث في الإعدادات..." 
+                   @bind="SearchQuery" 
+                   @bind:event="oninput" />
         </div>
-    }
 
-    <div class="settings-grid-2x2">
-        <!-- البطاقة 1: إدارة الرمز السري للإدارة -->
-        <div class="content-card">
-            <div class="card-header-bar">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <div class="kpi-icon-badge blue">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <!-- بطاقة هوية المدير العام السريعة -->
+        <div class="admin-quick-card" @onclick="@(() => ActiveCategory = "profile")">
+            <div class="admin-avatar-squircle">
+                <span>@(string.IsNullOrEmpty(State.Preferences.AdminGreetingName) ? "ك" : State.Preferences.AdminGreetingName.Substring(0, 1))</span>
+            </div>
+            <div class="admin-meta">
+                <div class="admin-name">@(State.Preferences.AdminGreetingName)</div>
+                <div class="admin-role">@(State.Preferences.AdminRoleTitle)</div>
+            </div>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--text-muted); margin-right: auto;">
+                <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+        </div>
+
+        <!-- قائمة تبويبات الإعدادات على نمط أيقونات أبل المربعة الملونة مع التصفية الحية -->
+        <nav class="settings-nav-list">
+            @if (MatchesSearch("profile", "الهوية والملف الشخصي المدير الوكالة الاسم الشعار الهاتف"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "profile" ? "active" : "")" @onclick="@(() => ActiveCategory = "profile")">
+                    <div class="apple-icon-squircle icon-blue">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                            <circle cx="12" cy="7" r="4"></circle>
+                        </svg>
+                    </div>
+                    <span class="nav-title">الهوية والملف الشخصي</span>
+                </button>
+            }
+
+            @if (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "security") && MatchesSearch("security", "الأمان وقفل PIN الرمز السري التشفير"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "security" ? "active" : "")" @onclick="@(() => ActiveCategory = "security")">
+                    <div class="apple-icon-squircle icon-red">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                             <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
                         </svg>
                     </div>
-                    <div>
-                        <h3 style="margin: 0; font-size: 15px;">الرمز السري للإدارة (6 أرقام)</h3>
-                        <p style="font-size: 11.5px; color: var(--text-muted); margin: 2px 0 0 0;">حماية مستقلة ومثبتة في ملف أمان محلي (AppData)</p>
-                    </div>
-                </div>
-            </div>
+                    <span class="nav-title">الأمان وقفل PIN</span>
+                </button>
+            }
 
-            <div style="padding: 20px;">
-                <div class="security-notice-box">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#2563EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0; margin-top: 2px;">
-                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-                    </svg>
-                    <p>
-                        يتم حفظ الرمز السري مشفراً داخل ملف أمان مستقل لنظام ويندوز. حتى في حال إعادة تهيئة قاعدة البيانات، يظل الرمز السري الخاص بك محمياً.
-                    </p>
-                </div>
-
-                @if (!string.IsNullOrEmpty(PinError))
-                {
-                    <div class="alert-danger">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+            @if (MatchesSearch("appearance", "المظهر والتخصيص الألوان الزجاج الضبابي الحركة الوضع المكثف"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "appearance" ? "active" : "")" @onclick="@(() => ActiveCategory = "appearance")">
+                    <div class="apple-icon-squircle icon-purple">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                             <circle cx="12" cy="12" r="10"></circle>
-                            <line x1="12" y1="8" x2="12" y2="12"></line>
-                            <line x1="12" y1="16" x2="12.01" y2="16"></line>
-                        </svg>
-                        <span>@PinError</span>
-                    </div>
-                }
-
-                <!-- حقول مرتبة عمودياً تحت بعضها لراحة الإدخال والوضوح -->
-                <div class="form-vertical-group">
-                    <div class="form-group">
-                        <label>الرمز السري الحالي</label>
-                        <input type="password" 
-                               maxlength="6" 
-                               class="form-control" 
-                               placeholder="أدخل الرمز الحالي (6 أرقام)" 
-                               @bind="OldPin" />
-                    </div>
-
-                    <div class="form-group">
-                        <label>الرمز السري الجديد</label>
-                        <input type="password" 
-                               maxlength="6" 
-                               class="form-control" 
-                               placeholder="أدخل 6 أرقام جديدة" 
-                               @bind="NewPin" />
-                    </div>
-
-                    <div class="form-group">
-                        <label>تأكيد الرمز السري الجديد</label>
-                        <input type="password" 
-                               maxlength="6" 
-                               class="form-control" 
-                               placeholder="أعد إدخال الرمز الجديد للتأكيد" 
-                               @bind="ConfirmPin" />
-                    </div>
-                </div>
-
-                <div style="margin-top: 18px; display: flex; justify-content: flex-end;">
-                    <button class="btn btn-primary" @onclick="HandleChangePin">
-                        تحديث وحفظ الرمز السري الجديد
-                    </button>
-                </div>
-            </div>
-        </div>
-
-        <!-- البطاقة 2: إدارة النسخ الاحتياطي لقاعدة البيانات -->
-        <div class="content-card">
-            <div class="card-header-bar">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <div class="kpi-icon-badge blue">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
-                            <polyline points="17 21 17 13 7 13 7 21"></polyline>
-                            <polyline points="7 3 7 8 15 8"></polyline>
+                            <path d="M12 2a10 10 0 0 0 0 20v-20z"></path>
                         </svg>
                     </div>
-                    <div>
-                        <h3 style="margin: 0; font-size: 15px;">النسخ الاحتياطي لقاعدة البيانات</h3>
-                        <p style="font-size: 11.5px; color: var(--text-muted); margin: 2px 0 0 0;">حفظ نسخة آمنة من العقود والشيكات والمعاملات</p>
-                    </div>
-                </div>
-            </div>
+                    <span class="nav-title">المظهر والتخصيص</span>
+                </button>
+            }
 
-            <div style="padding: 20px;">
-                <div class="db-info-box">
-                    <div class="info-row">
-                        <span class="label">محرك البيانات:</span>
-                        <span class="val">SQLite Local Engine</span>
+            @if (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "finance") && MatchesSearch("finance", "العملات والفوترة والضرائب الشيكل الدولار VAT"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "finance" ? "active" : "")" @onclick="@(() => ActiveCategory = "finance")">
+                    <div class="apple-icon-squircle icon-green">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <line x1="12" y1="1" x2="12" y2="23"></line>
+                            <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                        </svg>
                     </div>
-                    <div class="info-row">
-                        <span class="label">حجم قاعدة البيانات:</span>
-                        <span class="val font-mono dir-ltr">@DbSizeFormatted</span>
+                    <span class="nav-title">العملات والفوترة والضرائب</span>
+                </button>
+            }
+
+            @if (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "notifications") && MatchesSearch("notifications", "الإشعارات والتنبيهات الشيكات الديون الصوت"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "notifications" ? "active" : "")" @onclick="@(() => ActiveCategory = "notifications")">
+                    <div class="apple-icon-squircle icon-orange">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                        </svg>
                     </div>
-                    <div class="info-row" style="flex-direction: column; align-items: flex-start; gap: 6px;">
-                        <div style="display: flex; justify-content: space-between; width: 100%;">
-                            <span class="label">مسار ملف البيانات:</span>
-                            <button class="btn btn-ghost btn-xs" @onclick="CopyDbPath">
-                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                    <span class="nav-title">الإشعارات والتنبيهات</span>
+                </button>
+            }
+
+            @if (MatchesSearch("services", "الخدمات ومراحل المشاريع البرمجة التصميم التسويق"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "services" ? "active" : "")" @onclick="@(() => ActiveCategory = "services")">
+                    <div class="apple-icon-squircle icon-teal">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+                            <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
+                        </svg>
+                    </div>
+                    <span class="nav-title">الخدمات ومراحل المشاريع</span>
+                </button>
+            }
+
+            @if (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "database") && MatchesSearch("database", "قاعدة البيانات والتخزين النسخ الاحتياطي VACUUM SQLite"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "database" ? "active" : "")" @onclick="@(() => ActiveCategory = "database")">
+                    <div class="apple-icon-squircle icon-indigo">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                            <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                            <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                        </svg>
+                    </div>
+                    <span class="nav-title">قاعدة البيانات والتخزين</span>
+                </button>
+            }
+
+            @if (MatchesSearch("about", "حول Vivid Pulse Qutb Agency OS الإصدار النظام .NET التحديثات github release"))
+            {
+                <button type="button" class="nav-item @(ActiveCategory == "about" ? "active" : "")" @onclick="@(() => ActiveCategory = "about")">
+                    <div class="apple-icon-squircle icon-gray">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <circle cx="12" cy="12" r="10"></circle>
+                            <line x1="12" y1="16" x2="12" y2="12"></line>
+                            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                        </svg>
+                    </div>
+                    <span class="nav-title">التحديثات وحول النظام</span>
+                </button>
+            }
+            @if (!HasVisibleSettingsCategory())
+            {
+                <div style="padding: 18px 12px; text-align: center; color: var(--text-muted); font-size: 12.5px;">
+                    لا توجد إعدادات مطابقة لـ "@SearchQuery"
+                </div>
+            }
+        </nav>
+    </aside>
+
+    <!-- العمود الأيسر: مسرح المحتوى المخصص بأبعاد أبل المضبوطة -->
+    <main class="settings-detail-pane">
+        <div class="settings-content-boundary">
+            @if (!string.IsNullOrEmpty(SuccessMessage))
+            {
+                <div class="apple-alert-success">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                        <polyline points="20 6 9 17 4 12"></polyline>
+                    </svg>
+                    <span>@SuccessMessage</span>
+                </div>
+            }
+
+            @switch (ActiveCategory)
+            {
+                /* -----------------------------------------------------------
+                   1. الهوية والملف الشخصي
+                   ----------------------------------------------------------- */
+                case "profile":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-blue large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                                    <circle cx="12" cy="7" r="4"></circle>
                                 </svg>
-                                <span>نسخ المسار</span>
-                            </button>
+                            </div>
+                            <div>
+                                <h2>الهوية والملف الشخصي</h2>
+                                <p>تخصيص بيانات المدير العام، هوية الوكالة الرسمية، ومعلومات التواصل</p>
+                            </div>
                         </div>
-                        <div class="dir-ltr font-mono path-display" title="@CurrentDbPath">
-                            @CurrentDbPath
-                        </div>
-                    </div>
-                </div>
+                    </header>
 
-                <div style="margin: 16px 0;">
-                    <button class="btn btn-secondary btn-sm" @onclick="HandleCreateBackup">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path>
-                            <polyline points="17 21 17 13 7 13 7 21"></polyline>
-                            <polyline points="7 3 7 8 15 8"></polyline>
-                        </svg>
-                        <span>أخذ نسخة احتياطية فورية الآن</span>
-                    </button>
-                </div>
-
-                <h4 style="font-size: 13px; font-weight: 700; color: var(--text-primary); margin: 16px 0 10px 0;">
-                    النسخ الاحتياطية المتوفرة (@BackupFiles.Count)
-                </h4>
-                
-                @if (BackupFiles.Count == 0)
-                {
-                    <div style="font-size: 12px; color: var(--text-muted); padding: 14px; background: var(--bg-canvas); border-radius: 8px; text-align: center; border: 1px dashed var(--border-color);">
-                        لا توجد نسخ احتياطية محفوظة حتى الآن في مجلد backups.
-                    </div>
-                }
-                else
-                {
-                    <div class="backups-list">
-                        @foreach (var file in BackupFiles.Take(3))
-                        {
-                            <div class="backup-item">
-                                <div class="backup-meta">
-                                    <span class="backup-name dir-ltr font-mono">@file.FileName</span>
-                                    <span class="backup-date">@file.CreatedAt.ToString("yyyy-MM-dd HH:mm")</span>
+                    @if (!State.IsAdmin)
+                    {
+                        <div class="apple-group-label">ملف عضو الفريق (للعرض فقط)</div>
+                        <div class="apple-inset-group">
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">الاسم</span>
+                                    <span class="row-desc">حسابك المسجل في المنظومة</span>
                                 </div>
-                                <span class="badge badge-blue dir-ltr font-mono">@file.FormattedSize</span>
+                                <div class="row-control">
+                                    <strong>@(State.CurrentUser?.FullName ?? "-")</strong>
+                                </div>
+                            </div>
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">الدور الوظيفي</span>
+                                    <span class="row-desc">تعديل هوية الوكالة والبيانات الضريبية مقتصر على المدير العام</span>
+                                </div>
+                                <div class="row-control">
+                                    <span class="badge badge-blue">@State.CurrentRole.ToArabic()</span>
+                                </div>
+                            </div>
+                            <div class="apple-row">
+                                <div class="row-info">
+                                    <span class="row-title">اسم الوكالة</span>
+                                    <span class="row-desc">@State.Preferences.AgencySlogan</span>
+                                </div>
+                                <div class="row-control">
+                                    <strong>@State.Preferences.AgencyName</strong>
+                                </div>
+                            </div>
+                        </div>
+                    }
+                    else
+                    {
+                    <div class="apple-group-label">بيانات المدير العام المعتمد</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">اسم الترحيب بالمدير العام</span>
+                                <span class="row-desc">يظهر في أعلى الهيدر "أهلاً، كمال" وفي شاشة قفل أبل</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input" @bind="ModelAdminName" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">المسمى الوظيفي للمدير</span>
+                                <span class="row-desc">يظهر على كرت الهوية وسجلات الاعتماد</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input" @bind="ModelAdminRole" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">البريد الإلكتروني للإدارة</span>
+                                <span class="row-desc">لتلقي الإشعارات والتقارير التنفيذية</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="email" class="apple-text-input font-mono dir-ltr" @bind="ModelAdminEmail" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">بيانات الوكالة الرسمية والفواتير</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">اسم الوكالة التجاري</span>
+                                <span class="row-desc">الاسم الرسمي المطبوع على العقود وسندات الصرف</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input" style="min-width: 260px;" @bind="ModelAgencyName" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الشعار اللفظي للوكالة (Slogan)</span>
+                                <span class="row-desc">يظهر في ترويسة التقارير وبوابة العملاء</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input" style="min-width: 260px;" @bind="ModelAgencySlogan" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">رقم الهاتف والواتساب الرسمي</span>
+                                <span class="row-desc">للتواصل مع العملاء في العقود</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input font-mono dir-ltr" @bind="ModelAgencyPhone" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الرقم الضريبي / السجل التجاري</span>
+                                <span class="row-desc">المعتمد في الفواتير الضريبية</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input font-mono dir-ltr" @bind="ModelAgencyTax" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">عنوان المقر الرئيسي</span>
+                                <span class="row-desc">يظهر في تذييل العقود والمراسلات الرسمية</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input" style="min-width: 260px;" @bind="ModelAgencyAddress" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="save-bar">
+                        <button type="button" class="btn-apple-primary" @onclick="SaveProfileSettings">
+                            حفظ وتطبيق بيانات الهوية
+                        </button>
+                    </div>
+
+                    <div class="apple-group-label">البوابة السحابية ومزامنة الحسابات</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">إدارة البوابة السحابية والحسابات (Cloud Portal Hub)</span>
+                                <span class="row-desc">تأسيس الأدمن السحابي، إنشاء حسابات العملاء والفريق دون تأكيد إيميل، المراسلة والجروبات</span>
+                            </div>
+                            <div class="row-control">
+                                <button type="button" class="btn-apple-secondary" @onclick="@(() => State.SetTab("CloudAdmin"))">
+                                    فتح مركز البوابة والحسابات
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    }
+                    break;
+
+                /* -----------------------------------------------------------
+                   2. الأمان وقفل PIN
+                   ----------------------------------------------------------- */
+                case "security":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-red large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>الأمان ورمز الدخول PIN</h2>
+                                <p>إدارة الرمز السري التنفيذي المكون من 6 أرقام وخيارات القفل التلقائي</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    @if (!string.IsNullOrEmpty(PinError))
+                    {
+                        <div class="apple-alert-danger">
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                <circle cx="12" cy="12" r="10"></circle>
+                                <line x1="12" y1="8" x2="12" y2="12"></line>
+                                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+                            </svg>
+                            <span>@PinError</span>
+                        </div>
+                    }
+
+                    <div class="apple-group-label">تغيير رمز الدخول السري (6 أرقام)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الرمز السري الحالي</span>
+                                <span class="row-desc">الرمز المستخدم حالياً لفك قفل المنظومة</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="password" maxlength="6" class="apple-text-input font-mono dir-ltr" placeholder="••••••" @bind="OldPin" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الرمز السري الجديد</span>
+                                <span class="row-desc">يجب أن يتكون من 6 أرقام بالضبط</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="password" maxlength="6" class="apple-text-input font-mono dir-ltr" placeholder="أدخل 6 أرقام" @bind="NewPin" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">تأكيد الرمز السري الجديد</span>
+                                <span class="row-desc">أعد كتابة الرمز الجديد للتطابق</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="password" maxlength="6" class="apple-text-input font-mono dir-ltr" placeholder="أعد إدخال الرمز" @bind="ConfirmPin" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="save-bar" style="margin-bottom: 24px;">
+                        <button type="button" class="btn-apple-primary" @onclick="HandleChangePin">
+                            تحديث وحفظ الرمز السري
+                        </button>
+                    </div>
+
+                    <div class="apple-group-label">إجراءات القفل التلقائي والحماية المتقدمة</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">القفل التلقائي عند عدم النشاط</span>
+                                <span class="row-desc">قفل شاشة المنظومة بعد فترة من الخمول لحماية البيانات</span>
+                            </div>
+                            <div class="row-control">
+                                <select class="apple-select" @bind="State.Preferences.AutoLockMinutes" @bind:after="SavePrefsOnly">
+                                    <option value="1">بعد دقيقة واحدة</option>
+                                    <option value="5">بعد 5 دقائق</option>
+                                    <option value="15">بعد 15 دقيقة (مستحسن)</option>
+                                    <option value="30">بعد 30 دقيقة</option>
+                                    <option value="0">معطل (يدوي فقط)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">طلب الرمز السري عند قفل ويندوز / السبات</span>
+                                <span class="row-desc">قفل النظام تلقائياً عند قفل شاشة الكمبيوتر أو استئنافه</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.LockOnWake" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">المصادقة الحيوية Windows Hello (البصمة / الوجه)</span>
+                                <span class="row-desc">@(BiometricHardwareReady ? "متاح وجاهز على هذا الجهاز كخيار فتح سريع بعد التهيئة" : "يتطلب جهاز ويندوز مفعّل عليه Windows Hello")</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.BiometricUnlockEnabled" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">بروتوكول التشفير والمخزن الثلاثي</span>
+                                <span class="row-desc">حماية متزامنة في 3 مخازن معزولة (ملف أمان + نسخة ظلية + SQLite) عبر Windows DPAPI و PBKDF2</span>
+                            </div>
+                            <div class="row-control">
+                                <span class="badge badge-green font-mono dir-ltr">AES-256-GCM + DPAPI (@PinService.IntegrityStoreCount/3)</span>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">تدوير مفتاح الاسترداد للطوارئ</span>
+                                <span class="row-desc">يُولّد مفتاحاً عشوائياً جديداً للاسترداد عند نسيان الرمز ويُبطل المفتاح السابق</span>
+                            </div>
+                            <div class="row-control" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                                <input type="password" maxlength="6" class="apple-text-input font-mono dir-ltr" style="width:120px;" placeholder="الرمز الحالي" @bind="RotateKeyPin" />
+                                <button type="button" class="btn-apple-secondary" @onclick="HandleRotateRecoveryKey">
+                                    توليد مفتاح جديد
+                                </button>
+                            </div>
+                        </div>
+
+                        @if (!string.IsNullOrEmpty(RotatedRecoveryKey))
+                        {
+                            <div class="apple-row" style="background: rgba(52, 199, 89, 0.08);">
+                                <div class="row-info">
+                                    <span class="row-title">مفتاح الاسترداد الجديد (احفظه فوراً)</span>
+                                    <span class="row-desc font-mono dir-ltr" style="color:#065f46; font-weight:700; font-size:13px; user-select:all;">@RotatedRecoveryKey</span>
+                                </div>
+                                <div class="row-control">
+                                    <button type="button" class="btn-apple-primary" @onclick="CopyRotatedRecoveryKey">
+                                        نسخ المفتاح
+                                    </button>
+                                </div>
                             </div>
                         }
                     </div>
-                }
-            </div>
+
+                    <div class="apple-group-label">صلاحيات ورموز دخول أعضاء الفريق (RBAC)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">تعيين رمز دخول مخصص لعضو فريق (6 أرقام)</span>
+                                <span class="row-desc">يتيح للعضو الدخول إلى مهامه فقط من شاشة القفل مع حجب المالية والخزنة والشيكات</span>
+                            </div>
+                            <div class="row-control" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                                <select class="apple-select" @bind="SelectedTeamMemberId">
+                                    <option value="@Guid.Empty">اختر عضو فريق...</option>
+                                    @foreach (var tm in NonAdminMembers)
+                                    {
+                                        <option value="@tm.Id">@tm.FullName (@tm.Role.ToArabic())</option>
+                                    }
+                                </select>
+                                <input type="password" maxlength="6" class="apple-text-input font-mono dir-ltr" style="width:120px;" placeholder="رمز 6 أرقام" @bind="MemberNewPin" />
+                                <button type="button" class="btn-apple-primary" @onclick="HandleSetTeamMemberPin">حفظ الرمز</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">سجل المراقبة الأمنية (آخر @AuditLogs.Count أحداث)</div>
+                    <div class="apple-inset-group">
+                        @if (AuditLogs.Count == 0)
+                        {
+                            <div class="apple-row" style="justify-content:center; color:var(--text-muted); font-size:12.5px;">
+                                لا توجد أحداث أمنية مسجلة حتى الآن
+                            </div>
+                        }
+                        else
+                        {
+                            @foreach (var log in AuditLogs.Take(12))
+                            {
+                                <div class="apple-row">
+                                    <div class="row-info">
+                                        <span class="row-title">@log.EventType — @log.ActorName</span>
+                                        <span class="row-desc">@log.Details</span>
+                                    </div>
+                                    <div class="row-control" style="display:flex; gap:8px; align-items:center;">
+                                        <span class="badge @(log.Severity == "Critical" ? "badge-red" : log.Severity == "Warning" ? "badge-yellow" : "badge-green")">@log.Severity</span>
+                                        <span class="font-mono dir-ltr" style="font-size:11px; color:var(--text-muted);">@log.TimestampUtc.ToLocalTime().ToString("MM/dd HH:mm")</span>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+
+                    <div class="apple-group-label">إجراء فوري</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">قفل المنظومة الآن فوراً</span>
+                                <span class="row-desc">يقفل الشاشة فوراً مع إبقاء جميع العمليات آمنة في الخلفية</span>
+                            </div>
+                            <div class="row-control">
+                                <button type="button" class="btn-apple-secondary" @onclick="LockSystemNow">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                                        <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                                    </svg>
+                                    <span>قفل الشاشة الآن</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    break;
+
+                /* -----------------------------------------------------------
+                   3. المظهر والتخصيص
+                   ----------------------------------------------------------- */
+                case "appearance":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-purple large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <circle cx="12" cy="12" r="10"></circle>
+                                    <path d="M12 2a10 10 0 0 0 0 20v-20z"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>المظهر والتخصيص</h2>
+                                <p>تخصيص ألوان أبل الرسمية، كثافة الزجاج الشفاف، والانتقالات الحركية</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">اللون المميز للمنظومة (Accent Color)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row" style="padding: 16px 20px;">
+                            <div class="row-info">
+                                <span class="row-title">سمة لون أبل المختارة</span>
+                                <span class="row-desc">يغير لون الأزرار، مؤشرات الإنجاز، وعناصر التحديد</span>
+                            </div>
+                            <div class="row-control">
+                                <div class="apple-color-palette">
+                                    <button type="button" class="apple-swatch blue @(State.Preferences.AccentColor == "blue" ? "selected" : "")" @onclick="@(() => SetAccent("blue"))" title="أزرق أبل الكلاسيكي"></button>
+                                    <button type="button" class="apple-swatch purple @(State.Preferences.AccentColor == "purple" ? "selected" : "")" @onclick="@(() => SetAccent("purple"))" title="بنفسجي ملكي"></button>
+                                    <button type="button" class="apple-swatch emerald @(State.Preferences.AccentColor == "emerald" ? "selected" : "")" @onclick="@(() => SetAccent("emerald"))" title="أخضر زمردي"></button>
+                                    <button type="button" class="apple-swatch orange @(State.Preferences.AccentColor == "orange" ? "selected" : "")" @onclick="@(() => SetAccent("orange"))" title="برتقالي شمسي"></button>
+                                    <button type="button" class="apple-swatch graphite @(State.Preferences.AccentColor == "graphite" ? "selected" : "")" @onclick="@(() => SetAccent("graphite"))" title="رمادي فضائي"></button>
+                                    @if (IsValidHexColor(State.Preferences.CustomAccentHex))
+                                    {
+                                        <button type="button"
+                                                class="apple-swatch @(State.Preferences.AccentColor == "custom" ? "selected" : "")"
+                                                style="background: @State.Preferences.CustomAccentHex;"
+                                                @onclick="@(() => SetAccent("custom"))"
+                                                title="لون مخصص (زيد): @(State.Preferences.CustomAccentName ?? State.Preferences.CustomAccentHex)"></button>
+                                    }
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">الواجهة الزجاجية والمؤثرات</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">كثافة الزجاج الضبابي (Glassmorphism)</span>
+                                <span class="row-desc">مستوى ضبابية الخلفيات والعناصر العائمة</span>
+                            </div>
+                            <div class="row-control">
+                                <select class="apple-select" @bind="State.Preferences.GlassBlurLevel" @bind:after="SavePrefsOnly">
+                                    <option value="high">فائق النعومة (macOS Sonoma)</option>
+                                    <option value="medium">معتدل (VisionOS)</option>
+                                    <option value="low">خفيف جداً (Performance Mode)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">فيزياء الحركة السلسة (Spring Animations)</span>
+                                <span class="row-desc">استخدام معادلات أبل الحركية عند فتح وإغلاق النوافذ</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.EnableSpringAnimations" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الوضع المكثف (Compact Density)</span>
+                                <span class="row-desc">تصغير الهوامش قليلاً لعرض كمية بيانات أكبر في الجداول</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.CompactMode" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                    break;
+
+                /* -----------------------------------------------------------
+                   4. العملات والفوترة والضرائب
+                   ----------------------------------------------------------- */
+                case "finance":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-green large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <line x1="12" y1="1" x2="12" y2="23"></line>
+                                    <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>العملات والفوترة والضرائب</h2>
+                                <p>إعداد العملات المعتمدة في النظام، ضريبة القيمة المضافة، وبادئات العقود</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">العملات الرسمية للنظام</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">العملة الرئيسية للمنظومة</span>
+                                <span class="row-desc">العملة الافتراضية لحسابات الأرباح، الشيكات، والعقود</span>
+                            </div>
+                            <div class="row-control">
+                                <select class="apple-select" @bind="State.Preferences.PrimaryCurrency" @bind:after="SavePrefsOnly">
+                                    <option value="ILS">₪ الشيكل الإسرائيلي (ILS)</option>
+                                    <option value="USD">$ الدولار الأمريكي (USD)</option>
+                                    <option value="EUR">€ اليورو الأوروبي (EUR)</option>
+                                    <option value="JOD">د.أ الدينار الأردني (JOD)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">العملة الثانوية للعقود الدولية</span>
+                                <span class="row-desc">تستخدم للعملاء خارج السوق المحلي</span>
+                            </div>
+                            <div class="row-control">
+                                <select class="apple-select" @bind="State.Preferences.SecondaryCurrency" @bind:after="SavePrefsOnly">
+                                    <option value="USD">$ الدولار الأمريكي (USD)</option>
+                                    <option value="EUR">€ اليورو الأوروبي (EUR)</option>
+                                    <option value="ILS">₪ الشيكل (ILS)</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">معايير الفوترة والدفعات</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">نسبة ضريبة القيمة المضافة (VAT %)</span>
+                                <span class="row-desc">النسبة الافتراضية المطبقة عند إنشاء عقد أو فاتورة جديدة</span>
+                            </div>
+                            <div class="row-control" style="display: flex; align-items: center; gap: 8px;">
+                                <input type="number" min="0" max="100" step="0.5" class="apple-text-input font-mono dir-ltr" style="width: 80px;" @bind="State.Preferences.DefaultVatRate" @bind:after="SavePrefsOnly" />
+                                <span style="font-weight: 700; color: var(--text-muted);">%</span>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">بادئة ترقيم العقود والفواتير</span>
+                                <span class="row-desc">الرمز الافتراضي التسلسلي للمعاملات الجديدة</span>
+                            </div>
+                            <div class="row-control">
+                                <input type="text" class="apple-text-input font-mono dir-ltr" style="width: 140px;" @bind="State.Preferences.InvoicePrefix" @bind:after="SavePrefsOnly" />
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">مهلة استحقاق الدفعات الافتراضية</span>
+                                <span class="row-desc">عدد الأيام الممنوحة للعميل لسداد الدفعة بعد استلامها</span>
+                            </div>
+                            <div class="row-control">
+                                <select class="apple-select" @bind="State.Preferences.PaymentDueDays" @bind:after="SavePrefsOnly">
+                                    <option value="0">استحقاق فوري عند التوقيع</option>
+                                    <option value="15">خلال 15 يوماً</option>
+                                    <option value="30">خلال 30 يوماً (المعتاد)</option>
+                                    <option value="60">خلال 60 يوماً</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    break;
+
+                /* -----------------------------------------------------------
+                   5. الإشعارات والتنبيهات
+                   ----------------------------------------------------------- */
+                case "notifications":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-orange large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                                    <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>الإشعارات والتنبيهات الذكية</h2>
+                                <p>ضبط وتيرة تنبيهات استحقاق الشيكات، الديون المتأخرة، والمؤثرات</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">تنبيهات الاستحقاقات المالية</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">مهلة التنبيه المسبق للشيكات البنكية</span>
+                                <span class="row-desc">إشعار الإدارة بالشيكات الصادرة أو الواردة قبل موعد صرفها</span>
+                            </div>
+                            <div class="row-control">
+                                <select class="apple-select" @bind="State.Preferences.ChequeAlertDays" @bind:after="SavePrefsOnly">
+                                    <option value="1">قبل يوم واحد</option>
+                                    <option value="3">قبل 3 أيام (مستحسن)</option>
+                                    <option value="7">قبل أسبوع كامل</option>
+                                    <option value="14">قبل أسبوعين</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">تنبيهات الديون المتأخرة</span>
+                                <span class="row-desc">إظهار شارة تحذير للعملاء الذين تجاوزت دفعاتهم تاريخ الاستحقاق</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.OverdueDebtAlert" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">المؤثرات وشريط التنبيهات</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">المؤثرات الصوتية للأحداث (Apple Chimes)</span>
+                                <span class="row-desc">تشغيل صوت هادئ عند حفظ عقد، تحصيل دفعة، أو إنجاز مهمة</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.SoundEffectsEnabled" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">شريط الإشعارات العائم (Floating Toast)</span>
+                                <span class="row-desc">إظهار رسالة تأكيد عائمة خضراء أعلى الشاشة عند إتمام أي إجراء</span>
+                            </div>
+                            <div class="row-control">
+                                <span class="badge badge-blue">مفعّل تلقائياً</span>
+                            </div>
+                        </div>
+                    </div>
+                    break;
+
+                /* -----------------------------------------------------------
+                   6. تصنيفات الخدمات ومراحل المشاريع
+                   ----------------------------------------------------------- */
+                case "services":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-teal large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
+                                    <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>الخدمات ومراحل المشاريع</h2>
+                                <p>التصنيفات المعتمدة لعقود الوكالة ومسار الإنجاز التلقائي</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">الخدمات الأساسية التي تقدمها الوكالة</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="service-pill-row">
+                                <div class="service-chip">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line></svg>
+                                    <span>برمجة وتطوير المتاجر والتطبيقات</span>
+                                </div>
+                                <div class="service-chip">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path></svg>
+                                    <span>الهوية البصرية والعلامات التجارية</span>
+                                </div>
+                                <div class="service-chip">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
+                                    <span>التسويق الرقمي وإدارة الحملات</span>
+                                </div>
+                                <div class="service-chip">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="23 7 16 12 23 17 23 7"></polygon><rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect></svg>
+                                    <span>إنتاج الفيديو والموشن جرافيك</span>
+                                </div>
+                                <div class="service-chip">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path></svg>
+                                    <span>استشارات التحول الرقمي وحلول الأعمال</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">مراحل دورة حياة المشروع الافتراضية</div>
+                    <div class="apple-inset-group">
+                        <div class="stages-workflow-list">
+                            <div class="stage-step">
+                                <span class="step-num">1</span>
+                                <div class="step-content">
+                                    <div class="step-title">دراسة المتطلبات وتوقيع العقد</div>
+                                    <div class="step-desc">استلام الدفعة الأولى وتحديد نطاق العمل والجدول الزمني</div>
+                                </div>
+                            </div>
+                            <div class="stage-step">
+                                <span class="step-num">2</span>
+                                <div class="step-content">
+                                    <div class="step-title">التصميم الأولي ونموذج العمل (UI/UX)</div>
+                                    <div class="step-desc">بناء النماذج التفاعلية واعتماد التصاميم من قبل العميل</div>
+                                </div>
+                            </div>
+                            <div class="stage-step">
+                                <span class="step-num">3</span>
+                                <div class="step-content">
+                                    <div class="step-title">التطوير البرمجي والإنتاج</div>
+                                    <div class="step-desc">كتابة الكود وربط الخدمات والواجهات الخلفية</div>
+                                </div>
+                            </div>
+                            <div class="stage-step">
+                                <span class="step-num">4</span>
+                                <div class="step-content">
+                                    <div class="step-title">المراجعة وضبط الجودة (QA)</div>
+                                    <div class="step-desc">اختبار الأداء، التوافق، وتدريب فريق العميل</div>
+                                </div>
+                            </div>
+                            <div class="stage-step">
+                                <span class="step-num">5</span>
+                                <div class="step-content">
+                                    <div class="step-title">التسليم النهائي وإطلاق المشروع</div>
+                                    <div class="step-desc">تحصيل الدفعة النهائية وتسليم ملفات المصدر</div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    break;
+
+                /* -----------------------------------------------------------
+                   7. قاعدة البيانات والنسخ الاحتياطي
+                   ----------------------------------------------------------- */
+                case "database":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-indigo large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+                                    <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+                                    <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>قاعدة البيانات والتخزين</h2>
+                                <p>متابعة حجم البيانات، أخذ نسخ احتياطية فورية، وصيانة المحرك المحلي</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <div class="apple-group-label">إحصائيات التخزين المحلي (Storage Overview)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row" style="flex-direction: column; align-items: stretch; gap: 12px; padding: 18px 20px;">
+                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                                <div style="display: flex; align-items: baseline; gap: 8px;">
+                                    <span style="font-size: 24px; font-weight: 800; color: #1D1D1F;" class="font-mono dir-ltr">@DbSizeFormatted</span>
+                                    <span style="font-size: 13px; color: var(--text-muted);">إجمالي المساحة المستخدمة</span>
+                                </div>
+                                <span class="badge badge-blue">محرك SQLite المحلي السريع</span>
+                            </div>
+
+                            <!-- شريط توزيع البيانات الفعلي على نمط شريط تخزين macOS -->
+                            <div class="apple-storage-bar">
+                                <div class="storage-segment seg-contracts" style="width: @(PctContracts)%;" title="العقود والمشاريع (@CountContracts)"></div>
+                                <div class="storage-segment seg-payments" style="width: @(PctPayments)%;" title="المدفوعات والمقبوضات (@CountPayments)"></div>
+                                <div class="storage-segment seg-checks" style="width: @(PctChecks)%;" title="سجلات الشيكات (@CountChecks)"></div>
+                                <div class="storage-segment seg-clients" style="width: @(PctClients)%;" title="بيانات العملاء (@CountClients)"></div>
+                                <div class="storage-segment seg-security" style="width: @(PctSecurity)%;" title="الخزنة والمهام (@CountSecurity)"></div>
+                            </div>
+
+                            <div class="apple-storage-legend">
+                                <div class="legend-item"><span class="legend-dot seg-contracts"></span><span>العقود (@CountContracts)</span></div>
+                                <div class="legend-item"><span class="legend-dot seg-payments"></span><span>المدفوعات (@CountPayments)</span></div>
+                                <div class="legend-item"><span class="legend-dot seg-checks"></span><span>الشيكات (@CountChecks)</span></div>
+                                <div class="legend-item"><span class="legend-dot seg-clients"></span><span>العملاء (@CountClients)</span></div>
+                                <div class="legend-item"><span class="legend-dot seg-security"></span><span>الخزنة والمهام (@CountSecurity)</span></div>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">مسار ملف البيانات الفعلي</span>
+                                <span class="row-desc dir-ltr font-mono path-chip" title="@CurrentDbPath">@CurrentDbPath</span>
+                            </div>
+                            <div class="row-control">
+                                <button type="button" class="btn-apple-secondary" @onclick="CopyDbPath">
+                                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                                    </svg>
+                                    <span>نسخ المسار</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">صحة الصندوق الأسود والنسخ الاحتياطي المحمول (ضد انقطاع الكهرباء)</div>
+                    <div class="apple-inset-group" style="margin-bottom: 14px;">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">فحص سلامة قاعدة البيانات (PRAGMA quick_check &amp; WAL)</span>
+                                <span class="row-desc">@(string.IsNullOrWhiteSpace(HealthCheckSummary) ? "التحقق اللحظي من خلو القرص وملفات WAL من أي تلف أو تشوّه." : HealthCheckSummary)</span>
+                            </div>
+                            <div class="row-control">
+                                <button type="button" class="btn-apple-secondary" disabled="@IsBusy" @onclick="RunIntegrityCheckNow">
+                                    <span>فحص السلامة الآن 🛡️</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="apple-row" style="flex-wrap: wrap; gap: 10px;">
+                            <div class="row-info" style="min-width: 240px;">
+                                <span class="row-title">نسخة محمولة بكلمة مرور (.agbp) للاستعادة على أي كمبيوتر جديد</span>
+                                <span class="row-desc">مشفرة بـ PBKDF2-SHA256 + AES-256-GCM ولا ترتبط بجهاز واحد</span>
+                            </div>
+                            <div class="row-control" style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                                <input type="password" class="form-control dir-ltr" style="width: 190px; height: 34px; font-size: 12px;" placeholder="كلمة مرور (8 أحرف فأكثر)" @bind="PortablePassphrase" />
+                                <button type="button" class="btn-apple-primary" disabled="@IsBusy" @onclick="HandleCreatePortableBackup">
+                                    <span>إنشاء نسخة محمولة (.agbp)</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">إجراءات النسخ الاحتياطي والصيانة</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">نسخة احتياطية مشفّرة وموقّعة (.agb)</span>
+                                <span class="row-desc">ضغط + تشفير AES-256-GCM وحفظ داخل مجلد backups بنقرة واحدة</span>
+                            </div>
+                            <div class="row-control" style="display:flex; gap:8px; flex-wrap:wrap;">
+                                <button type="button" class="btn-apple-primary" disabled="@IsBusy" @onclick="HandleCreateEncryptedBackup">
+                                    <span>إنشاء نسخة مشفرة (.agb)</span>
+                                </button>
+                                <button type="button" class="btn-apple-secondary" disabled="@IsBusy" @onclick="HandleCreateBackup">
+                                    <span>نسخة SQLite عادية</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">تنظيف وضغط قاعدة البيانات (VACUUM)</span>
+                                <span class="row-desc">تحسين الفهارس وحذف المساحات الشاغرة لتسريع الاستعلامات</span>
+                            </div>
+                            <div class="row-control">
+                                <button type="button" class="btn-apple-secondary" disabled="@IsBusy" @onclick="OptimizeDb">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline points="23 4 23 10 17 10"></polyline>
+                                        <polyline points="1 20 1 14 7 14"></polyline>
+                                        <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+                                    </svg>
+                                    <span>ضغط وتحسين</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">النسخ الاحتياطية المتوفرة (@BackupFiles.Count)</div>
+                    <div class="apple-inset-group">
+                        @if (BackupFiles.Count == 0)
+                        {
+                            <div class="apple-row" style="justify-content: center; color: var(--text-muted); font-size: 13px; padding: 24px;">
+                                لا توجد نسخ احتياطية محفوظة حتى الآن. اضغط على زر "إنشاء نسخة الآن" لحفظ نسخة جديدة.
+                            </div>
+                        }
+                        else
+                        {
+                            @foreach (var file in BackupFiles.Take(12))
+                            {
+                                var f = file;
+                                <div class="apple-row">
+                                    <div class="row-info">
+                                        <span class="row-title font-mono dir-ltr" style="font-size: 13px;">@f.FileName</span>
+                                        <span class="row-desc">@f.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                    </div>
+                                    <div class="row-control" style="display: flex; gap: 8px; align-items: center; flex-wrap:wrap;">
+                                        <span class="badge @(f.IsPortable ? "badge-purple" : f.IsEncrypted ? "badge-green" : "badge-gray")">
+                                            @(f.IsPortable ? "محمول AGBP" : f.IsEncrypted ? "مشفر AGB" : "SQLite")
+                                        </span>
+                                        <span class="badge badge-blue font-mono dir-ltr">@f.FormattedSize</span>
+                                        @if (ConfirmRestorePath == f.FullPath)
+                                        {
+                                            <button type="button" class="btn-apple-primary" style="background:var(--status-danger);" disabled="@IsBusy" @onclick="@(() => HandleRestoreBackup(f.FullPath))">تأكيد الاستعادة</button>
+                                            <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => ConfirmRestorePath = null)">إلغاء</button>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn-apple-secondary btn-xs" disabled="@IsBusy" @onclick="@(() => ConfirmRestorePath = f.FullPath)">استعادة</button>
+                                        }
+                                        <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => CopyBackupPath(f.FullPath))">
+                                            <span>نسخ المسار</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            }
+                        }
+                    </div>
+                    break;
+
+                /* -----------------------------------------------------------
+                   8. حول المنظومة
+                   ----------------------------------------------------------- */
+                case "about":
+                    <header class="section-header">
+                        <div class="section-title-row">
+                            <div class="apple-icon-squircle icon-gray large">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <circle cx="12" cy="12" r="10"></circle>
+                                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                                </svg>
+                            </div>
+                            <div>
+                                <h2>حول Vivid Pulse</h2>
+                                <p>معلومات الإصدار، بيئة التشغيل، وحالة الأمان والتحديثات</p>
+                            </div>
+                        </div>
+                    </header>
+
+                    <!-- بطاقة الشعار الفخمة بنظام أبل -->
+                    <div class="apple-inset-group" style="padding: 28px; text-align: center; display: flex; flex-direction: column; align-items: center;">
+                        <div class="apple-logo-badge">
+                            <img src="_content/AgencyManager.Shared/brand/vivid-pulse-mark.png" alt="Vivid Pulse" />
+                        </div>
+                        <h3 style="font-size: 22px; font-weight: 800; margin: 12px 0 4px 0; color: #1E3A8A;">Qutb / Vivid Pulse</h3>
+                        <p style="font-size: 13px; color: #D97706; font-weight: 700; margin: 0 0 6px 0;">Brand. Strategy. Digital.</p>
+                        <p style="font-size: 13.5px; color: var(--text-muted); margin: 0 0 16px 0;">نظام الإدارة المركزي المتكامل ومحرك التحديثات الذرّي عبر GitHub</p>
+                        <span class="badge badge-blue font-mono dir-ltr">v@AppVersionInfo.GetCurrentVersion() • Qutb Atomic OS</span>
+                    </div>
+
+                    <div class="apple-group-label">مركز التحديثات الذرّية عبر GitHub (استبدال كامل آمن عند إعادة التشغيل)</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">مستودع GitHub المعتمد للتحديثات</span>
+                                <span class="row-desc">أي إصدار (Release) جديد على هذا المستودع يظهر تلقائياً لجميع المستخدمين</span>
+                            </div>
+                            <div class="row-control" style="display: flex; gap: 8px; align-items: center;">
+                                @if (State.IsAdmin)
+                                {
+                                    <input type="text" class="apple-text-input font-mono dir-ltr" style="width: 190px;" placeholder="zaidwork/Qutb" @bind="ModelGitHubRepo" />
+                                    <button type="button" class="btn-apple-secondary" @onclick="SaveUpdateRepo">حفظ</button>
+                                }
+                                else
+                                {
+                                    <span class="badge badge-blue font-mono dir-ltr">@State.Preferences.GitHubUpdateRepo</span>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">الفحص التلقائي عند الدخول للنظام</span>
+                                <span class="row-desc">إظهار نافذة التحديث مباشرة على الشاشة فور رصد إصدار جديد على GitHub</span>
+                            </div>
+                            <div class="row-control">
+                                <label class="apple-switch">
+                                    <input type="checkbox" @bind="State.Preferences.AutoCheckUpdatesOnStartup" @bind:after="SavePrefsOnly" />
+                                    <span class="apple-slider"></span>
+                                </label>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">حالة التحديثات الحالية</span>
+                                <span class="row-desc">@(LatestUpdateCheck?.Message ?? $"الإصدار المثبّت حالياً: v{AppVersionInfo.GetCurrentVersion()} • اضغط للفحص الفوري من GitHub")</span>
+                            </div>
+                            <div class="row-control" style="display: flex; gap: 8px; align-items: center;">
+                                <button type="button" class="btn-apple-primary" disabled="@(IsCheckingUpdates || IsApplyingSettingsUpdate)" @onclick="CheckUpdatesAsync">
+                                    <span>@(IsCheckingUpdates ? "جاري الفحص..." : "فحص التحديثات الآن ↻")</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        @if (LatestUpdateCheck != null)
+                        {
+                            <div class="apple-row" style="flex-direction: column; align-items: stretch; gap: 10px; background: @(LatestUpdateCheck.UpdateAvailable ? "rgba(16, 185, 129, 0.06)" : "rgba(248, 250, 252, 0.85)");">
+                                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                        <strong>@(LatestUpdateCheck.UpdateAvailable ? $"🚀 تحديث جديد متاح: {LatestUpdateCheck.ReleaseTitle}" : LatestUpdateCheck.ReleaseTitle)</strong>
+                                        <span class="badge @(LatestUpdateCheck.UpdateAvailable ? "badge-green" : "badge-blue") font-mono dir-ltr">
+                                            v@LatestUpdateCheck.CurrentVersion → v@LatestUpdateCheck.LatestVersion
+                                        </span>
+                                        @if (!string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))
+                                        {
+                                            <span class="badge badge-green">🛡️ SHA-256 موثّق</span>
+                                        }
+                                    </div>
+                                    @if (GitHubAutoUpdateService.IsAllowedGitHubUrl(LatestUpdateCheck.HtmlReleaseUrl))
+                                    {
+                                        <a href="@LatestUpdateCheck.HtmlReleaseUrl" target="_blank" rel="noopener noreferrer" style="font-size: 12px; font-weight: 700; color: var(--primary-blue); text-decoration: none;">
+                                            صفحة الإصدار على GitHub ↗
+                                        </a>
+                                    }
+                                </div>
+
+                                @if (!string.IsNullOrWhiteSpace(LatestUpdateCheck.ReleaseNotes))
+                                {
+                                    <div style="font-size: 12.5px; color: var(--text-secondary); white-space: pre-wrap; background: rgba(255,255,255,0.85); border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 12px; max-height: 160px; overflow-y: auto;">
+                                        @LatestUpdateCheck.ReleaseNotes
+                                    </div>
+                                }
+
+                                @if (IsApplyingSettingsUpdate && SettingsUpdateProgress != null)
+                                {
+                                    <div>
+                                        <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 5px;">
+                                            <span>@SettingsUpdateProgress.StageArabic</span>
+                                            <span class="font-mono dir-ltr">@SettingsUpdateProgress.Percent%</span>
+                                        </div>
+                                        <div style="width: 100%; height: 8px; background: #E2E8F0; border-radius: 999px; overflow: hidden;">
+                                            <div style="width: @(SettingsUpdateProgress.Percent)%; height: 100%; background: linear-gradient(90deg, var(--primary-blue), #10B981); transition: width 0.25s ease;"></div>
+                                        </div>
+                                    </div>
+                                }
+
+                                @if (LatestUpdateCheck.UpdateAvailable)
+                                {
+                                    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                                        @if (ShutdownSvc.CanRestartSelf)
+                                        {
+                                            <button type="button" class="btn-apple-primary" disabled="@(IsApplyingSettingsUpdate || string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))" @onclick="ApplySettingsUpdateAsync">
+                                                <span>@(IsApplyingSettingsUpdate ? "جاري التنزيل والتبديل..." : "تحديث وإعادة التشغيل الآن 🚀")</span>
+                                            </button>
+                                        }
+                                        @if (string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))
+                                        {
+                                            <span style="font-size: 11.5px; color: #B45309; font-weight: 700;">
+                                                🔒 بانتظار إرفاق update-manifest.json أو .sha256 بالإصدار للتحقق الأمني
+                                            </span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(LatestUpdateCheck.PackageFileName))
+                                        {
+                                            <span style="font-size: 11.5px; color: var(--text-muted);" class="font-mono dir-ltr">
+                                                @LatestUpdateCheck.PackageFileName • @(LatestUpdateCheck.SizeBytes > 0 ? $"{LatestUpdateCheck.SizeBytes / 1024.0 / 1024.0:F1} MB" : "")
+                                            </span>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+
+                    <div class="apple-group-label">المواصفات التقنية والبيئة</div>
+                    <div class="apple-inset-group">
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">بيئة التشغيل (Runtime)</span>
+                                <span class="row-desc">مايكروسوفت دوت نت 10 مع Blazor Hybrid & Web</span>
+                            </div>
+                            <div class="row-control">
+                                <span class="badge font-mono dir-ltr">.NET 10.0 • Blazor Hybrid</span>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">تشفير البيانات الحساسة</span>
+                                <span class="row-desc">تشفير موثّق AEAD محمي بمفتاح Windows DPAPI وتجزئة PBKDF2-SHA256</span>
+                            </div>
+                            <div class="row-control">
+                                <span class="badge badge-green font-mono dir-ltr">AES-256-GCM + DPAPI</span>
+                            </div>
+                        </div>
+
+                        <div class="apple-row">
+                            <div class="row-info">
+                                <span class="row-title">بروتوكول التحديث الذرّي الآمن</span>
+                                <span class="row-desc">تحقق SHA-256 بوقت ثابت + حظر Zip Slip + نسخة احتياطية مشفّرة + Auto-Rollback</span>
+                            </div>
+                            <div class="row-control">
+                                <span class="badge badge-blue font-mono dir-ltr">Atomic Swap + Auto-Rollback</span>
+                            </div>
+                        </div>
+                    </div>
+                    break;
+            }
         </div>
-
-        <!-- البطاقة 3: إعدادات العملة والمنظومة -->
-        <div class="content-card">
-            <div class="card-header-bar">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <div class="kpi-icon-badge blue">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <circle cx="12" cy="12" r="3"></circle>
-                            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-                        </svg>
-                    </div>
-                    <div>
-                        <h3 style="margin: 0; font-size: 15px;">بيانات المنظومة والعملة الرسمية</h3>
-                        <p style="font-size: 11.5px; color: var(--text-muted); margin: 2px 0 0 0;">المعايير المعتمدة في النظام والعقود وسندات الصرف</p>
-                    </div>
-                </div>
-                <span class="badge badge-green">
-                    <span style="width: 6px; height: 6px; border-radius: 50%; background: var(--status-success);"></span>
-                    حماية AES-256 نشطة
-                </span>
-            </div>
-
-            <div style="padding: 20px;">
-                <div class="pref-list">
-                    <div class="pref-item">
-                        <span class="pref-label">العملة الافتراضية المعتمدة:</span>
-                        <span class="badge badge-blue">₪ الشيكل الإسرائيلي (ILS)</span>
-                    </div>
-                    <div class="pref-item">
-                        <span class="pref-label">صلاحية المستخدم الحالي:</span>
-                        <span class="pref-val">المدير العام التنفيذي (صلاحيات كاملة)</span>
-                    </div>
-                    <div class="pref-item">
-                        <span class="pref-label">بروتوكول التشفير المعتمد:</span>
-                        <span class="pref-val font-mono dir-ltr">AES-256-CBC Encrypted</span>
-                    </div>
-                    <div class="pref-item">
-                        <span class="pref-label">هدف الترقية السحابية:</span>
-                        <span class="pref-val">Supabase (PostgreSQL) - دعم مستقبلي</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- البطاقة 4: إجراءات الأمان الفورية -->
-        <div class="content-card">
-            <div class="card-header-bar">
-                <div style="display: flex; align-items: center; gap: 10px;">
-                    <div class="kpi-icon-badge blue">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                        </svg>
-                    </div>
-                    <div>
-                        <h3 style="margin: 0; font-size: 15px;">إجراءات الأمان السريعة</h3>
-                        <p style="font-size: 11.5px; color: var(--text-muted); margin: 2px 0 0 0;">قفل الشاشة الفوري عند الابتعاد عن جهاز الكمبيوتر</p>
-                    </div>
-                </div>
-            </div>
-
-            <div style="padding: 20px; display: flex; flex-direction: column; justify-content: space-between; height: calc(100% - 73px);">
-                <p style="font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin: 0 0 18px 0;">
-                    يمكنك قفل النظام فوراً في أي وقت لحماية الشاشة والبيانات المالية. للعودة مجدداً، سيتطلب النظام إدخال الرمز السري المكون من 6 أرقام.
-                </p>
-
-                <div style="padding: 14px; background: var(--bg-canvas); border-radius: 8px; border: 1px solid var(--border-color); display: flex; align-items: center; justify-content: space-between;">
-                    <div>
-                        <div style="font-weight: 700; font-size: 13px; color: var(--text-primary);">القفل اليدوي السريع</div>
-                        <div style="font-size: 11px; color: var(--text-muted);">يقفل الجلسة فوراً مع إبقاء البيانات محفوظة</div>
-                    </div>
-                    <button class="btn btn-secondary btn-sm" @onclick="LockSystemNow">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                            <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                        </svg>
-                        <span>قفل النظام الآن</span>
-                    </button>
-                </div>
-            </div>
-        </div>
-    </div>
+    </main>
 </div>
 
-<style>
-    .settings-container {
-        width: 100%;
-    }
-
-    .settings-grid-2x2 {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 24px;
-        width: 100%;
-    }
-
-    @@media (max-width: 900px) {
-        .settings-grid-2x2 {
-            grid-template-columns: 1fr;
-        }
-    }
-
-    .security-notice-box {
-        display: flex;
-        gap: 10px;
-        background: var(--primary-blue-soft);
-        border: 1px solid var(--primary-blue-border);
-        border-radius: var(--radius-sm);
-        padding: 12px;
-        margin-bottom: 16px;
-    }
-
-    .security-notice-box p {
-        font-size: 12px;
-        color: var(--text-secondary);
-        margin: 0;
-        line-height: 1.5;
-    }
-
-    .form-vertical-group {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-    }
-
-    .alert-success {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        background: var(--status-success-bg);
-        color: var(--status-success);
-        border: 1px solid var(--status-success-border);
-        padding: 10px 14px;
-        border-radius: var(--radius-sm);
-        font-size: 13px;
-        font-weight: 600;
-        margin-bottom: 18px;
-    }
-
-    .alert-danger {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        background: var(--status-danger-bg);
-        color: var(--status-danger);
-        border: 1px solid var(--status-danger-border);
-        padding: 9px 12px;
-        border-radius: var(--radius-sm);
-        font-size: 12px;
-        font-weight: 600;
-        margin-bottom: 14px;
-    }
-
-    .db-info-box {
-        background: var(--bg-canvas);
-        border: 1px solid var(--border-color);
-        border-radius: var(--radius-sm);
-        padding: 12px 14px;
-    }
-
-    .info-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        font-size: 12.5px;
-        padding: 6px 0;
-        border-bottom: 1px solid var(--border-color);
-    }
-
-    .info-row:last-child {
-        border-bottom: none;
-    }
-
-    .info-row .label {
-        color: var(--text-muted);
-        font-weight: 600;
-    }
-
-    .info-row .val {
-        color: var(--text-primary);
-        font-weight: 700;
-    }
-
-    .path-display {
-        font-size: 11.5px;
-        color: var(--text-secondary);
-        background: rgba(255, 255, 255, 0.04);
-        padding: 8px 12px;
-        border-radius: 6px;
-        border: 1px solid var(--border-color);
-        width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .backups-list {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .backup-item {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        background: var(--bg-canvas);
-        border: 1px solid var(--border-color);
-        border-radius: var(--radius-sm);
-        padding: 8px 12px;
-    }
-
-    .backup-meta {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-
-    .backup-name {
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--text-primary);
-    }
-
-    .backup-date {
-        font-size: 11px;
-        color: var(--text-muted);
-    }
-
-    .pref-list {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-    }
-
-    .pref-item {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 10px 12px;
-        background: var(--bg-canvas);
-        border-radius: var(--radius-sm);
-        border: 1px solid var(--border-color);
-        font-size: 12.5px;
-    }
-
-    .pref-label {
-        color: var(--text-secondary);
-        font-weight: 600;
-    }
-
-    .pref-val {
-        color: var(--text-primary);
-        font-weight: 700;
-    }
-</style>
 
 @code {
+    private string ActiveCategory = "profile";
+    private string SearchQuery = "";
+
+    // حقول الهوية
+    private string ModelAdminName = "";
+    private string ModelAdminRole = "";
+    private string ModelAdminEmail = "";
+    private string ModelAgencyName = "";
+    private string ModelAgencySlogan = "";
+    private string ModelAgencyPhone = "";
+    private string ModelAgencyTax = "";
+    private string ModelAgencyAddress = "";
+
+    // حقول تغيير PIN ومفتاح الاسترداد والصلاحيات
     private string OldPin = "";
     private string NewPin = "";
     private string ConfirmPin = "";
+    private string RotateKeyPin = "";
+    private string RotatedRecoveryKey = "";
     private string PinError = "";
     private string SuccessMessage = "";
 
+    private Guid SelectedTeamMemberId = Guid.Empty;
+    private string MemberNewPin = "";
+    private bool BiometricHardwareReady = false;
+    private List<TeamMember> NonAdminMembers = new();
+    private List<SecurityAuditLog> AuditLogs = new();
+    private string? ConfirmRestorePath;
+    private string PortablePassphrase = "";
+    private string HealthCheckSummary = "";
+    private bool IsBusy = false;
+
+    // حقول التحديثات الذرّية عبر GitHub
+    private string ModelGitHubRepo = "zaidwork/Qutb";
+    private bool IsCheckingUpdates = false;
+    private bool IsApplyingSettingsUpdate = false;
+    private UpdateCheckResult? LatestUpdateCheck;
+    private UpdateProgressInfo? SettingsUpdateProgress;
+
+    private string ResolveBackupRoot() =>
+        !string.IsNullOrWhiteSpace(StorageOptions.SqliteDbPath)
+            ? (Path.GetDirectoryName(StorageOptions.SqliteDbPath) ?? AppDomain.CurrentDomain.BaseDirectory)
+            : AppDomain.CurrentDomain.BaseDirectory;
+
+    // حقول النسخ الاحتياطي
     private string CurrentDbPath = "";
     private string DbSizeFormatted = "";
     private List<BackupFileInfo> BackupFiles = new();
 
-    protected override void OnInitialized()
+    private int CountContracts;
+    private int CountPayments;
+    private int CountChecks;
+    private int CountClients;
+    private int CountSecurity;
+    private int PctContracts = 20;
+    private int PctPayments = 20;
+    private int PctChecks = 20;
+    private int PctClients = 20;
+    private int PctSecurity = 20;
+
+    protected override async Task OnInitializedAsync()
     {
+        // تهيئة حقول الهوية من AppState
+        ModelAdminName = State.Preferences.AdminGreetingName;
+        ModelAdminRole = State.Preferences.AdminRoleTitle;
+        ModelAdminEmail = State.Preferences.AdminEmail;
+        ModelAgencyName = State.Preferences.AgencyName;
+        ModelAgencySlogan = State.Preferences.AgencySlogan;
+        ModelAgencyPhone = State.Preferences.AgencyPhone;
+        ModelAgencyTax = State.Preferences.AgencyTaxNumber;
+        ModelAgencyAddress = State.Preferences.AgencyAddress;
+        ModelGitHubRepo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
+            ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
+            : State.Preferences.GitHubUpdateRepo;
+        LatestUpdateCheck = UpdateSvc.LastCheckResult;
+
+        if (State.ConsumeQuickAction("Updates") != null)
+        {
+            ActiveCategory = "about";
+        }
+
         LoadBackupInfo();
+        await LoadStorageCounts();
+        await LoadSecurityMetadataAsync();
+    }
+
+    private async Task LoadSecurityMetadataAsync()
+    {
+        if (!RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, ActiveCategory))
+        {
+            ActiveCategory = "profile";
+        }
+        BiometricHardwareReady = await Biometrics.IsAvailableAsync();
+        NonAdminMembers = await Db.TeamMembers.Where(m => m.IsActive && m.Role != RoleType.Admin).OrderBy(m => m.FullName).ToListAsync();
+        AuditLogs = AuditSvc.GetRecentLogs(25);
+    }
+
+    private bool MatchesSearch(string categoryKey, string keywords)
+    {
+        if (string.IsNullOrWhiteSpace(SearchQuery)) return true;
+        return keywords.Contains(SearchQuery.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private bool HasVisibleSettingsCategory() =>
+        MatchesSearch("profile", "الهوية والملف الشخصي المدير الوكالة الاسم الشعار الهاتف")
+        || (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "security") && MatchesSearch("security", "الأمان وقفل PIN الرمز السري التشفير"))
+        || MatchesSearch("appearance", "المظهر والتخصيص الألوان الزجاج الضبابي الحركة الوضع المكثف")
+        || (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "finance") && MatchesSearch("finance", "العملات والفوترة والضرائب الشيكل الدولار VAT"))
+        || (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "notifications") && MatchesSearch("notifications", "الإشعارات والتنبيهات الشيكات الديون الصوت"))
+        || MatchesSearch("services", "الخدمات ومراحل المشاريع البرمجة التصميم التسويق")
+        || (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "database") && MatchesSearch("database", "قاعدة البيانات والتخزين النسخ الاحتياطي VACUUM SQLite"))
+        || MatchesSearch("about", "حول Vivid Pulse Qutb Agency OS الإصدار النظام .NET التحديثات github release");
+
+    private async Task LoadStorageCounts()
+    {
+        CountContracts = await Db.Contracts.CountAsync();
+        CountPayments = await Db.PaymentRecords.CountAsync();
+        CountChecks = await Db.BankChecks.CountAsync();
+        CountClients = await Db.Clients.CountAsync();
+        CountSecurity = await Db.VaultCredentials.CountAsync() + await Db.TaskItems.CountAsync();
+
+        int total = Math.Max(1, CountContracts + CountPayments + CountChecks + CountClients + CountSecurity);
+        PctContracts = Math.Max(5, (int)Math.Round(CountContracts * 100.0 / total));
+        PctPayments = Math.Max(5, (int)Math.Round(CountPayments * 100.0 / total));
+        PctChecks = Math.Max(5, (int)Math.Round(CountChecks * 100.0 / total));
+        PctClients = Math.Max(5, (int)Math.Round(CountClients * 100.0 / total));
+        PctSecurity = Math.Max(5, 100 - (PctContracts + PctPayments + PctChecks + PctClients));
+    }
+
+    private static bool IsValidHexColor(string? hex) =>
+        !string.IsNullOrWhiteSpace(hex) &&
+        System.Text.RegularExpressions.Regex.IsMatch(hex.Trim(), "^#[0-9A-Fa-f]{6}$");
+
+    private async Task SaveProfileSettings()
+    {
+        if (!State.IsAdmin) return;
+        State.Preferences.AdminGreetingName = string.IsNullOrWhiteSpace(ModelAdminName) ? "كمال" : ModelAdminName.Trim();
+        State.Preferences.AdminRoleTitle = ModelAdminRole.Trim();
+        State.Preferences.AdminEmail = ModelAdminEmail.Trim();
+        State.Preferences.AgencyName = ModelAgencyName.Trim();
+        State.Preferences.AgencySlogan = ModelAgencySlogan.Trim();
+        State.Preferences.AgencyPhone = ModelAgencyPhone.Trim();
+        State.Preferences.AgencyTaxNumber = ModelAgencyTax.Trim();
+        State.Preferences.AgencyAddress = ModelAgencyAddress.Trim();
+
+        State.SavePreferences();
+        SuccessMessage = "تم حفظ وتحديث بيانات هوية الوكالة والمدير العام بنجاح.";
+        State.ShowNotification("تم حفظ وتحديث الهوية بنجاح");
+    }
+
+    private async Task SavePrefsOnly()
+    {
+        State.Preferences.DefaultVatRate = Math.Clamp(State.Preferences.DefaultVatRate, 0m, 100m);
+        State.Preferences.ChequeAlertDays = Math.Clamp(State.Preferences.ChequeAlertDays, 1, 365);
+        State.Preferences.AutoLockMinutes = Math.Clamp(State.Preferences.AutoLockMinutes, 0, 240);
+        if (!string.IsNullOrWhiteSpace(State.Preferences.CustomAccentHex) && !IsValidHexColor(State.Preferences.CustomAccentHex))
+        {
+            State.Preferences.CustomAccentHex = string.Empty;
+        }
+        State.SavePreferences();
+        await JS.InvokeVoidAsync("agencyInterop.applyGlassBlur", State.Preferences.GlassBlurLevel);
+        await JS.InvokeVoidAsync("agencyInterop.applyAnimations", State.Preferences.EnableSpringAnimations);
+        await JS.InvokeVoidAsync("agencyInterop.applyCompactMode", State.Preferences.CompactMode);
+        State.ShowNotification("تم حفظ التفضيل الجديد");
+    }
+
+    private async Task SetAccent(string color)
+    {
+        State.Preferences.AccentColor = color;
+        if (!string.Equals(color, "custom", StringComparison.OrdinalIgnoreCase))
+        {
+            State.Preferences.CustomAccentHex = string.Empty;
+            State.Preferences.CustomAccentName = string.Empty;
+        }
+        State.SavePreferences();
+        await JS.InvokeVoidAsync("agencyInterop.applyAccentColor", color, State.Preferences.CustomAccentHex);
+        State.ShowNotification($"تم تغيير اللون المميز إلى ({color})");
     }
 
     private void LoadBackupInfo()
     {
-        var root = AppDomain.CurrentDomain.BaseDirectory;
+        var root = ResolveBackupRoot();
         CurrentDbPath = BackupSvc.GetDatabasePath(root);
         var sizeBytes = BackupSvc.GetDatabaseSize(root);
         DbSizeFormatted = sizeBytes < 1024 * 1024 
@@ -461,14 +1451,40 @@
         BackupFiles = BackupSvc.GetBackups(root);
     }
 
+    private void RunIntegrityCheckNow()
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            LoadBackupInfo();
+            var ok = AgencyManager.Infrastructure.Data.SqliteDurabilityHelper.RunQuickIntegrityCheck(CurrentDbPath, out var detail);
+            HealthCheckSummary = ok
+                ? $"سليمة 100% ({detail}) • تم الفحص {DateTime.Now:HH:mm:ss}"
+                : $"تحذير فحص السلامة: {detail}";
+            State.ShowNotification(HealthCheckSummary, ok ? "success" : "error");
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     private async Task CopyDbPath()
     {
         await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", CurrentDbPath);
         State.ShowNotification("تم نسخ مسار قاعدة البيانات للحافظة");
     }
 
+    private async Task CopyBackupPath(string path)
+    {
+        await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", path);
+        State.ShowNotification("تم نسخ مسار ملف النسخة الاحتياطية");
+    }
+
     private void HandleChangePin()
     {
+        if (!State.IsAdmin) return;
         PinError = "";
         SuccessMessage = "";
 
@@ -490,29 +1506,323 @@
             return;
         }
 
-        if (PinService.ChangePin(OldPin, NewPin))
+        var result = PinService.ChangePin(OldPin, NewPin);
+        if (result.Success)
         {
             OldPin = "";
             NewPin = "";
             ConfirmPin = "";
-            SuccessMessage = "تم حفظ وتثبيت الرمز السري الجديد بنجاح في ملف الأمان الدائم.";
-            State.ShowNotification("تم تحديث الرمز السري للأمان بنجاح");
+            SuccessMessage = result.Message;
+            State.ShowNotification("تم تحديث رمز الدخول بنجاح");
         }
         else
         {
-            PinError = "الرمز السري الحالي غير صحيح! يرجى التحقق وإعادة المحاولة.";
+            PinError = result.Message;
+        }
+    }
+
+    private void HandleRotateRecoveryKey()
+    {
+        if (!State.IsAdmin) return;
+        PinError = "";
+        SuccessMessage = "";
+        RotatedRecoveryKey = "";
+
+        if (string.IsNullOrWhiteSpace(RotateKeyPin) || AdminPinService.NormalizeDigits(RotateKeyPin).Length != 6)
+        {
+            PinError = "يرجى إدخال رمز الدخول الحالي (6 أرقام) لتأكيد تدوير مفتاح الاسترداد.";
+            return;
+        }
+
+        var result = PinService.RegenerateRecoveryKey(RotateKeyPin);
+        RotateKeyPin = "";
+        if (result.Success && !string.IsNullOrWhiteSpace(result.NewRecoveryKey))
+        {
+            RotatedRecoveryKey = result.NewRecoveryKey;
+            SuccessMessage = result.Message;
+            State.ShowNotification("تم توليد مفتاح استرداد جديد — يرجى نسخه وحفظه فوراً");
+        }
+        else
+        {
+            PinError = result.Message;
+        }
+    }
+
+    private async Task CopyRotatedRecoveryKey()
+    {
+        if (!string.IsNullOrWhiteSpace(RotatedRecoveryKey))
+        {
+            await JS.InvokeVoidAsync("agencyInterop.copyToClipboard", RotatedRecoveryKey);
+            State.ShowNotification("تم نسخ مفتاح الاسترداد الجديد للحافظة");
         }
     }
 
     private void HandleCreateBackup()
     {
-        var root = AppDomain.CurrentDomain.BaseDirectory;
-        var backupPath = BackupSvc.CreateDatabaseBackup(root);
-        if (!string.IsNullOrEmpty(backupPath))
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        IsBusy = true;
+        try
         {
+            var root = ResolveBackupRoot();
+            var backupPath = BackupSvc.CreateDatabaseBackup(root, CurrentDbPath);
+            if (!string.IsNullOrEmpty(backupPath))
+            {
+                LoadBackupInfo();
+                AuditSvc.LogEvent("BackupCreated", State.AdminGreetingName, State.CurrentRole, $"إنشاء نسخة SQLite: {Path.GetFileName(backupPath)}", "Info");
+                AuditLogs = AuditSvc.GetRecentLogs(25);
+                SuccessMessage = "تم إنشاء نسخة احتياطية جديدة بنجاح في مجلد backups.";
+                State.ShowNotification("تم أخذ نسخة احتياطية آمنة لقاعدة البيانات");
+            }
+            else
+            {
+                PinError = "تعذر العثور على قاعدة البيانات لإنشاء النسخة.";
+                State.ShowNotification(PinError, "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            PinError = $"فشل النسخ الاحتياطي: {ex.Message}";
+            State.ShowNotification(PinError, "error");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void HandleCreateEncryptedBackup()
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var root = ResolveBackupRoot();
+            var backupPath = BackupSvc.CreateEncryptedBackup(root, Security, CurrentDbPath);
+            if (!string.IsNullOrEmpty(backupPath))
+            {
+                LoadBackupInfo();
+                AuditSvc.LogEvent("EncryptedBackupCreated", State.AdminGreetingName, State.CurrentRole, $"نسخة مشفرة AES-GCM: {Path.GetFileName(backupPath)}", "Info");
+                AuditLogs = AuditSvc.GetRecentLogs(25);
+                SuccessMessage = "تم إنشاء نسخة احتياطية مشفّرة بالكامل (.agb) بنجاح.";
+                State.ShowNotification("تم حفظ النسخة الاحتياطية المشفّرة بنجاح");
+            }
+            else
+            {
+                PinError = "تعذر العثور على قاعدة البيانات لإنشاء النسخة المشفّرة.";
+                State.ShowNotification(PinError, "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            PinError = $"فشل إنشاء النسخة المشفرة: {ex.Message}";
+            State.ShowNotification(PinError, "error");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void HandleCreatePortableBackup()
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        PinError = "";
+        SuccessMessage = "";
+        if (string.IsNullOrWhiteSpace(PortablePassphrase) || PortablePassphrase.Trim().Length < 8)
+        {
+            PinError = "كلمة مرور النسخة المحمولة يجب أن تكون 8 أحرف على الأقل.";
+            State.ShowNotification(PinError, "warning");
+            return;
+        }
+        IsBusy = true;
+        try
+        {
+            var root = ResolveBackupRoot();
+            var path = BackupSvc.CreatePortableEncryptedBackup(root, PortablePassphrase, CurrentDbPath);
+            PortablePassphrase = "";
+            if (!string.IsNullOrEmpty(path))
+            {
+                LoadBackupInfo();
+                AuditSvc.LogEvent("PortableBackupCreated", State.AdminGreetingName, State.CurrentRole, $"نسخة محمولة .agbp: {Path.GetFileName(path)}", "Info");
+                AuditLogs = AuditSvc.GetRecentLogs(25);
+                SuccessMessage = $"تم إنشاء النسخة المحمولة بنجاح ({Path.GetFileName(path)}) — جاهزة للاستعادة على أي كمبيوتر بكلمة المرور.";
+                State.ShowNotification("تم إنشاء النسخة المحمولة بنجاح 🔐");
+            }
+        }
+        catch (Exception ex)
+        {
+            PinError = ex.Message;
+            State.ShowNotification(ex.Message, "error");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task HandleRestoreBackup(string path)
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        IsBusy = true;
+        ConfirmRestorePath = null;
+        PinError = "";
+        SuccessMessage = "";
+        try
+        {
+            var root = ResolveBackupRoot();
+            BackupOperationResult res;
+            if (path.EndsWith(".agbp", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(PortablePassphrase))
+                {
+                    PinError = "أدخل كلمة مرور النسخة المحمولة (.agbp) في الحقل أعلاه قبل الاستعادة.";
+                    State.ShowNotification(PinError, "warning");
+                    return;
+                }
+                res = BackupSvc.RestorePortableEncryptedBackup(path, root, PortablePassphrase, CurrentDbPath);
+                PortablePassphrase = "";
+            }
+            else
+            {
+                res = BackupSvc.RestoreDatabaseBackup(path, root, Security, CurrentDbPath);
+            }
+
+            if (res.Success)
+            {
+                Db.ChangeTracker.Clear();
+                LoadBackupInfo();
+                await LoadStorageCounts();
+                AuditSvc.LogEvent("BackupRestored", State.AdminGreetingName, State.CurrentRole, $"استعادة قاعدة البيانات من: {Path.GetFileName(path)}", "Warning");
+                AuditLogs = AuditSvc.GetRecentLogs(25);
+                SuccessMessage = res.Message;
+                State.ShowNotification(res.Message);
+            }
+            else
+            {
+                PinError = res.Message;
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void HandleSetTeamMemberPin()
+    {
+        if (!State.IsAdmin) return;
+        PinError = "";
+        SuccessMessage = "";
+        if (SelectedTeamMemberId == Guid.Empty)
+        {
+            PinError = "يرجى اختيار عضو الفريق أولاً.";
+            return;
+        }
+
+        var res = TeamAuth.SetMemberAccessPin(SelectedTeamMemberId, MemberNewPin, State.CurrentRole);
+        MemberNewPin = "";
+        if (res.Success)
+        {
+            AuditSvc.LogEvent("TeamPinUpdated", State.AdminGreetingName, State.CurrentRole, "تعيين رمز دخول مخصص لعضو فريق", "Warning");
+            AuditLogs = AuditSvc.GetRecentLogs(25);
+            SuccessMessage = res.Message;
+            State.ShowNotification(res.Message);
+        }
+        else
+        {
+            PinError = res.Message;
+        }
+    }
+
+    private void OptimizeDb()
+    {
+        if (!State.IsAdmin) return;
+        if (IsBusy) return;
+        IsBusy = true;
+        PinError = "";
+        SuccessMessage = "";
+        try
+        {
+            AgencyManager.Infrastructure.Data.SqliteDurabilityHelper.CheckpointWal(CurrentDbPath, truncate: true);
+            Db.Database.ExecuteSqlRaw("VACUUM;");
             LoadBackupInfo();
-            SuccessMessage = "تم إنشاء نسخة احتياطية جديدة بنجاح في مجلد backups.";
-            State.ShowNotification("تم أخذ نسخة احتياطية آمنة لقاعدة البيانات");
+            SuccessMessage = "تم ضغط وتحسين قاعدة البيانات وفحص WAL بنجاح.";
+            State.ShowNotification("تم ضغط وتحسين أداء قاعدة البيانات");
+        }
+        catch (Exception ex)
+        {
+            PinError = $"تعذر إكمال صيانة قاعدة البيانات: {ex.Message}";
+            State.ShowNotification(PinError, "error");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void SaveUpdateRepo()
+    {
+        if (!State.IsAdmin) return;
+        if (!GitHubAutoUpdateService.TryParseOwnerRepo(ModelGitHubRepo, out var owner, out var repo))
+        {
+            State.ShowNotification("صيغة المستودع غير صالحة — استخدم صيغة owner/repo مثل zaidwork/Qutb", "warning");
+            return;
+        }
+        State.Preferences.GitHubUpdateRepo = $"{owner}/{repo}";
+        ModelGitHubRepo = State.Preferences.GitHubUpdateRepo;
+        State.SavePreferences();
+        SuccessMessage = $"تم ربط مصدر التحديثات الذرّية بالمستودع: {ModelGitHubRepo}";
+        State.ShowNotification($"تم حفظ مستودع التحديثات: {ModelGitHubRepo}");
+    }
+
+    private async Task CheckUpdatesAsync()
+    {
+        if (IsCheckingUpdates) return;
+        IsCheckingUpdates = true;
+        StateHasChanged();
+        try
+        {
+            var repo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
+                ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
+                : State.Preferences.GitHubUpdateRepo;
+            LatestUpdateCheck = await UpdateSvc.CheckForUpdatesAsync(repo);
+            State.ShowNotification(LatestUpdateCheck.Message, LatestUpdateCheck.Ok ? (LatestUpdateCheck.UpdateAvailable ? "success" : "info") : "warning");
+        }
+        finally
+        {
+            IsCheckingUpdates = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ApplySettingsUpdateAsync()
+    {
+        if (LatestUpdateCheck == null || !LatestUpdateCheck.UpdateAvailable || IsApplyingSettingsUpdate) return;
+        IsApplyingSettingsUpdate = true;
+        SettingsUpdateProgress = new UpdateProgressInfo("بدء تنزيل وتجهيز التحديث...", 3, 0, LatestUpdateCheck.SizeBytes);
+        StateHasChanged();
+
+        try
+        {
+            var progress = new Progress<UpdateProgressInfo>(info =>
+            {
+                SettingsUpdateProgress = info;
+                _ = InvokeAsync(StateHasChanged);
+            });
+
+            var staged = await UpdateSvc.DownloadAndStageUpdateAsync(LatestUpdateCheck, progress: progress);
+            if (!staged.Success)
+            {
+                State.ShowNotification(staged.Message, "error");
+                return;
+            }
+
+            State.ShowNotification("تم التحقق بنجاح! جاري إعادة التشغيل وتطبيق الإصدار الجديد...", "success");
+            await Task.Delay(350);
+            var launched = UpdateSvc.LaunchStagedUpdaterAndExit(staged, () => ShutdownSvc.RequestShutdown());
+            if (!launched)
+            {
+                State.ShowNotification("تم إلغاء تشغيل المحدّث أو لم تُمنح صلاحية الكتابة. أعد المحاولة.", "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            State.ShowNotification($"تعذر تطبيق التحديث: {ex.Message}", "error");
+        }
+        finally
+        {
+            IsApplyingSettingsUpdate = false;
+            StateHasChanged();
         }
     }
 
