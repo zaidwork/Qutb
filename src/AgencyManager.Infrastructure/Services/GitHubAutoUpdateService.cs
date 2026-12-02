@@ -335,6 +335,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, apiUrl);
             req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+            req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
             using var resp = await _http.SendAsync(req, ct);
 
             if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)

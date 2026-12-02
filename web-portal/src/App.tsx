@@ -145,9 +145,30 @@ export function App() {
     const onOnline = () => setIsOffline(false);
     const onOffline = () => setIsOffline(true);
 
+    let swLastCheckAt = 0;
+    const triggerSwUpdateCheck = () => {
+      if (!('serviceWorker' in navigator)) return;
+      const now = Date.now();
+      if (now - swLastCheckAt < 60_000) return;
+      swLastCheckAt = now;
+      navigator.serviceWorker.getRegistration().then((reg) => {
+        if (!reg) return;
+        void reg.update().catch(() => undefined);
+      }).catch(() => undefined);
+    };
+
+    const onVisibilityForSw = () => {
+      if (document.visibilityState === 'visible') triggerSwUpdateCheck();
+    };
+    const onOnlineWithSw = () => {
+      onOnline();
+      triggerSwUpdateCheck();
+    };
+
     window.addEventListener('beforeinstallprompt', onInstallPrompt);
-    window.addEventListener('online', onOnline);
+    window.addEventListener('online', onOnlineWithSw);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibilityForSw);
 
     const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
     const isStandalone =
@@ -161,6 +182,7 @@ export function App() {
       navigator.serviceWorker.getRegistration().then((reg) => {
         if (!reg) return;
         if (reg.waiting) setSwUpdateReady(true);
+        void reg.update().catch(() => undefined);
         reg.addEventListener('updatefound', () => {
           const nw = reg.installing;
           if (!nw) return;
@@ -189,8 +211,9 @@ export function App() {
 
     return () => {
       window.removeEventListener('beforeinstallprompt', onInstallPrompt);
-      window.removeEventListener('online', onOnline);
+      window.removeEventListener('online', onOnlineWithSw);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibilityForSw);
       sub.subscription.unsubscribe();
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };

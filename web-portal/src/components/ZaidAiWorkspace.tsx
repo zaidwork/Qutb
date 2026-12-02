@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
   Brain,
   Check,
   Copy,
@@ -8,7 +9,6 @@ import {
   Layers,
   Pin,
   Plus,
-  Send,
   ShieldAlert,
   Sparkles,
   Square,
@@ -71,11 +71,31 @@ interface ZaidAiWorkspaceProps {
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
-const QUICK_PROMPTS = [
-  'أعطيني الملخص المالي والتنفيذي وحالة السيولة والشيكات اليوم',
-  'مين العملاء أصحاب الذمم المفتوحة وأولويات التحصيل؟',
-  'اعرض لي ضغط العمل للفريق والمهام المتأخرة حالياً',
-  'تذكّر أن الحد الأدنى لأي عقد جديد في الوكالة هو 3000 شيكل',
+const QUICK_PROMPTS: Array<{ icon: string; title: string; subtitle: string; prompt: string }> = [
+  {
+    icon: '📊',
+    title: 'ملخص اليوم والذمم',
+    subtitle: 'السيولة والعقود والتحصيل',
+    prompt: 'أعطيني الملخص المالي والتنفيذي وحالة السيولة والشيكات اليوم',
+  },
+  {
+    icon: '🏦',
+    title: 'الشيكات وأولويات التحصيل',
+    subtitle: 'العملاء المتأخرين والرصيد',
+    prompt: 'مين العملاء أصحاب الذمم المفتوحة وما الشيكات المستحقة وأولويات التحصيل؟',
+  },
+  {
+    icon: '⚡',
+    title: 'ضغط الفريق والمهام',
+    subtitle: 'المهام المتأخرة والتوزيع',
+    prompt: 'اعرض لي ضغط العمل للفريق والمهام المتأخرة حالياً',
+  },
+  {
+    icon: '🧠',
+    title: 'تحليل الربحية والسيولة',
+    subtitle: 'المصاريف والتوقعات 90 يوم',
+    prompt: 'حلّل ربحية العقود والمصاريف وتوقعات السيولة لـ 90 يوم',
+  },
 ];
 
 function safeParseList<T>(json: string): T[] {
@@ -535,74 +555,64 @@ function ZaidAiWorkspaceInner({
 
   return (
     <div className="zaid-shell">
-      {/* Apple Intelligence Frosted Top Bar */}
-      <div className="zaid-topbar glass-panel">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      {/* Slim Native iOS Apple Intelligence Top Bar (46px single-row) */}
+      <div className="zaid-topbar-slim glass-panel">
+        <button
+          type="button"
+          className="zaid-hdr-pill"
+          onClick={() => setDrawerOpen(true)}
+          title="السجل والذاكرة والتطويرات"
+        >
+          <History size={15} />
+          <span className="zaid-hdr-pill-text">السجل</span>
+          {memories.length > 0 && <span className="zaid-hdr-count">{memories.length}</span>}
+        </button>
+
+        <div className="zaid-hdr-center" title={healthLabel}>
           <div className="zaid-orb-mini" aria-hidden="true">
-            <Sparkles size={16} color="#fff" />
+            <Sparkles size={13} color="#fff" />
           </div>
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <strong style={{ fontSize: 15 }}>زيد AI التنفيذي</strong>
-              <span className={`badge ${healthOnline ? 'badge-green' : 'badge-amber'}`} style={{ fontSize: 10.5 }}>
-                {healthLabel}
-              </span>
-            </div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              ذاكرة وصلاحيات موحدة مع الديسكتوب ({memories.length} قاعدة)
-            </div>
-          </div>
+          <strong style={{ fontSize: 14 }}>زيد AI</strong>
+          <span
+            className={`zaid-status-dot ${healthOnline ? 'online' : healthOnline === false ? 'warn' : ''}`}
+            aria-label={healthLabel}
+          />
         </div>
 
-        <div className="zaid-topbar-controls">
-          <div className="segmented-apple zaid-verbosity-pill" role="group" aria-label="أسلوب الرد">
-            <button type="button" className={verbosity === 'concise' ? 'active' : ''} onClick={() => handleVerbosityChange('concise')}>
-              مختصر
-            </button>
-            <button type="button" className={verbosity === 'balanced' ? 'active' : ''} onClick={() => handleVerbosityChange('balanced')}>
-              متوازن
-            </button>
-            <button type="button" className={verbosity === 'detailed' ? 'active' : ''} onClick={() => handleVerbosityChange('detailed')}>
-              تفصيلي
-            </button>
-          </div>
-
-          <button type="button" className="btn-secondary" onClick={() => setDrawerOpen(true)} title="المحادثات والذاكرة">
-            <History size={15} />
-            <span>السجل والذاكرة</span>
-          </button>
-
-          <button type="button" className="btn-primary" onClick={handleNewThread} title="محادثة جديدة">
-            <Plus size={15} />
-            <span>جديد</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          className="zaid-hdr-new"
+          onClick={handleNewThread}
+          title="محادثة جديدة"
+          aria-label="محادثة جديدة"
+        >
+          <Plus size={17} />
+        </button>
       </div>
 
-      {/* Main Chat Stream */}
-      <div className="zaid-stream glass-panel">
+      {/* Seamless Edge-to-Edge Chat Stream */}
+      <div className="zaid-stream">
         {activeMessages.length === 0 && !isThinking ? (
           <div className="zaid-hero">
             <div className="zaid-aurora-orb" aria-hidden="true">
-              <Sparkles size={30} color="#fff" />
+              <Sparkles size={22} color="#fff" />
             </div>
-            <h2 style={{ margin: '10px 0 6px', fontSize: 21, fontWeight: 900 }}>
-              يعطيك العافية يا {profile.full_name}
-            </h2>
-            <p style={{ margin: '0 0 14px', color: 'var(--text-muted)', fontSize: 13.5, maxWidth: 460 }}>
-              أنا معك على الهاتف بنفس ذاكرة الديسكتوب وصلاحيات النظام الكاملة — من إضافة العقود والشيكات وتحصيلها، حتى تحليل الصور وتذكّر قواعد الشغل.
-            </p>
+            <h2 className="zaid-hero-title">أهلاً يا {profile.full_name}</h2>
+            <p className="zaid-hero-sub">نفس ذاكرة الديسكتوب وصلاحياته الكاملة</p>
 
-            <div className="chips-scroll" style={{ justifyContent: 'center', width: '100%' }}>
+            <div className="zaid-quick-grid">
               {QUICK_PROMPTS.map((qp) => (
                 <button
-                  key={qp}
+                  key={qp.title}
                   type="button"
-                  className="zaid-prompt-chip"
-                  onClick={() => void handleSend(qp)}
+                  className="zaid-quick-card"
+                  onClick={() => void handleSend(qp.prompt)}
                 >
-                  <Sparkles size={13} />
-                  <span>{qp}</span>
+                  <div className="zaid-quick-title">
+                    <span>{qp.icon}</span>
+                    <span>{qp.title}</span>
+                  </div>
+                  <div className="zaid-quick-sub">{qp.subtitle}</div>
                 </button>
               ))}
             </div>
@@ -741,8 +751,8 @@ function ZaidAiWorkspaceInner({
         )}
       </div>
 
-      {/* Floating Apple Liquid-Glass Composer */}
-      <div className="zaid-composer-dock glass-panel">
+      {/* Unified Native Frosted Capsule Composer */}
+      <div className="zaid-composer-wrap">
         {pendingImages.length > 0 && (
           <div className="zaid-pending-imgs">
             {pendingImages.map((img, idx) => (
@@ -760,7 +770,7 @@ function ZaidAiWorkspaceInner({
           </div>
         )}
 
-        <div className="zaid-composer-row">
+        <div className="zaid-composer-capsule">
           <input
             ref={fileInputRef}
             type="file"
@@ -771,18 +781,19 @@ function ZaidAiWorkspaceInner({
           />
           <button
             type="button"
-            className="btn-secondary zaid-attach-btn"
+            className="zaid-attach-btn"
             onClick={() => fileInputRef.current?.click()}
             disabled={isThinking}
             title="إرفاق صور أو شيكات للتحليل"
+            aria-label="إرفاق صورة"
           >
-            <ImagePlus size={18} />
+            <ImagePlus size={19} />
           </button>
 
           <textarea
-            className="apple-textarea zaid-composer-input"
+            className="zaid-composer-input"
             rows={1}
-            placeholder="اطلب من زيد أي معاملة، تحليل، شيك، أو تفضيل..."
+            placeholder="اسأل زيد أو اطلب أي معاملة..."
             value={promptInput}
             onChange={(e) => setPromptInput(e.target.value)}
             onKeyDown={(e) => {
@@ -794,8 +805,8 @@ function ZaidAiWorkspaceInner({
           />
 
           {isThinking ? (
-            <button type="button" className="zaid-send-btn stop" onClick={handleStop} title="إيقاف">
-              <Square size={16} fill="currentColor" />
+            <button type="button" className="zaid-send-btn stop" onClick={handleStop} title="إيقاف" aria-label="إيقاف">
+              <Square size={14} fill="currentColor" />
             </button>
           ) : (
             <button
@@ -804,21 +815,37 @@ function ZaidAiWorkspaceInner({
               disabled={!promptInput.trim() && pendingImages.length === 0}
               onClick={() => void handleSend()}
               title="إرسال"
+              aria-label="إرسال"
             >
-              <Send size={17} />
+              <ArrowUp size={18} strokeWidth={2.5} />
             </button>
           )}
         </div>
       </div>
 
-      {/* Apple Bottom Sheet / Drawer for Threads, Unified Memory & Evolutions */}
+      {/* Apple Bottom Sheet / Drawer for Threads, Unified Memory, Verbosity & Evolutions */}
       {drawerOpen && (
         <div className="modal-backdrop" onClick={() => setDrawerOpen(false)}>
           <div className="modal-card zaid-drawer-sheet" onClick={(e) => e.stopPropagation()}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-              <strong style={{ fontSize: 16 }}>ذاكرة وسجل زيد الموحد</strong>
-              <button type="button" className="btn-secondary" onClick={() => setDrawerOpen(false)}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <div>
+                <strong style={{ fontSize: 15.5 }}>سجل وذاكرة زيد الموحد</strong>
+                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{healthLabel}</div>
+              </div>
+              <button type="button" className="btn-secondary" style={{ minHeight: 34, padding: '6px 10px' }} onClick={() => setDrawerOpen(false)}>
                 <X size={15} />
+              </button>
+            </div>
+
+            <div className="segmented-apple full-width" style={{ marginBottom: 10 }} role="group" aria-label="أسلوب الرد">
+              <button type="button" className={verbosity === 'concise' ? 'active' : ''} onClick={() => handleVerbosityChange('concise')}>
+                رد مختصر
+              </button>
+              <button type="button" className={verbosity === 'balanced' ? 'active' : ''} onClick={() => handleVerbosityChange('balanced')}>
+                رد متوازن
+              </button>
+              <button type="button" className={verbosity === 'detailed' ? 'active' : ''} onClick={() => handleVerbosityChange('detailed')}>
+                رد تفصيلي
               </button>
             </div>
 

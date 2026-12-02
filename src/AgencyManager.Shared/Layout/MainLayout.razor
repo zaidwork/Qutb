@@ -1227,6 +1227,7 @@ else
     private UpdateProgressInfo? UpdateProgress;
     private string? UpdateError;
     private bool _updateCheckedThisSession = false;
+    private string? _autoPromptedUpdateVersion;
 
     private void RecoverFromErrorBoundary() => _errorBoundary?.Recover();
 
@@ -1302,8 +1303,10 @@ else
             var isSkipped = !result.IsMandatory &&
                             !string.IsNullOrWhiteSpace(State.Preferences.SkippedUpdateVersion) &&
                             string.Equals(State.Preferences.SkippedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase);
-            if (!isSkipped && !PinService.IsLocked)
+            var alreadyPrompted = string.Equals(_autoPromptedUpdateVersion, result.LatestVersion, StringComparison.OrdinalIgnoreCase);
+            if (!isSkipped && !alreadyPrompted && !PinService.IsLocked)
             {
+                _autoPromptedUpdateVersion = result.LatestVersion;
                 ShowUpdateModal = true;
             }
             StateHasChanged();
@@ -1324,9 +1327,16 @@ else
             {
                 await Task.Delay(1200);
                 if (_disposed) return;
-                await UpdateSvc.CheckForUpdatesAsync(repo);
+                var res = await UpdateSvc.CheckForUpdatesAsync(repo);
+                if (!res.Ok)
+                {
+                    _updateCheckedThisSession = false;
+                }
             }
-            catch { }
+            catch
+            {
+                _updateCheckedThisSession = false;
+            }
         });
     }
 
@@ -1493,6 +1503,15 @@ else
                                 var syncDb = syncScope.ServiceProvider.GetRequiredService<AppDbContext>();
                                 await CloudSvc.SyncWithCloudAsync(syncDb);
                             }
+                        }
+
+                        // فحص دوري تلقائي للتحديثات كل ~10 دقائق أثناء عمل التطبيق دون الحاجة لإعادة التشغيل
+                        if (tick % 100 == 0 && State.Preferences.AutoCheckUpdatesOnStartup && State.IsAdmin && !PinService.IsLocked)
+                        {
+                            var updateRepo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
+                                ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
+                                : State.Preferences.GitHubUpdateRepo;
+                            await UpdateSvc.CheckForUpdatesAsync(updateRepo, ct: token);
                         }
                     }
                     catch { /* تخطي الخطأ العابر دون قتل حلقة المراقبة */ }

@@ -955,42 +955,93 @@ table.glass-table th {
 .zaid-shell {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  min-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 190px);
+  gap: 8px;
+  height: calc(100dvh - 180px);
+  min-height: 520px;
 }
 
-.zaid-topbar {
+.zaid-topbar-slim {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: 22px;
-}
-
-.zaid-topbar-controls {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  height: 46px;
+  padding: 5px 8px;
+  border-radius: 18px;
+  flex-shrink: 0;
 }
 
-.zaid-verbosity-pill button {
-  padding: 6px 10px;
-  font-size: 12px;
+.zaid-hdr-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.8);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.zaid-hdr-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--primary-blue);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.zaid-hdr-center {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zaid-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #94a3b8;
+}
+
+.zaid-status-dot.online {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+
+.zaid-status-dot.warn {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+
+.zaid-hdr-new {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: none;
+  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
 }
 
 .zaid-orb-mini {
-  width: 34px;
-  height: 34px;
-  border-radius: 12px;
+  width: 26px;
+  height: 26px;
+  border-radius: 9px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   background: linear-gradient(135deg, #2563eb, #7c3aed, #ec4899);
-  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.3);
+  box-shadow: 0 4px 10px rgba(99, 102, 241, 0.28);
 }
 
 .zaid-orb-mini.pulsing {
@@ -1001,14 +1052,14 @@ table.glass-table th {
 }
 
 .zaid-aurora-orb {
-  width: 72px;
-  height: 72px;
+  width: 48px;
+  height: 48px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: conic-gradient(from 180deg at 50% 50%, #2563eb, #8b5cf6, #ec4899, #06b6d4, #2563eb);
-  box-shadow: 0 18px 42px rgba(99, 102, 241, 0.32), inset 0 2px 8px rgba(255, 255, 255, 0.65);
+  box-shadow: 0 14px 30px rgba(99, 102, 241, 0.28), inset 0 2px 6px rgba(255, 255, 255, 0.65);
   animation: zaidFloat 4s ease-in-out infinite;
 }
 
@@ -1019,7 +1070,7 @@ table.glass-table th {
 
 @keyframes zaidFloat {
   0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-5px); }
+  50% { transform: translateY(-4px); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1031,44 +1082,84 @@ table.glass-table th {
 
 .zaid-stream {
   flex: 1;
-  min-height: 360px;
-  max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 340px);
+  min-height: 0;
   overflow-y: auto;
-  padding: 16px;
-  border-radius: 24px;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px;
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.75);
   display: flex;
   flex-direction: column;
 }
 
 .zaid-hero {
   margin: auto;
+  width: 100%;
   text-align: center;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 20px 8px;
+  padding: 8px 4px;
 }
 
-.zaid-prompt-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(37, 99, 235, 0.22);
-  background: rgba(255, 255, 255, 0.85);
-  color: var(--text-primary);
+.zaid-hero-title {
+  margin: 10px 0 3px;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.zaid-hero-sub {
+  margin: 0 0 14px;
+  color: var(--text-muted);
   font-size: 12.5px;
-  font-weight: 700;
+}
+
+.zaid-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+  max-width: 440px;
+}
+
+.zaid-quick-card {
+  padding: 11px 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+  text-align: right;
   cursor: pointer;
-  white-space: nowrap;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: transform 0.16s ease;
+}
+
+.zaid-quick-card:active {
+  transform: scale(0.97);
+}
+
+.zaid-quick-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.zaid-quick-sub {
+  font-size: 11px;
+  color: var(--text-muted);
 }
 
 .zaid-messages-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .zaid-msg-row {
@@ -1085,23 +1176,23 @@ table.glass-table th {
 }
 
 .zaid-msg-user {
-  max-width: min(85%, 640px);
-  padding: 12px 16px;
-  border-radius: 22px 22px 6px 22px;
+  max-width: min(82%, 580px);
+  padding: 9px 14px;
+  border-radius: 20px 20px 6px 20px;
   background: linear-gradient(135deg, #2563eb, #1d4ed8);
   color: #fff;
-  font-size: 14px;
-  box-shadow: 0 10px 24px rgba(29, 78, 216, 0.22);
+  font-size: 13.8px;
+  box-shadow: 0 8px 20px rgba(29, 78, 216, 0.2);
 }
 
 .zaid-msg-ai {
   width: 100%;
-  max-width: min(94%, 760px);
-  padding: 14px 16px;
-  border-radius: 22px 22px 22px 6px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.96);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.06);
+  max-width: min(96%, 740px);
+  padding: 12px 14px;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.05);
 }
 
 .zaid-msg-ai-head {
@@ -1195,41 +1286,58 @@ table.glass-table th {
   text-align: end;
 }
 
-.zaid-composer-dock {
-  padding: 10px 12px;
-  border-radius: 22px;
+.zaid-composer-wrap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
-.zaid-composer-row {
+.zaid-composer-capsule {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 26px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
 }
 
 .zaid-composer-input {
   flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
   resize: none;
-  min-height: 44px;
-  max-height: 140px;
-  line-height: 1.5;
+  font-family: inherit;
+  font-size: 16px;
+  color: var(--text-primary);
+  min-height: 36px;
+  max-height: 104px;
+  padding: 6px 6px;
+  line-height: 1.45;
 }
 
 .zaid-attach-btn {
-  min-width: 44px;
-  min-height: 44px;
-  padding: 0;
-  border-radius: 14px;
+  width: 36px;
+  height: 36px;
+  border: none;
+  background: rgba(15, 23, 42, 0.05);
+  color: var(--text-secondary);
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
 }
 
 .zaid-send-btn {
-  min-width: 44px;
-  min-height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 999px;
   border: none;
   background: linear-gradient(135deg, #2563eb, #4f46e5);
@@ -1237,8 +1345,9 @@ table.glass-table th {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
-  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.28);
+  box-shadow: 0 6px 14px rgba(37, 99, 235, 0.28);
 }
 
 .zaid-send-btn:disabled {
@@ -1431,19 +1540,23 @@ table.glass-table th {
   color: #1d4ed8;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 860px) {
   .zaid-shell {
-    min-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 165px);
-  }
-  .zaid-topbar {
-    padding: 10px 12px;
+    height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 150px);
+    min-height: 420px;
+    gap: 6px;
   }
   .zaid-stream {
-    padding: 12px;
-    max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 315px);
+    background: transparent;
+    border: none;
+    padding: 6px 2px;
+    border-radius: 0;
   }
-  .zaid-msg-user,
+  .zaid-msg-user {
+    max-width: 84%;
+  }
   .zaid-msg-ai {
     max-width: 100%;
+    padding: 11px 13px;
   }
 }
