@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   FolderKanban,
   KeyRound,
   MessageCircle,
   ShieldCheck,
+  Sparkles,
   UserPlus,
   Wallet,
   Check,
@@ -70,12 +71,16 @@ import type {
   TeamMemberRow,
 } from '../types/portal';
 
+const ZaidAiWorkspace = lazy(() =>
+  import('./ZaidAiWorkspace').then((m) => ({ default: m.ZaidAiWorkspace }))
+);
+
 interface AdminWorkspaceProps {
   profile: Profile;
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
-type AdminTab = 'overview' | 'directory' | 'projects' | 'expenses' | 'advances' | 'accounts' | 'chat';
+type AdminTab = 'overview' | 'zaid' | 'directory' | 'projects' | 'expenses' | 'advances' | 'accounts' | 'chat';
 
 export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
   const tabStorageKey = `vp_admin_tab_${profile.id}`;
@@ -222,6 +227,8 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'company_expenses' }, () => refresher.trigger())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'subscription_items' }, () => refresher.trigger())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'lead_proposals' }, () => refresher.trigger())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'agency_custom_extensions' }, () => refresher.trigger())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'entity_custom_values' }, () => refresher.trigger())
       .subscribe();
 
     const unsubSync = subscribeOnlineVisibility(() => refresher.trigger());
@@ -559,6 +566,16 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
           <BarChart3 size={15} />
           <span>نظرة عامة</span>
         </button>
+        {profile.role === 'admin' && profile.is_active && (
+          <button
+            type="button"
+            className={`nav-pill-btn nav-pill-ai ${tab === 'zaid' ? 'active' : ''}`}
+            onClick={() => setTab('zaid')}
+          >
+            <Sparkles size={15} />
+            <span>زيد AI</span>
+          </button>
+        )}
         <button type="button" className={`nav-pill-btn ${tab === 'directory' ? 'active' : ''}`} onClick={() => setTab('directory')}>
           <Users size={15} />
           <span>العملاء والفريق ({clients.length + members.length})</span>
@@ -585,7 +602,7 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
         </button>
       </div>
 
-      {/* تقسيمات فرعية سلسة للهاتف داخل قسم المالية (مصاريف / سلف) وقسم الأفراد (العملاء والفريق / الحسابات) */}
+      {/* تقسيمات فرعية سلسة للهاتف داخل قسم المالية (مصاريف / سلف) وقسم الإدارة (العملاء والفريق / الحسابات / المراسلة) */}
       {(tab === 'expenses' || tab === 'advances') && (
         <div className="mobile-section-switcher">
           <div className="segmented-apple full-width">
@@ -601,19 +618,53 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
         </div>
       )}
 
-      {(tab === 'directory' || tab === 'accounts') && (
+      {(tab === 'directory' || tab === 'accounts' || tab === 'chat') && (
         <div className="mobile-section-switcher">
           <div className="segmented-apple full-width">
             <button type="button" className={tab === 'directory' ? 'active' : ''} onClick={() => setTab('directory')}>
               <Users size={14} />
-              <span>العملاء والفريق ({clients.length + members.length})</span>
+              <span>الفريق والعملاء</span>
             </button>
             <button type="button" className={tab === 'accounts' ? 'active' : ''} onClick={() => setTab('accounts')}>
               <UserPlus size={14} />
-              <span>الحسابات والصلاحيات</span>
+              <span>الحسابات</span>
+            </button>
+            <button type="button" className={tab === 'chat' ? 'active' : ''} onClick={() => setTab('chat')}>
+              <MessageCircle size={14} />
+              <span>المراسلة</span>
             </button>
           </div>
         </div>
+      )}
+
+      {tab === 'zaid' && profile.role === 'admin' && profile.is_active && (
+        <Suspense
+          fallback={
+            <div className="glass-panel card-pad" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+              جاري تشغيل عقل زيد التنفيذي...
+            </div>
+          }
+        >
+          <ZaidAiWorkspace
+            profile={profile}
+            clients={clients}
+            members={members}
+            contracts={contracts}
+            tasks={tasks}
+            payments={payments}
+            checks={checks}
+            expenses={expenses}
+            subscriptions={subscriptions}
+            advances={advances}
+            leads={leads}
+            profiles={profiles}
+            extensions={extensions}
+            customValues={customValues}
+            onReloadAll={loadAll}
+            onNavigateTab={(target) => setTab((target as AdminTab) || 'overview')}
+            onNotify={onNotify}
+          />
+        </Suspense>
       )}
 
       {tab === 'chat' && <ChatCenter profile={profile} onNotify={onNotify} />}
@@ -1657,7 +1708,7 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
         </div>
       )}
 
-      {/* شريط التنقل السفلي العائم بأسلوب iOS للهواتف (يغطي كافة الأقسام الـ 7 بـ 5 تبويبات رئيسية + تقسيمات فرعية) */}
+      {/* شريط التنقل السفلي العائم بأسلوب iOS + زر Apple Intelligence زيد AI المتوهج بالمنتصف */}
       <nav className="mobile-bottom-dock" aria-label="التنقل السريع للأدمن">
         <button type="button" className={`dock-item ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
           <BarChart3 size={20} />
@@ -1667,6 +1718,18 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
           <FolderKanban size={20} />
           <span>المشاريع</span>
         </button>
+        {profile.role === 'admin' && profile.is_active && (
+          <button
+            type="button"
+            className={`dock-item dock-item-ai ${tab === 'zaid' ? 'active' : ''}`}
+            onClick={() => setTab('zaid')}
+          >
+            <span className="dock-ai-orb">
+              <Sparkles size={19} color="#fff" />
+            </span>
+            <span>زيد AI</span>
+          </button>
+        )}
         <button
           type="button"
           className={`dock-item ${tab === 'expenses' || tab === 'advances' ? 'active' : ''}`}
@@ -1678,15 +1741,11 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
         </button>
         <button
           type="button"
-          className={`dock-item ${tab === 'directory' || tab === 'accounts' ? 'active' : ''}`}
-          onClick={() => setTab(tab === 'directory' ? 'accounts' : 'directory')}
+          className={`dock-item ${tab === 'directory' || tab === 'accounts' || tab === 'chat' ? 'active' : ''}`}
+          onClick={() => setTab(tab === 'directory' ? 'accounts' : tab === 'accounts' ? 'chat' : 'directory')}
         >
           <Users size={20} />
-          <span>الأفراد</span>
-        </button>
-        <button type="button" className={`dock-item ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
-          <MessageCircle size={20} />
-          <span>المراسلة</span>
+          <span>الإدارة</span>
         </button>
       </nav>
     </div>

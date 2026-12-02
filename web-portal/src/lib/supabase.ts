@@ -37,3 +37,39 @@ export async function invokeAdminManageUsers<T = Record<string, unknown>>(
   const json = await res.json();
   return json as { ok: boolean; message?: string } & T;
 }
+
+export async function invokeZaidAiProxy<T = Record<string, unknown>>(
+  body: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; message?: string; needs_secret_config?: boolean } & T> {
+  const { data: sessionData } = await supabase.auth.getSession();
+  const token = sessionData.session?.access_token;
+  if (!token) {
+    return { ok: false, message: 'الجلسة غير نشطة، يرجى تسجيل الدخول أولاً.' } as {
+      ok: boolean;
+      message?: string;
+      needs_secret_config?: boolean;
+    } & T;
+  }
+
+  const res = await fetch(`${supabaseUrl}/functions/v1/zaid-ai-proxy`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: supabaseAnonKey,
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(body),
+    signal,
+  });
+
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as { ok: boolean; message?: string; needs_secret_config?: boolean } & T;
+  } catch {
+    return {
+      ok: false,
+      message: text || `HTTP ${res.status}`,
+    } as { ok: boolean; message?: string; needs_secret_config?: boolean } & T;
+  }
+}

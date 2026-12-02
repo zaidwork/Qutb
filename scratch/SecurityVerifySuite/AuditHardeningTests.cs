@@ -510,17 +510,29 @@ public static class AuditHardeningTests
                     "D06 ZaidAiService.IsAllowedLocalEndpoint blocks non-loopback HTTP and private-network SSRF targets",
                     $"remoteHttpBlocked={blocksRemoteHttp}, privateBlocked={blocksPrivateIp}, loopbackOk={allowsLoopbackHttp}");
 
-                // D07 & D08: Version 3.1.0 & official portal URL + Fail-Closed AppState verification
+                // D07 & D08: Version 3.2.0 & official portal URL + Fail-Closed AppState verification
                 var rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
                 var appStateSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Services", "AppState.cs"));
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.1.0" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.0" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.1.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.2.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
+
+                // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
+                using var cloudSvc = new SupabaseCloudService(sec, new SecurityStorageOptions { PrimaryDirectory = pDir });
+                var rejectedDisallowedTable = !cloudSvc.TryDeleteCloudRowAsync("profiles", Guid.NewGuid()).GetAwaiter().GetResult() &&
+                                              !cloudSvc.TryDeleteCloudRowAsync("vault_credentials", Guid.NewGuid()).GetAwaiter().GetResult();
+                var cloudSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Infrastructure", "Services", "SupabaseCloudService.cs"));
+                var hasZaidSync = cloudSrc.Contains("\"zaid_memories\"") &&
+                                  cloudSrc.Contains("\"zaid_chat_messages\"") &&
+                                  cloudSrc.Contains("TryDeleteCloudZaidThreadAsync");
+                assert(rejectedDisallowedTable && hasZaidSync,
+                    "D09 SupabaseCloudService enforces table allowlist on TryDeleteCloudRowAsync and includes bidirectional Zaid memory/thread sync",
+                    $"rejected={rejectedDisallowedTable}, hasZaidSync={hasZaidSync}");
             }
         }
         finally

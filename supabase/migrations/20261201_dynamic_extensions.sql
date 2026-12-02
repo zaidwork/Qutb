@@ -41,13 +41,16 @@ create unique index if not exists ix_entity_custom_values_entity_field
 alter table public.agency_custom_extensions enable row level security;
 alter table public.entity_custom_values enable row level security;
 
+revoke all on table public.agency_custom_extensions from anon;
+revoke all on table public.entity_custom_values from anon;
+
 drop policy if exists "admin_full_agency_custom_extensions" on public.agency_custom_extensions;
 create policy "admin_full_agency_custom_extensions"
   on public.agency_custom_extensions
   for all
   to authenticated
-  using (exists (select 1 from public.profiles p where p.id = auth.uid() and p.role = 'admin' and p.is_active = true))
-  with check (exists (select 1 from public.profiles p where p.id = auth.uid() and p.role = 'admin' and p.is_active = true));
+  using ((select private.is_admin()))
+  with check ((select private.is_admin()));
 
 drop policy if exists "team_read_safe_extensions" on public.agency_custom_extensions;
 create policy "team_read_safe_extensions"
@@ -56,7 +59,7 @@ create policy "team_read_safe_extensions"
   to authenticated
   using (
     extension_type in ('CustomRole', 'CustomField', 'ClientField', 'MemberRoleMap', 'UiOverride', 'ThemePreset')
-    and exists (select 1 from public.profiles p where p.id = auth.uid() and p.is_active = true)
+    and exists (select 1 from public.profiles p where p.id = (select auth.uid()) and p.is_active = true)
   );
 
 drop policy if exists "admin_full_entity_custom_values" on public.entity_custom_values;
@@ -64,5 +67,5 @@ create policy "admin_full_entity_custom_values"
   on public.entity_custom_values
   for all
   to authenticated
-  using (exists (select 1 from public.profiles p where p.id = auth.uid() and p.role = 'admin' and p.is_active = true))
-  with check (exists (select 1 from public.profiles p where p.id = auth.uid() and p.role = 'admin' and p.is_active = true));
+  using ((select private.is_admin()))
+  with check ((select private.is_admin()));

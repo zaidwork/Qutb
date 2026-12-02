@@ -251,3 +251,61 @@ export interface PublicContractTrackingResult {
     client_approved: boolean;
   }>;
 }
+
+export type ZaidMemoryCategory = 'preference' | 'client_note' | 'workflow' | 'fact' | 'correction';
+export type ZaidVerbosity = 'concise' | 'balanced' | 'detailed';
+
+export interface ZaidMemoryRow {
+  id: string;
+  category: ZaidMemoryCategory;
+  key: string;
+  content: string;
+  importance: number;
+  usage_count: number;
+  created_at: string;
+  last_used_at: string;
+  updated_at?: string;
+}
+
+export interface ZaidPendingAction {
+  actionId: string;
+  toolName: string;
+  titleArabic: string;
+  summaryArabic: string;
+  dangerLevel: 'warning' | 'danger';
+  argumentsJson: string;
+  status: 'pending' | 'executed' | 'cancelled';
+}
+
+export interface ZaidChatMessageRow {
+  id: string;
+  thread_id: string;
+  thread_title: string;
+  is_pinned: boolean;
+  role: 'user' | 'assistant';
+  ack_phrase: string;
+  content: string;
+  provider_used: string;
+  model_used: string;
+  image_previews_json: string;
+  action_logs_json: string;
+  pending_confirmations_json: string;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ZaidThreadSummary {
+  threadId: string;
+  title: string;
+  isPinned: boolean;
+  lastMessageAt: string;
+  messageCount: number;
+  preview: string;
+}
+
+export interface ZaidImageAttachment {
+  fileName: string;
+  contentType: string;
+  dataUrl: string;
+  sizeBytes: number;
+}

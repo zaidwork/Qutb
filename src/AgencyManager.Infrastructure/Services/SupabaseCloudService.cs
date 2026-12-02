@@ -761,6 +761,45 @@ public class SupabaseCloudService : IDisposable
         return pushed;
     }
 
+    private static readonly HashSet<string> DeletableCloudTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "zaid_memories",
+        "zaid_chat_messages",
+        "agency_custom_extensions",
+        "entity_custom_values"
+    };
+
+    public async Task<bool> TryDeleteCloudRowAsync(string tableName, Guid id)
+    {
+        if (!DeletableCloudTables.Contains(tableName)) return false;
+        if (id == Guid.Empty || !IsConnected || string.IsNullOrWhiteSpace(_accessToken)) return false;
+        try
+        {
+            using var req = CreateRestRequest(HttpMethod.Delete, $"{tableName}?id=eq.{id:D}", _accessToken);
+            using var resp = await _http.SendAsync(req);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public async Task<bool> TryDeleteCloudZaidThreadAsync(Guid threadId)
+    {
+        if (!IsConnected || string.IsNullOrWhiteSpace(_accessToken)) return false;
+        try
+        {
+            using var req = CreateRestRequest(HttpMethod.Delete, $"zaid_chat_messages?thread_id=eq.{threadId:D}", _accessToken);
+            using var resp = await _http.SendAsync(req);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task<int> TryUpsertOptionalTableIfChangedAsync<T>(string tableName, object stablePayload, List<T> upsertRows, string conflictColumn = "id")
     {
         try
@@ -1392,6 +1431,239 @@ public class SupabaseCloudService : IDisposable
             var subPlan = ReconcileSubscriptions(db, cloudSubs, lastSyncUtc);
             pulled += expPlan.PulledCount + subPlan.PulledCount;
 
+            // 1ب. سحب ذاكرة زيد الموحدة والمحادثات والتطويرات الحية المنشأة من البوابة/الموبايل (اختياري وآمن)
+            try
+            {
+                var cloudMemories = await GetTableAsync<JsonElement>("zaid_memories?select=*");
+                if (cloudMemories.Count > 0)
+                {
+                    var localMemories = await db.ZaidMemoryItems.ToListAsync();
+                    var memById = localMemories.ToDictionary(m => m.Id);
+                    var memByKey = new Dictionary<string, ZaidMemoryItem>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var m in localMemories)
+                    {
+                        if (!string.IsNullOrWhiteSpace(m.Key) && !memByKey.ContainsKey(m.Key))
+                            memByKey[m.Key] = m;
+                    }
+
+                    var allowedCats = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        "preference", "client_note", "workflow", "fact", "correction"
+                    };
+
+                    foreach (var cm in cloudMemories)
+                    {
+                        if (!cm.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var mid)) continue;
+                        var key = GetStringSafe(cm, "key").Trim();
+                        var content = GetStringSafe(cm, "content").Trim();
+                        if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(content)) continue;
+
+                        var rawCat = GetStringSafe(cm, "category").Trim().ToLowerInvariant();
+                        var safeCat = allowedCats.Contains(rawCat) ? rawCat : "preference";
+                        var imp = Math.Clamp(GetIntSafe(cm, "importance", 3), 1, 5);
+                        var usage = Math.Max(1, GetIntSafe(cm, "usage_count", 1));
+                        var createdUtc = cm.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var cadt)
+                            ? cadt.ToUniversalTime() : DateTime.UtcNow;
+                        var lastUsedUtc = cm.TryGetProperty("last_used_at", out var lua) && lua.ValueKind == JsonValueKind.String && lua.TryGetDateTime(out var ludt)
+                            ? ludt.ToUniversalTime() : DateTime.UtcNow;
+                        var cloudUpdated = cm.TryGetProperty("updated_at", out var ua) && ua.ValueKind == JsonValueKind.String && ua.TryGetDateTime(out var uadt)
+                            ? uadt.ToUniversalTime() : lastUsedUtc;
+
+                        var match = memById.TryGetValue(mid, out var byId)
+                            ? byId
+                            : (memByKey.TryGetValue(key, out var byKey) ? byKey : null);
+
+                        if (match == null)
+                        {
+                            var addedMem = new ZaidMemoryItem
+                            {
+                                Id = mid,
+                                Category = safeCat,
+                                Key = key,
+                                Content = content,
+                                Importance = imp,
+                                UsageCount = usage,
+                                CreatedAtUtc = createdUtc,
+                                LastUsedAtUtc = lastUsedUtc
+                            };
+                            db.ZaidMemoryItems.Add(addedMem);
+                            memById[mid] = addedMem;
+                            memByKey[key] = addedMem;
+                            pulled++;
+                        }
+                        else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdated))
+                        {
+                            bool changed = false;
+                            if (match.Category != safeCat) { match.Category = safeCat; changed = true; }
+                            if (match.Content != content) { match.Content = content; changed = true; }
+                            var mergedImp = Math.Max(match.Importance, imp);
+                            if (match.Importance != mergedImp) { match.Importance = mergedImp; changed = true; }
+                            var mergedUsage = Math.Max(match.UsageCount, usage);
+                            if (match.UsageCount != mergedUsage) { match.UsageCount = mergedUsage; changed = true; }
+                            if (lastUsedUtc > match.LastUsedAtUtc) { match.LastUsedAtUtc = lastUsedUtc; changed = true; }
+                            if (changed) pulled++;
+                        }
+                    }
+                }
+            }
+            catch { /* الجدول غير مفعّل بعد على السحابة */ }
+
+            try
+            {
+                var cloudZaidMsgs = await GetTableAsync<JsonElement>("zaid_chat_messages?select=*&order=created_at.desc&limit=200");
+                if (cloudZaidMsgs.Count > 0)
+                {
+                    var localZaidMsgs = await db.ZaidChatMessages.ToDictionaryAsync(m => m.Id);
+                    foreach (var czm in cloudZaidMsgs)
+                    {
+                        if (!czm.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var msgId)) continue;
+                        var role = GetStringSafe(czm, "role").Trim().ToLowerInvariant();
+                        if (role is not ("user" or "assistant")) continue;
+
+                        var threadId = czm.TryGetProperty("thread_id", out var tidEl) && tidEl.ValueKind == JsonValueKind.String && Guid.TryParse(tidEl.GetString(), out var parsedTid)
+                            ? parsedTid : Guid.Empty;
+                        var threadTitle = GetStringSafe(czm, "thread_title");
+                        var isPinned = czm.TryGetProperty("is_pinned", out var ipEl) && ipEl.ValueKind == JsonValueKind.True;
+                        var pendingJson = GetStringSafe(czm, "pending_confirmations_json");
+                        if (string.IsNullOrWhiteSpace(pendingJson)) pendingJson = "[]";
+                        var cloudUpdated = czm.TryGetProperty("updated_at", out var ua) && ua.ValueKind == JsonValueKind.String && ua.TryGetDateTime(out var uadt)
+                            ? uadt.ToUniversalTime() : DateTime.MinValue;
+
+                        if (!localZaidMsgs.TryGetValue(msgId, out var lzm))
+                        {
+                            var imgJson = GetStringSafe(czm, "image_previews_json");
+                            var actJson = GetStringSafe(czm, "action_logs_json");
+                            var createdUtc = czm.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var cadt)
+                                ? cadt.ToUniversalTime() : DateTime.UtcNow;
+                            var addedMsg = new ZaidChatMessage
+                            {
+                                Id = msgId,
+                                ThreadId = threadId,
+                                ThreadTitle = threadTitle,
+                                IsPinned = isPinned,
+                                Role = role,
+                                AckPhrase = GetStringSafe(czm, "ack_phrase"),
+                                Content = GetStringSafe(czm, "content"),
+                                ProviderUsed = GetStringSafe(czm, "provider_used"),
+                                ModelUsed = GetStringSafe(czm, "model_used"),
+                                ImagePreviewsJson = string.IsNullOrWhiteSpace(imgJson) ? "[]" : imgJson,
+                                ActionLogsJson = string.IsNullOrWhiteSpace(actJson) ? "[]" : actJson,
+                                PendingConfirmationsJson = pendingJson,
+                                CreatedAtUtc = createdUtc
+                            };
+                            db.ZaidChatMessages.Add(addedMsg);
+                            localZaidMsgs[msgId] = addedMsg;
+                            pulled++;
+                        }
+                        else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdated))
+                        {
+                            bool changed = false;
+                            if (!string.IsNullOrWhiteSpace(threadTitle) && lzm.ThreadTitle != threadTitle) { lzm.ThreadTitle = threadTitle; changed = true; }
+                            if (lzm.IsPinned != isPinned) { lzm.IsPinned = isPinned; changed = true; }
+                            if (lzm.PendingConfirmationsJson != pendingJson) { lzm.PendingConfirmationsJson = pendingJson; changed = true; }
+                            if (changed) pulled++;
+                        }
+                    }
+                }
+            }
+            catch { /* الجدول غير مفعّل بعد على السحابة */ }
+
+            try
+            {
+                var virtualRoleMapId = new Guid("11111111-2222-3333-4444-555555555555");
+                var cloudExts = await GetTableAsync<JsonElement>("agency_custom_extensions?select=*");
+                if (cloudExts.Count > 0)
+                {
+                    var localExts = await db.AgencyCustomExtensions.ToListAsync();
+                    var extByTypeKey = localExts.ToDictionary(e => $"{e.ExtensionType}::{e.Key}", StringComparer.OrdinalIgnoreCase);
+                    foreach (var ce in cloudExts)
+                    {
+                        if (!ce.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var eid)) continue;
+                        if (eid == virtualRoleMapId) continue;
+                        var extType = GetStringSafe(ce, "extension_type");
+                        var extKey = GetStringSafe(ce, "key");
+                        if (string.IsNullOrWhiteSpace(extType) || string.IsNullOrWhiteSpace(extKey) || extType.Equals("MemberRoleMap", StringComparison.OrdinalIgnoreCase)) continue;
+                        var title = GetStringSafe(ce, "display_title");
+                        var payloadJson = GetStringSafe(ce, "payload_json");
+                        if (string.IsNullOrWhiteSpace(payloadJson)) payloadJson = "{}";
+                        var isEnabled = !ce.TryGetProperty("is_enabled", out var enEl) || enEl.ValueKind != JsonValueKind.False;
+                        var cloudUpdated = ce.TryGetProperty("updated_at", out var ua) && ua.ValueKind == JsonValueKind.String && ua.TryGetDateTime(out var uadt)
+                            ? uadt.ToUniversalTime() : DateTime.UtcNow;
+                        var tk = $"{extType}::{extKey}";
+                        if (!extByTypeKey.TryGetValue(tk, out var lex))
+                        {
+                            var addedExt = new AgencyCustomExtension
+                            {
+                                Id = eid,
+                                ExtensionType = extType,
+                                Key = extKey,
+                                DisplayTitle = title,
+                                PayloadJson = payloadJson,
+                                IsEnabled = isEnabled,
+                                CreatedAtUtc = cloudUpdated,
+                                UpdatedAtUtc = cloudUpdated
+                            };
+                            db.AgencyCustomExtensions.Add(addedExt);
+                            extByTypeKey[tk] = addedExt;
+                            pulled++;
+                        }
+                        else if (cloudUpdated > lex.UpdatedAtUtc.AddSeconds(1))
+                        {
+                            lex.DisplayTitle = title;
+                            lex.PayloadJson = payloadJson;
+                            lex.IsEnabled = isEnabled;
+                            lex.UpdatedAtUtc = cloudUpdated;
+                            pulled++;
+                        }
+                    }
+                }
+            }
+            catch { /* الجدول غير مفعّل بعد على السحابة */ }
+
+            try
+            {
+                var cloudCustomVals = await GetTableAsync<JsonElement>("entity_custom_values?select=*");
+                if (cloudCustomVals.Count > 0)
+                {
+                    var localVals = await db.EntityCustomValues.ToListAsync();
+                    var valMap = localVals.ToDictionary(v => $"{v.EntityType}::{v.EntityId:D}::{v.FieldKey}", StringComparer.OrdinalIgnoreCase);
+                    foreach (var cv in cloudCustomVals)
+                    {
+                        if (!cv.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var vid)) continue;
+                        if (!cv.TryGetProperty("entity_id", out var eidEl) || !Guid.TryParse(eidEl.GetString(), out var entId)) continue;
+                        var eType = GetStringSafe(cv, "entity_type");
+                        var fKey = GetStringSafe(cv, "field_key");
+                        var fVal = GetStringSafe(cv, "field_value");
+                        if (string.IsNullOrWhiteSpace(eType) || string.IsNullOrWhiteSpace(fKey)) continue;
+                        var cloudUpdated = cv.TryGetProperty("updated_at", out var ua) && ua.ValueKind == JsonValueKind.String && ua.TryGetDateTime(out var uadt)
+                            ? uadt.ToUniversalTime() : DateTime.UtcNow;
+                        var mapKey = $"{eType}::{entId:D}::{fKey}";
+                        if (!valMap.TryGetValue(mapKey, out var lcv))
+                        {
+                            var addedVal = new EntityCustomValue
+                            {
+                                Id = vid,
+                                EntityType = eType,
+                                EntityId = entId,
+                                FieldKey = fKey,
+                                FieldValue = fVal,
+                                UpdatedAtUtc = cloudUpdated
+                            };
+                            db.EntityCustomValues.Add(addedVal);
+                            valMap[mapKey] = addedVal;
+                            pulled++;
+                        }
+                        else if (cloudUpdated > lcv.UpdatedAtUtc.AddSeconds(1))
+                        {
+                            lcv.FieldValue = fVal;
+                            lcv.UpdatedAtUtc = cloudUpdated;
+                            pulled++;
+                        }
+                    }
+                }
+            }
+            catch { /* الجدول غير مفعّل بعد على السحابة */ }
+
             // Save pulled entities before running RepairFinancialIntegrity so EF DB queries inspect all newly inserted records
             if (pulled > 0)
             {
@@ -1752,6 +2024,79 @@ public class SupabaseCloudService : IDisposable
                     updated_at = v.UpdatedAtUtc
                 }).ToList();
                 pushed += await TryUpsertOptionalTableIfChangedAsync("entity_custom_values", stableVals, valRows);
+            }
+
+            // 4. مزامنة ذاكرة زيد الدائمة وأحدث 200 رسالة محادثة ثنائياً مع نسخة الهاتف
+            var rawZaidMemories = await db.ZaidMemoryItems.AsNoTracking().OrderBy(m => m.Id).ToListAsync();
+            if (rawZaidMemories.Count > 0)
+            {
+                var stableMem = rawZaidMemories.Select(m => new
+                {
+                    id = m.Id,
+                    category = m.Category,
+                    key = m.Key,
+                    content = m.Content,
+                    importance = m.Importance,
+                    usage_count = m.UsageCount,
+                    last_used_at = m.LastUsedAtUtc.ToUniversalTime()
+                }).ToList();
+                var memRows = rawZaidMemories.Select(m => new
+                {
+                    id = m.Id,
+                    category = m.Category,
+                    key = m.Key,
+                    content = m.Content,
+                    importance = m.Importance,
+                    usage_count = m.UsageCount,
+                    created_at = m.CreatedAtUtc.ToUniversalTime(),
+                    last_used_at = m.LastUsedAtUtc.ToUniversalTime(),
+                    updated_at = m.LastUsedAtUtc.ToUniversalTime()
+                }).ToList();
+                pushed += await TryUpsertOptionalTableIfChangedAsync("zaid_memories", stableMem, memRows);
+            }
+
+            var rawZaidMsgs = (await db.ZaidChatMessages.AsNoTracking()
+                .OrderByDescending(m => m.CreatedAtUtc)
+                .Take(200)
+                .ToListAsync())
+                .OrderBy(m => m.Id)
+                .ToList();
+            if (rawZaidMsgs.Count > 0)
+            {
+                var stableZaidMsgs = rawZaidMsgs.Select(m => new
+                {
+                    id = m.Id,
+                    thread_id = m.ThreadId,
+                    thread_title = m.ThreadTitle,
+                    is_pinned = m.IsPinned,
+                    role = m.Role,
+                    ack_phrase = m.AckPhrase,
+                    content = m.Content,
+                    provider_used = m.ProviderUsed,
+                    model_used = m.ModelUsed,
+                    image_previews_json = m.ImagePreviewsJson,
+                    action_logs_json = m.ActionLogsJson,
+                    pending_confirmations_json = m.PendingConfirmationsJson,
+                    created_at = m.CreatedAtUtc.ToUniversalTime()
+                }).ToList();
+                var zaidMsgRows = rawZaidMsgs.Select(m => new
+                {
+                    id = m.Id,
+                    thread_id = m.ThreadId,
+                    thread_title = m.ThreadTitle,
+                    is_pinned = m.IsPinned,
+                    role = m.Role,
+                    ack_phrase = m.AckPhrase,
+                    content = m.Content,
+                    provider_used = m.ProviderUsed,
+                    model_used = m.ModelUsed,
+                    image_previews_json = m.ImagePreviewsJson,
+                    action_logs_json = m.ActionLogsJson,
+                    pending_confirmations_json = m.PendingConfirmationsJson,
+                    created_at = m.CreatedAtUtc.ToUniversalTime(),
+                    updated_at = DateTime.UtcNow
+                }).ToList();
+                pushed += await TryUpsertOptionalTableIfChangedAsync("zaid_chat_messages", stableZaidMsgs, zaidMsgRows);
             }
 
             Config.LastSyncedAtUtc = DateTime.UtcNow;

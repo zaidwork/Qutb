@@ -1282,6 +1282,10 @@ else
     private async Task DeleteMemoryAsync(Guid id)
     {
         await new ZaidMemoryService(Db).DeleteMemoryAsync(id);
+        if (CloudSvc.IsConnected)
+        {
+            _ = await CloudSvc.TryDeleteCloudRowAsync("zaid_memories", id);
+        }
         await LoadDataAsync();
     }
 

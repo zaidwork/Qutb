@@ -8,10 +8,21 @@ export default defineConfig({
     minify: 'esbuild',
     rollupOptions: {
       output: {
-        manualChunks: {
-          'vendor-react': ['react', 'react-dom'],
-          'vendor-supabase': ['@supabase/supabase-js'],
-          'vendor-icons': ['lucide-react'],
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (id.includes('react-dom') || id.includes('\\react\\') || id.includes('/react/')) return 'vendor-react';
+            if (id.includes('@supabase/supabase-js')) return 'vendor-supabase';
+            if (id.includes('lucide-react')) return 'vendor-icons';
+          }
+          if (
+            id.includes('ZaidAiWorkspace') ||
+            id.includes('ZaidMarkdownView') ||
+            id.includes('zaidEngine') ||
+            id.includes('zaidTools')
+          ) {
+            return 'zaid-ai';
+          }
+          return undefined;
         },
       },
     },

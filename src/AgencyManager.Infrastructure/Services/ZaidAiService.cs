@@ -413,6 +413,10 @@ public class ZaidAiService : IDisposable
     {
         if (callerRole != RoleType.Admin) return;
         await _db.ZaidChatMessages.Where(m => m.ThreadId == threadId).ExecuteDeleteAsync();
+        if (_cloud.IsConnected)
+        {
+            _ = await _cloud.TryDeleteCloudZaidThreadAsync(threadId);
+        }
     }
 
     private static string BuildThreadTitleFromContent(string? raw)
@@ -429,6 +433,10 @@ public class ZaidAiService : IDisposable
         {
             var tid = threadId.Value;
             await _db.ZaidChatMessages.Where(m => m.ThreadId == tid).ExecuteDeleteAsync();
+            if (_cloud.IsConnected)
+            {
+                _ = await _cloud.TryDeleteCloudZaidThreadAsync(tid);
+            }
             return;
         }
         await _db.ZaidChatMessages.ExecuteDeleteAsync();

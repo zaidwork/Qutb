@@ -1,0 +1,180 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  buildThreadSummaries,
+  buildZaidLiveSnapshot,
+  buildZaidSystemPrompt,
+  extractLearnableFacts,
+  fuzzyFindBestMatch,
+  isSensitiveZaidToolInvocation,
+  nextZaidAckPhrase,
+  normalizeArabic,
+  rankRelevantMemories,
+  stripReasoningTags,
+  stripToolMarkupForDisplay,
+  tryExtractInlineToolCalls,
+  validateZaidImageAttachment,
+} from './zaidEngine.ts';
+import type { ZaidChatMessageRow, ZaidMemoryRow } from '../types/portal.ts';
+
+describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
+  it('enforces strict sensitivity gates for deletes, checks, contracts, portal mutations, and evolutions', () => {
+    assert.equal(isSensitiveZaidToolInvocation('delete_record', { entity_type: 'client' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('delete_client', {}), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_check', { action: 'clear' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_check', { action: 'bounce' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_check', { action: 'in_vault' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_check', { action: 'add' }), false);
+    assert.equal(isSensitiveZaidToolInvocation('manage_contract', { action: 'update_status', status: 'cancelled' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_contract', { action: 'add' }), false);
+    assert.equal(isSensitiveZaidToolInvocation('manage_cloud_portal', { action: 'provision_account' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_cloud_portal', { action: 'review_advance' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('manage_cloud_portal', { action: 'list_profiles' }), false);
+    assert.equal(isSensitiveZaidToolInvocation('manage_team_member', { action: 'add', full_permissions: true }), true);
+    assert.equal(isSensitiveZaidToolInvocation('evolve_system', { action: 'delete_extension' }), true);
+    assert.equal(isSensitiveZaidToolInvocation('evolve_system', { action: 'upsert_role' }), false);
+  });
+
+  it('auto-learns workflow/pricing/correction facts while filtering out passwords, PINs, and secrets', () => {
+    const valid = extractLearnableFacts('من اليوم وطالع: الحد الأدنى لأي عقد موشن هو 3500 شيكل');
+    assert.equal(valid.length, 1);
+    assert.equal(valid[0].category, 'workflow');
+    assert.ok(valid[0].content.includes('3500'));
+
+    const secretRejected = extractLearnableFacts(
+      'احفظ انه: password تبع الأدمن هو MySecret123!\nقاعدة شغل: api_key هو sbp_1234567890'
+    );
+    assert.equal(secretRejected.length, 0);
+
+    const questionIgnored = extractLearnableFacts('هل يوجد عملاء متأخرين اليوم؟');
+    assert.equal(questionIgnored.length, 0);
+  });
+
+  it('normalizes Arabic text, performs fuzzy matching, and ranks relevant memories', () => {
+    assert.equal(normalizeArabic('أَحمَد عَبدُ اللهِ'), 'احمد عبد الله');
+    const clients = [
+      { id: '1', name: 'شركة النخبة للتسويق' },
+      { id: '2', name: 'متجر الأفق الحديث' },
+    ];
+    const hit = fuzzyFindBestMatch('النخبه تسويق', clients, (c) => c.name);
+    assert.equal(hit?.id, '1');
+
+    const memories: ZaidMemoryRow[] = [
+      {
+        id: 'm1',
+        category: 'preference',
+        key: 'general',
+        content: 'رد باختصار',
+        importance: 3,
+        usage_count: 1,
+        created_at: '2026-12-01T00:00:00Z',
+        last_used_at: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'm2',
+        category: 'client_note',
+        key: 'نخبة',
+        content: 'شركة النخبة تفضل التواصل صباحاً عبر واتساب',
+        importance: 4,
+        usage_count: 3,
+        created_at: '2026-12-01T00:00:00Z',
+        last_used_at: '2026-12-02T00:00:00Z',
+      },
+    ];
+    const ranked = rankRelevantMemories(memories, 'ابعت رسالة لعميل النخبة');
+    assert.equal(ranked[0].id, 'm2');
+  });
+
+  it('extracts inline XML/JSON tool calls and strips reasoning tags safely', () => {
+    const raw = `<think>hidden thought</think>سأفحص الآن <tool_call><function=get_agency_overview></function></tool_call>`;
+    assert.equal(stripReasoningTags(raw).includes('hidden thought'), false);
+    const { calls, cleanedContent } = tryExtractInlineToolCalls(raw);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].name, 'get_agency_overview');
+    assert.equal(cleanedContent, 'سأفحص الآن');
+    assert.equal(stripToolMarkupForDisplay('مرحبا <function=test></function>'), 'مرحبا');
+  });
+
+  it('groups threads with pinned priority, builds system prompt, and avoids duplicate consecutive acks', () => {
+    const a1 = nextZaidAckPhrase(null);
+    const a2 = nextZaidAckPhrase(a1);
+    assert.notEqual(a1, a2);
+
+    const msgs: ZaidChatMessageRow[] = [
+      {
+        id: '1',
+        thread_id: 't1',
+        thread_title: 'مراجعة الشيكات',
+        is_pinned: false,
+        role: 'user',
+        ack_phrase: '',
+        content: 'فحص شيكات الشهر',
+        provider_used: '',
+        model_used: '',
+        image_previews_json: '[]',
+        action_logs_json: '[]',
+        pending_confirmations_json: '[]',
+        created_at: '2026-12-02T10:00:00Z',
+      },
+      {
+        id: '2',
+        thread_id: 't2',
+        thread_title: 'خطة الربع الأول',
+        is_pinned: true,
+        role: 'user',
+        ack_phrase: '',
+        content: 'تخطيط',
+        provider_used: '',
+        model_used: '',
+        image_previews_json: '[]',
+        action_logs_json: '[]',
+        pending_confirmations_json: '[]',
+        created_at: '2026-12-01T10:00:00Z',
+      },
+    ];
+    const threads = buildThreadSummaries(msgs);
+    assert.equal(threads[0].threadId, 't2');
+    assert.equal(threads[0].isPinned, true);
+
+    const snap = buildZaidLiveSnapshot({
+      clients: [],
+      members: [],
+      contracts: [],
+      tasks: [],
+      payments: [],
+      checks: [],
+      expenses: [],
+      subscriptions: [],
+      advances: [],
+      leads: [],
+      extensions: [],
+    });
+    const prompt = buildZaidSystemPrompt({
+      adminName: 'زيد',
+      memories: [],
+      liveSnapshot: snap,
+      verbosity: 'balanced',
+    });
+    assert.ok(prompt.includes('https://vivid-pulsee.netlify.app/'));
+    assert.ok(prompt.includes('منع قاطع للهجة الخليجية'));
+  });
+
+  it('validates image attachments and enforces admin-only guards in zaidTools & ZaidAiWorkspace', () => {
+    assert.equal(validateZaidImageAttachment('check.png', 'image/png', 1024), null);
+    assert.ok(validateZaidImageAttachment('evil.svg', 'image/svg+xml', 512));
+    assert.ok(validateZaidImageAttachment('huge.jpg', 'image/jpeg', 6 * 1024 * 1024));
+
+    const libDir = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+    const toolsSrc = fs.readFileSync(path.join(libDir, 'zaidTools.ts'), 'utf8');
+    const uiSrc = fs.readFileSync(path.resolve(libDir, '..', 'components', 'ZaidAiWorkspace.tsx'), 'utf8');
+    const clientWsSrc = fs.readFileSync(path.resolve(libDir, '..', 'components', 'ClientWorkspace.tsx'), 'utf8');
+    const teamWsSrc = fs.readFileSync(path.resolve(libDir, '..', 'components', 'TeamWorkspace.tsx'), 'utf8');
+
+    assert.ok(toolsSrc.includes("ctx.profile.role !== 'admin' || !ctx.profile.is_active"));
+    assert.ok(uiSrc.includes("props.profile.role !== 'admin' || !props.profile.is_active"));
+    assert.equal(clientWsSrc.includes('ZaidAiWorkspace') || clientWsSrc.includes('zaidTools'), false);
+    assert.equal(teamWsSrc.includes('ZaidAiWorkspace') || teamWsSrc.includes('zaidTools'), false);
+  });
+});
