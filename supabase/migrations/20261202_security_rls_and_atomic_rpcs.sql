@@ -1,6 +1,7 @@
 -- =============================================================================
 -- Vivid Pulse / Qutb v3.1.0 — Security Hardening, Column Integrity & Atomic RPCs
 -- Closes Deep Audit findings: C-04, H-04, H-08, M-02
+-- Hardened for Supabase Postgres 17: private trigger helpers + SECURITY INVOKER RPCs
 -- =============================================================================
 
 -- 1. Database-level financial CHECK constraints & duplicate-credit prevention
@@ -25,48 +26,54 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_payment_records_confirmed_bank_check
   ON public.payment_records (bank_check_id)
   WHERE bank_check_id IS NOT NULL AND is_confirmed = true;
 
--- 2. Column-level integrity triggers (Defense-in-Depth over RLS)
+-- 2. Column-level integrity triggers inside non-exposed `private` schema (Defense-in-Depth over RLS)
 
-CREATE OR REPLACE FUNCTION public.enforce_chat_message_integrity()
+CREATE SCHEMA IF NOT EXISTS private;
+
+CREATE OR REPLACE FUNCTION private.enforce_chat_message_integrity()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_prof record;
 BEGIN
-  IF auth.uid() IS NULL THEN
-    RETURN NEW; -- service_role / server-side sync
+  IF auth.role() = 'service_role'
+     OR current_user IN ('postgres', 'supabase_admin')
+     OR auth.uid() IS NULL THEN
+    RETURN NEW; -- server-side / desktop sync
+  END IF;
+
+  IF (SELECT private.is_admin()) THEN
+    RETURN NEW;
   END IF;
 
   SELECT id, full_name, role, is_active INTO v_prof
   FROM public.profiles
-  WHERE id = auth.uid();
+  WHERE id = (SELECT auth.uid());
 
   IF v_prof IS NULL OR NOT v_prof.is_active THEN
     RAISE EXCEPTION 'Unauthorized or inactive account';
   END IF;
 
   IF TG_OP = 'INSERT' THEN
-    IF v_prof.role <> 'admin' THEN
-      NEW.sender_id := v_prof.id;
-      NEW.sender_name := v_prof.full_name;
-      NEW.sender_role := v_prof.role;
-      NEW.is_pinned := false;
-      NEW.pinned_by := NULL;
-    END IF;
+    NEW.sender_id := v_prof.id;
+    NEW.sender_name := v_prof.full_name;
+    NEW.sender_role := v_prof.role;
+    NEW.is_pinned := false;
+    NEW.pinned_by := NULL;
     RETURN NEW;
   ELSIF TG_OP = 'UPDATE' THEN
-    IF v_prof.role <> 'admin' THEN
-      IF NEW.body IS DISTINCT FROM OLD.body
-         OR NEW.sender_id IS DISTINCT FROM OLD.sender_id
-         OR NEW.sender_name IS DISTINCT FROM OLD.sender_name
-         OR NEW.sender_role IS DISTINCT FROM OLD.sender_role
-         OR NEW.attachment_url IS DISTINCT FROM OLD.attachment_url
-         OR NEW.room_id IS DISTINCT FROM OLD.room_id THEN
-        RAISE EXCEPTION 'Forbidden: cannot alter chat message content or sender identity';
-      END IF;
+    IF NEW.body IS DISTINCT FROM OLD.body
+       OR NEW.sender_id IS DISTINCT FROM OLD.sender_id
+       OR NEW.sender_name IS DISTINCT FROM OLD.sender_name
+       OR NEW.sender_role IS DISTINCT FROM OLD.sender_role
+       OR NEW.attachment_url IS DISTINCT FROM OLD.attachment_url
+       OR NEW.attachment_name IS DISTINCT FROM OLD.attachment_name
+       OR NEW.reply_to_id IS DISTINCT FROM OLD.reply_to_id
+       OR NEW.room_id IS DISTINCT FROM OLD.room_id
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Forbidden: cannot alter chat message content or sender identity';
     END IF;
     RETURN NEW;
   END IF;
@@ -77,35 +84,39 @@ $$;
 DROP TRIGGER IF EXISTS trg_enforce_chat_message_integrity ON public.chat_messages;
 CREATE TRIGGER trg_enforce_chat_message_integrity
   BEFORE INSERT OR UPDATE ON public.chat_messages
-  FOR EACH ROW EXECUTE FUNCTION public.enforce_chat_message_integrity();
+  FOR EACH ROW EXECUTE FUNCTION private.enforce_chat_message_integrity();
 
-CREATE OR REPLACE FUNCTION public.enforce_advance_request_insert()
+CREATE OR REPLACE FUNCTION private.enforce_advance_request_insert()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
   v_prof record;
 BEGIN
-  IF auth.uid() IS NULL THEN
+  IF auth.role() = 'service_role'
+     OR current_user IN ('postgres', 'supabase_admin')
+     OR auth.uid() IS NULL THEN
     RETURN NEW;
   END IF;
 
-  SELECT id, role, linked_entity_id, is_active INTO v_prof
-  FROM public.profiles
-  WHERE id = auth.uid();
+  IF NOT (SELECT private.is_admin()) THEN
+    SELECT id, role, linked_entity_id, is_active INTO v_prof
+    FROM public.profiles
+    WHERE id = (SELECT auth.uid());
 
-  IF v_prof IS NULL OR NOT v_prof.is_active THEN
-    RAISE EXCEPTION 'Unauthorized';
-  END IF;
+    IF v_prof IS NULL OR NOT v_prof.is_active THEN
+      RAISE EXCEPTION 'Unauthorized';
+    END IF;
 
-  IF v_prof.role <> 'admin' THEN
     IF v_prof.role <> 'team_member' OR v_prof.linked_entity_id IS NULL THEN
       RAISE EXCEPTION 'Only active team members may request advances';
     END IF;
+
+    NEW.requested_by_user_id := v_prof.id;
     NEW.team_member_id := v_prof.linked_entity_id;
     NEW.status := 'pending';
+    NEW.admin_note := '';
     NEW.reviewed_by := NULL;
     NEW.reviewed_at := NULL;
   END IF;
@@ -120,32 +131,28 @@ $$;
 DROP TRIGGER IF EXISTS trg_enforce_advance_request_insert ON public.advance_requests;
 CREATE TRIGGER trg_enforce_advance_request_insert
   BEFORE INSERT ON public.advance_requests
-  FOR EACH ROW EXECUTE FUNCTION public.enforce_advance_request_insert();
+  FOR EACH ROW EXECUTE FUNCTION private.enforce_advance_request_insert();
 
-CREATE OR REPLACE FUNCTION public.enforce_task_item_column_rbac()
+CREATE OR REPLACE FUNCTION private.enforce_task_item_column_rbac()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
 DECLARE
-  v_prof record;
+  v_role text;
+  v_max_rev int;
 BEGIN
-  IF auth.uid() IS NULL THEN
+  IF auth.role() = 'service_role'
+     OR current_user IN ('postgres', 'supabase_admin')
+     OR auth.uid() IS NULL THEN
     RETURN NEW;
   END IF;
 
-  SELECT id, role, linked_entity_id, is_active INTO v_prof
-  FROM public.profiles
-  WHERE id = auth.uid();
+  v_role := (SELECT private.current_profile_role());
 
-  IF v_prof IS NULL OR NOT v_prof.is_active THEN
-    RAISE EXCEPTION 'Unauthorized';
-  END IF;
-
-  IF v_prof.role = 'admin' THEN
+  IF v_role = 'admin' THEN
     RETURN NEW;
-  ELSIF v_prof.role = 'client' THEN
+  ELSIF v_role = 'client' THEN
     IF NEW.title IS DISTINCT FROM OLD.title
        OR NEW.status IS DISTINCT FROM OLD.status
        OR NEW.progress_percentage IS DISTINCT FROM OLD.progress_percentage
@@ -155,13 +162,15 @@ BEGIN
        OR NEW.max_free_revisions IS DISTINCT FROM OLD.max_free_revisions THEN
       RAISE EXCEPTION 'Forbidden: clients may only approve or submit revision feedback';
     END IF;
+
+    v_max_rev := COALESCE(OLD.max_free_revisions, 3);
     IF NEW.current_revisions_count < OLD.current_revisions_count
        OR NEW.current_revisions_count > OLD.current_revisions_count + 1
-       OR NEW.current_revisions_count > OLD.max_free_revisions THEN
+       OR NEW.current_revisions_count > v_max_rev THEN
       RAISE EXCEPTION 'Revision limit exceeded or invalid revision counter';
     END IF;
     RETURN NEW;
-  ELSIF v_prof.role = 'team_member' THEN
+  ELSIF v_role = 'team_member' THEN
     IF NEW.assigned_to_user_id IS DISTINCT FROM OLD.assigned_to_user_id
        OR NEW.contract_id IS DISTINCT FROM OLD.contract_id
        OR NEW.client_approved IS DISTINCT FROM OLD.client_approved
@@ -169,8 +178,8 @@ BEGIN
        OR NEW.current_revisions_count IS DISTINCT FROM OLD.current_revisions_count THEN
       RAISE EXCEPTION 'Forbidden: restricted task fields';
     END IF;
-    IF NEW.actual_hours_spent < OLD.actual_hours_spent
-       OR (NEW.actual_hours_spent - OLD.actual_hours_spent) > 12 THEN
+    IF COALESCE(NEW.actual_hours_spent, 0) < COALESCE(OLD.actual_hours_spent, 0)
+       OR (COALESCE(NEW.actual_hours_spent, 0) - COALESCE(OLD.actual_hours_spent, 0)) > 12 THEN
       RAISE EXCEPTION 'Invalid hours delta (must be between 0 and 12 per update)';
     END IF;
     RETURN NEW;
@@ -183,30 +192,28 @@ $$;
 DROP TRIGGER IF EXISTS trg_enforce_task_item_column_rbac ON public.task_items;
 CREATE TRIGGER trg_enforce_task_item_column_rbac
   BEFORE UPDATE ON public.task_items
-  FOR EACH ROW EXECUTE FUNCTION public.enforce_task_item_column_rbac();
+  FOR EACH ROW EXECUTE FUNCTION private.enforce_task_item_column_rbac();
 
--- 3. Atomic SECURITY DEFINER RPCs for Checks & Stopwatch
+-- 3. Atomic SECURITY INVOKER RPCs for Checks & Stopwatch (enforces RLS natively, zero SECURITY DEFINER exposure)
 
 CREATE OR REPLACE FUNCTION public.settle_bank_check_atomic(p_check_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
+SECURITY INVOKER
+SET search_path = ''
 AS $$
 DECLARE
-  v_role text;
-  v_chk record;
+  v_chk public.bank_checks%rowtype;
   v_valid_contract_id uuid;
   v_existing_pay_id uuid;
   v_now timestamptz := now();
 BEGIN
-  SELECT role INTO v_role FROM public.profiles WHERE id = auth.uid() AND is_active = true;
-  IF v_role <> 'admin' THEN
+  IF NOT (SELECT private.is_admin()) THEN
     RAISE EXCEPTION 'Admin access required';
   END IF;
 
   SELECT * INTO v_chk FROM public.bank_checks WHERE id = p_check_id FOR UPDATE;
-  IF v_chk IS NULL THEN
+  IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', false, 'msg', 'الشيك غير موجود.');
   END IF;
   IF v_chk.amount <= 0 THEN
@@ -220,7 +227,7 @@ BEGIN
   SELECT id INTO v_existing_pay_id
   FROM public.payment_records
   WHERE bank_check_id = p_check_id
-  ORDER BY created_at DESC
+  ORDER BY updated_at DESC NULLS LAST, payment_date DESC NULLS LAST
   LIMIT 1
   FOR UPDATE;
 
@@ -260,17 +267,15 @@ CREATE OR REPLACE FUNCTION public.revert_bank_check_atomic(
 )
 RETURNS jsonb
 LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
+SECURITY INVOKER
+SET search_path = ''
 AS $$
 DECLARE
-  v_role text;
-  v_chk record;
+  v_chk public.bank_checks%rowtype;
   v_now timestamptz := now();
   v_rev_count int := 0;
 BEGIN
-  SELECT role INTO v_role FROM public.profiles WHERE id = auth.uid() AND is_active = true;
-  IF v_role <> 'admin' THEN
+  IF NOT (SELECT private.is_admin()) THEN
     RAISE EXCEPTION 'Admin access required';
   END IF;
   IF p_target_status NOT IN (1, 2, 4) THEN
@@ -278,7 +283,7 @@ BEGIN
   END IF;
 
   SELECT * INTO v_chk FROM public.bank_checks WHERE id = p_check_id FOR UPDATE;
-  IF v_chk IS NULL THEN
+  IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', false, 'msg', 'الشيك غير موجود.');
   END IF;
 
@@ -304,31 +309,32 @@ $$;
 CREATE OR REPLACE FUNCTION public.toggle_task_stopwatch_atomic(p_task_id uuid)
 RETURNS jsonb
 LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public
+SECURITY INVOKER
+SET search_path = ''
 AS $$
 DECLARE
-  v_prof record;
-  v_task record;
+  v_role text;
+  v_linked uuid;
+  v_task public.task_items%rowtype;
   v_now timestamptz := now();
   v_elapsed_hours numeric(10,2);
 BEGIN
-  SELECT id, role, linked_entity_id, is_active INTO v_prof
-  FROM public.profiles WHERE id = auth.uid();
+  v_role := (SELECT private.current_profile_role());
+  v_linked := (SELECT private.current_linked_entity_id());
 
-  IF v_prof IS NULL OR NOT v_prof.is_active THEN
+  IF v_role IS NULL OR v_role NOT IN ('admin', 'team_member') THEN
     RAISE EXCEPTION 'Unauthorized';
   END IF;
 
   SELECT * INTO v_task FROM public.task_items WHERE id = p_task_id FOR UPDATE;
-  IF v_task IS NULL THEN
+  IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', false, 'msg', 'المهمة غير موجودة.');
   END IF;
-  IF v_prof.role <> 'admin' AND v_task.assigned_to_user_id <> v_prof.linked_entity_id THEN
+  IF v_role <> 'admin' AND v_task.assigned_to_user_id IS DISTINCT FROM v_linked THEN
     RAISE EXCEPTION 'Forbidden';
   END IF;
 
-  IF NOT v_task.is_timer_running THEN
+  IF NOT COALESCE(v_task.is_timer_running, false) THEN
     UPDATE public.task_items
     SET is_timer_running = true,
         timer_started_at = v_now,
@@ -348,6 +354,17 @@ BEGIN
   END IF;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION private.enforce_chat_message_integrity() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.enforce_advance_request_insert() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.enforce_task_item_column_rbac() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.enforce_chat_message_integrity() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.enforce_advance_request_insert() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.enforce_task_item_column_rbac() TO authenticated;
+
+REVOKE ALL ON FUNCTION public.settle_bank_check_atomic(uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.revert_bank_check_atomic(uuid, int, text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.toggle_task_stopwatch_atomic(uuid) FROM PUBLIC, anon;
 
 GRANT EXECUTE ON FUNCTION public.settle_bank_check_atomic(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.revert_bank_check_atomic(uuid, int, text) TO authenticated;
