@@ -259,6 +259,9 @@ public static class ZaidPersonaHelper
 
     private static int DamerauLevenshtein(string a, string b)
     {
+        const int MaxCompareLength = 256;
+        if (a.Length > MaxCompareLength) a = a[..MaxCompareLength];
+        if (b.Length > MaxCompareLength) b = b[..MaxCompareLength];
         int n = a.Length, m = b.Length;
         if (n == 0) return m;
         if (m == 0) return n;

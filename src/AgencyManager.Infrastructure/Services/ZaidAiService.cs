@@ -63,7 +63,7 @@ public class ZaidAiService : IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
     private readonly string _settingsPath;
-    private readonly SemaphoreSlim _confirmLock = new(1, 1);
+    private static readonly SemaphoreSlim _confirmLock = new(1, 1);
     private bool _disposed;
 
     private Func<JsonElement, string>? _settingsUpdater;
@@ -390,16 +390,18 @@ public class ZaidAiService : IDisposable
         return threads;
     }
 
-    public async Task ToggleThreadPinAsync(Guid threadId)
+    public async Task ToggleThreadPinAsync(Guid threadId, RoleType callerRole = RoleType.Admin)
     {
+        if (callerRole != RoleType.Admin) return;
         var anyPinned = await _db.ZaidChatMessages.AnyAsync(m => m.ThreadId == threadId && m.IsPinned);
         await _db.ZaidChatMessages
             .Where(m => m.ThreadId == threadId)
             .ExecuteUpdateAsync(s => s.SetProperty(m => m.IsPinned, !anyPinned));
     }
 
-    public async Task RenameThreadAsync(Guid threadId, string newTitle)
+    public async Task RenameThreadAsync(Guid threadId, string newTitle, RoleType callerRole = RoleType.Admin)
     {
+        if (callerRole != RoleType.Admin) return;
         var clean = (newTitle ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(clean)) return;
         await _db.ZaidChatMessages
@@ -407,8 +409,9 @@ public class ZaidAiService : IDisposable
             .ExecuteUpdateAsync(s => s.SetProperty(m => m.ThreadTitle, clean));
     }
 
-    public async Task DeleteThreadAsync(Guid threadId)
+    public async Task DeleteThreadAsync(Guid threadId, RoleType callerRole = RoleType.Admin)
     {
+        if (callerRole != RoleType.Admin) return;
         await _db.ZaidChatMessages.Where(m => m.ThreadId == threadId).ExecuteDeleteAsync();
     }
 
@@ -419,8 +422,9 @@ public class ZaidAiService : IDisposable
         return clean.Length > 40 ? clean[..40].Trim() + "..." : clean;
     }
 
-    public async Task ClearChatHistoryAsync(Guid? threadId = null)
+    public async Task ClearChatHistoryAsync(Guid? threadId = null, RoleType callerRole = RoleType.Admin)
     {
+        if (callerRole != RoleType.Admin) return;
         if (threadId.HasValue)
         {
             var tid = threadId.Value;
@@ -980,8 +984,9 @@ public class ZaidAiService : IDisposable
         return Math.Clamp(15 + Math.Max(0, est - 4), 15, 36);
     }
 
-    public async Task CancelConfirmationCardAsync(Guid messageId, string actionId)
+    public async Task CancelConfirmationCardAsync(Guid messageId, string actionId, RoleType callerRole = RoleType.Admin)
     {
+        if (callerRole != RoleType.Admin) return;
         var msg = await _db.ZaidChatMessages.FirstOrDefaultAsync(m => m.Id == messageId);
         if (msg == null) return;
         var cards = JsonSerializer.Deserialize<List<ZaidPendingAction>>(msg.PendingConfirmationsJson, JsonOpts) ?? [];
@@ -1097,32 +1102,73 @@ public class ZaidAiService : IDisposable
 
         var host = uri.Host.Trim().Trim('[', ']').ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(host)) return false;
-        if (host == "metadata.google.internal" || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+        if (host == "metadata.google.internal" ||
+            host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
+        {
             return false;
+        }
+
+        var isLoopback = host == "localhost" ||
+                         (System.Net.IPAddress.TryParse(host, out var parsedIp) && System.Net.IPAddress.IsLoopback(parsedIp));
+
+        // ✅ SECURITY FIX (H-06): منع إرسال اللقطة المالية ومفاتيح API عبر HTTP غير مشفر لأي مضيف خارج loopback
+        if (uri.Scheme == Uri.UriSchemeHttp && !isLoopback)
+        {
+            return false;
+        }
 
         if (System.Net.IPAddress.TryParse(host, out var ip))
         {
-            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-            var bytes = ip.GetAddressBytes();
-            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
-            {
-                // منع عناوين Link-Local / Cloud Metadata (169.254.x.x) و 0.0.0.0
-                if (bytes[0] == 169 && bytes[1] == 254) return false;
-                if (bytes[0] == 0) return false;
-            }
-            else if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-            {
-                if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal) return false;
-            }
+            if (isLoopback) return true;
+            return !IsPrivateOrReservedIp(ip);
         }
+
         return true;
+    }
+
+    private static bool IsPrivateOrReservedIp(System.Net.IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        if (System.Net.IPAddress.IsLoopback(ip) || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any))
+            return true;
+
+        var bytes = ip.GetAddressBytes();
+        if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            return bytes[0] == 0 ||
+                   bytes[0] == 10 ||
+                   bytes[0] == 127 ||
+                   (bytes[0] == 169 && bytes[1] == 254) ||
+                   (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31) ||
+                   (bytes[0] == 192 && bytes[1] == 168) ||
+                   (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
+        }
+        return ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || (bytes[0] & 0xFE) == 0xFC;
+    }
+
+    private static bool IsEndpointDnsSafe(string rawEndpoint)
+    {
+        if (!Uri.TryCreate(rawEndpoint.Trim(), UriKind.Absolute, out var uri)) return false;
+        var host = uri.Host.Trim().Trim('[', ']').ToLowerInvariant();
+        if (host == "localhost" || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip)))
+            return true;
+        try
+        {
+            var resolved = System.Net.Dns.GetHostAddresses(host);
+            return resolved.Length > 0 && !resolved.Any(IsPrivateOrReservedIp);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private async Task<ZaidProxyChatResult> CallProxyOrLocalFallbackAsync(List<object> messages, List<object> tools, int maxTokens = 4096)
     {
         var req = new ZaidProxyChatRequest(messages, tools, LocalSettings.PreferredSlotHint, 0.2, maxTokens);
         var proxyResult = await SendChatViaProxyAsync(_cloud, _http, req);
-        if (proxyResult.Ok || !IsAllowedLocalEndpoint(LocalSettings.LocalOpenAiEndpoint))
+        if (proxyResult.Ok || !IsAllowedLocalEndpoint(LocalSettings.LocalOpenAiEndpoint) || !IsEndpointDnsSafe(LocalSettings.LocalOpenAiEndpoint))
         {
             return proxyResult;
         }

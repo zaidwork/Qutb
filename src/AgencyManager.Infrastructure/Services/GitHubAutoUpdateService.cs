@@ -44,7 +44,8 @@ public sealed record UpdateCheckResult(
     long SizeBytes,
     bool IsMandatory,
     string Message,
-    string? ErrorDetail = null);
+    string? ErrorDetail = null,
+    string SourceRepository = "zaidwork/Qutb");
 
 public sealed record UpdateProgressInfo(
     string StageArabic,
@@ -92,6 +93,25 @@ public sealed class GitHubAutoUpdateService : IDisposable
         "codeload.github.com",
         "uploads.github.com"
     };
+
+    private static readonly HashSet<string> PinnedAllowedRepositories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
+    };
+
+    public static bool IsAllowedRepository(string owner, string repo) =>
+        !string.IsNullOrWhiteSpace(owner) &&
+        !string.IsNullOrWhiteSpace(repo) &&
+        PinnedAllowedRepositories.Contains($"{owner.Trim()}/{repo.Trim()}");
+
+    public static string NormalizePackageType(string? rawType, string? packageFileName)
+    {
+        var clean = (rawType ?? string.Empty).Trim().ToLowerInvariant();
+        if (clean is "zip" or "installer") return clean;
+        return packageFileName?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true
+            ? "installer"
+            : "zip";
+    }
 
     private readonly HttpClient _http;
     private readonly bool _ownsHttp;
@@ -303,6 +323,13 @@ public sealed class GitHubAutoUpdateService : IDisposable
             }
         }
 
+        if (!IsAllowedRepository(owner, repo))
+        {
+            _auditSvc?.LogEvent("BlockedUntrustedUpdateRepo", "AutoUpdater", RoleType.Admin, $"Repo={owner}/{repo}", "Critical");
+            return FailCheck(currentVersion, $"تم حظر التحديث أمنياً: المستودع ({owner}/{repo}) غير مدرج ضمن المصادر الرسمية المعتمدة ({AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}).");
+        }
+
+        var sourceRepoSlug = $"{owner}/{repo}";
         var apiUrl = $"https://api.github.com/repos/{owner}/{repo}/releases/latest";
         try
         {
@@ -328,7 +355,8 @@ public sealed class GitHubAutoUpdateService : IDisposable
                     EntryExecutable: "AgencyManager.Desktop.exe",
                     SizeBytes: 0,
                     IsMandatory: false,
-                    Message: $"أنت على أحدث إصدار متاح (v{currentVersion}) — لم يُنشر Release أحدث بعد على {owner}/{repo}.");
+                    Message: $"أنت على أحدث إصدار متاح (v{currentVersion}) — لم يُنشر Release أحدث بعد على {owner}/{repo}.",
+                    SourceRepository: sourceRepoSlug);
                 LastCheckResult = noRel;
                 return noRel;
             }
@@ -414,9 +442,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
                 }
             }
 
-            var pkgType = !string.IsNullOrWhiteSpace(manifest?.PackageType)
-                ? manifest.PackageType.Trim().ToLowerInvariant()
-                : (pkgAsset.Name?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true ? "installer" : "zip");
+            var pkgType = NormalizePackageType(manifest?.PackageType, pkgAsset.Name);
 
             var entryExe = SanitizeExecutableName(manifest?.EntryExecutable);
             var isNewer = CompareSemVer(currentVersion, latestVersion) > 0;
@@ -443,7 +469,8 @@ public sealed class GitHubAutoUpdateService : IDisposable
                     ? $"يتوفر تحديث جديد v{latestVersion} جاهز للتنزيل والتطبيق (الإصدار الحالي v{currentVersion})."
                     : isNewer
                         ? $"تم رصد الإصدار v{latestVersion} على GitHub لكن لم تُرفع حزمة التشغيل (.zip/.exe) بعد."
-                        : $"النظام محدّث بالكامل على أحدث إصدار (v{currentVersion}).");
+                        : $"النظام محدّث بالكامل على أحدث إصدار (v{currentVersion}).",
+                SourceRepository: sourceRepoSlug);
 
             LastCheckResult = result;
             if (result.UpdateAvailable)
@@ -501,6 +528,21 @@ public sealed class GitHubAutoUpdateService : IDisposable
         if (!check.UpdateAvailable || !IsAllowedGitHubUrl(check.DownloadUrl))
         {
             return new UpdateStageResult(false, "رابط التحديث غير صالح أو خارج نطاقات GitHub HTTPS المسموحة.");
+        }
+
+        if (!TryParseOwnerRepo(check.SourceRepository, out var srcOwner, out var srcRepo) ||
+            !IsAllowedRepository(srcOwner, srcRepo))
+        {
+            _auditSvc?.LogEvent("BlockedUntrustedUpdateStage", "AutoUpdater", RoleType.Admin, $"Repo={check.SourceRepository}", "Critical");
+            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: مصدر الحزمة خارج المستودع الرسمي المعتمد.");
+        }
+
+        if (Uri.TryCreate(check.DownloadUrl, UriKind.Absolute, out var dlUri) &&
+            dlUri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
+            !dlUri.AbsolutePath.StartsWith($"/{srcOwner}/{srcRepo}/", StringComparison.OrdinalIgnoreCase))
+        {
+            _auditSvc?.LogEvent("BlockedCrossRepoDownload", "AutoUpdater", RoleType.Admin, $"Url={check.DownloadUrl}", "Critical");
+            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: رابط التنزيل لا ينتمي إلى المستودع الرسمي المعتمد.");
         }
 
         if (!Sha256HexRegex.IsMatch((check.ExpectedSha256 ?? string.Empty).Trim()))
@@ -669,8 +711,13 @@ public sealed class GitHubAutoUpdateService : IDisposable
         string logPath,
         string rollbackExecutable = "AgencyManager.Desktop.exe")
     {
-        static string PsEsc(string s) => s.Replace("'", "''");
-        var isInstaller = packageType.Equals("installer", StringComparison.OrdinalIgnoreCase);
+        static string PsEsc(string s) => (s ?? string.Empty)
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty)
+            .Replace("'", "''");
+        var safePackageType = packageType.Equals("installer", StringComparison.OrdinalIgnoreCase) ? "installer" : "zip";
+        var isInstaller = safePackageType == "installer";
+        var safeEntryExe = SanitizeExecutableName(entryExecutable);
         var safeRollbackExe = SanitizeExecutableName(rollbackExecutable);
 
         return $@"
@@ -687,14 +734,15 @@ $targetDir = '{PsEsc(targetAppDir)}'
 $backupDir = '{PsEsc(backupAppDir)}'
 $extractedDir = '{PsEsc(extractedDir)}'
 $installerPath = '{PsEsc(installerPath)}'
-$entryExe = '{PsEsc(entryExecutable)}'
+$entryExe = '{PsEsc(safeEntryExe)}'
 $rollbackExe = '{PsEsc(safeRollbackExe)}'
+$pkgType = '{safePackageType}'
 $oldPid = {currentPid}
 
 $protectedExtensions = @('.db', '.db-wal', '.db-shm', '.key', '.agb', '.agbp')
 $protectedDirs = @('updates', 'backups', 'logs')
 
-Write-Log ""Starting Qutb Atomic Update (PID=$oldPid, Type={PsEsc(packageType)}, Entry=$entryExe)""
+Write-Log ('Starting Qutb Atomic Update (PID=' + $oldPid + ', Type=' + $pkgType + ', Entry=' + $entryExe + ')')
 
 # 1. انتظار إغلاق التطبيق الرئيسي بأمان
 for ($i = 0; $i -lt 60; $i++) {{

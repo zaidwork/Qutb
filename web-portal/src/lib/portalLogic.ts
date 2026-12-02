@@ -129,7 +129,9 @@ export function formatIls(amount: number): string {
 export function roundMoney(value: number): number {
   const num = Number(value);
   if (!Number.isFinite(num)) return 0;
-  return Math.round(num * 100) / 100;
+  const sign = num < 0 ? -1 : 1;
+  const scaled = Number(`${Math.abs(num)}e2`);
+  return (sign * Math.round(scaled)) / 100;
 }
 
 export function safeDateSlice(iso: string | null | undefined, fallback = '—'): string {
@@ -479,13 +481,14 @@ export function buildWhatsAppPortalInviteUrl(
   phone: string,
   portalUrl: string,
   email: string,
-  password: string
+  _password?: string
 ): string {
   let digits = phone.replace(/\D/g, '');
   if (digits.startsWith('05')) digits = '970' + digits.slice(1);
   else if (digits.startsWith('5')) digits = '970' + digits;
 
-  const msg = `مرحباً بكم في بوابة Vivid Pulse السحابية\n\nيمكنكم الدخول الآن لمتابعة العمل والتواصل المباشر معنا عبر الرابط:\n${portalUrl}\n\nبيانات الدخول الخاصة بكم:\n- البريد الإلكتروني: ${email}\n- كلمة المرور: ${password}\n\nنتطلع دائماً لخدمتكم بأفضل جودة.`;
+  // ✅ SECURITY FIX (H-10): عدم تضمين كلمة المرور كنص صريح داخل معاملات رابط URL
+  const msg = `مرحباً بكم في بوابة Vivid Pulse السحابية\n\nيمكنكم الدخول الآن لمتابعة العمل والتواصل المباشر معنا عبر الرابط:\n${portalUrl}\n\nبيانات الدخول الخاصة بكم:\n- البريد الإلكتروني: ${email}\n- سيتم تزويدكم بكلمة المرور المؤقتة بشكل آمن ومنفصل (ويُطلب تغييرها عند أول دخول).\n\nنتطلع دائماً لخدمتكم بأفضل جودة.`;
   return `https://api.whatsapp.com/send?phone=${digits}&text=${encodeURIComponent(msg)}`;
 }
 
@@ -576,7 +579,7 @@ export function calculateExpenseSummary(
 export function parsePositiveMoney(raw: string | number): number | null {
   const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
   if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.round(n * 100) / 100;
+  return roundMoney(n);
 }
 
 const SAFE_PORTAL_PATH_REGEX = /^(chat|deliverables)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/[a-zA-Z0-9._-]+$/i;

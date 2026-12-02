@@ -1,11 +1,72 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://vivid-pulsee.netlify.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
+const MAX_BODY_BYTES = 10_500_000;
+const RATE_WINDOW_MS = 60_000;
+const MAX_REQUESTS_PER_MINUTE = 30;
+const userRateMap = new Map<string, { count: number; resetAt: number }>();
+
+function resolveCorsHeaders(req?: Request): Record<string, string> {
+  const configured = (Deno.env.get("ALLOWED_PORTAL_ORIGINS") ?? "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowedSet = new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured]);
+  const origin = req?.headers.get("origin") ?? "";
+  const isLocalDev = /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/i.test(origin);
+  const allowOrigin = origin && (allowedSet.has(origin) || isLocalDev)
+    ? origin
+    : "https://vivid-pulsee.netlify.app";
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Vary": "Origin",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+  };
+}
+
+let activeCorsHeaders: Record<string, string> = resolveCorsHeaders();
+
+function checkRateLimit(userId: string): boolean {
+  const now = Date.now();
+  const entry = userRateMap.get(userId);
+  if (!entry || now >= entry.resetAt) {
+    userRateMap.set(userId, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= MAX_REQUESTS_PER_MINUTE) return false;
+  entry.count += 1;
+  return true;
+}
+
+async function readBoundedText(req: Request, maxBytes: number): Promise<string> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error("BODY_TOO_LARGE");
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8").decode(merged);
+}
 
 interface ProviderSlot {
   provider: string;
@@ -20,7 +81,7 @@ interface ProviderSlot {
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" },
+    headers: { ...activeCorsHeaders, "Content-Type": "application/json; charset=utf-8" },
   });
 }
 
@@ -67,6 +128,7 @@ function isSafePublicHttpsUrl(rawUrl: string): boolean {
 
     const h = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (!h) return false;
+    if (/^\d+$/.test(h) || /^0x/i.test(h) || h.includes("::ffff:") || h.includes(":")) return false;
 
     const isPrivateOrLocal =
       h === "localhost" ||
@@ -74,15 +136,10 @@ function isSafePublicHttpsUrl(rawUrl: string): boolean {
       h.endsWith(".local") ||
       h.endsWith(".internal") ||
       h === "metadata.google.internal" ||
-      h === "::1" ||
-      h === "::" ||
-      h === "0:0:0:0:0:0:0:1" ||
-      h.includes("::ffff:") ||
-      /^f[cd][0-9a-f]{2}:/i.test(h) ||
-      /^fe[89ab][0-9a-f]:/i.test(h) ||
       /^(0\.|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h);
 
-    return !isPrivateOrLocal;
+    if (isPrivateOrLocal) return false;
+    return /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(h);
   } catch {
     return false;
   }
@@ -237,8 +294,9 @@ function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
 }
 
 Deno.serve(async (req: Request) => {
+  activeCorsHeaders = resolveCorsHeaders(req);
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return new Response("ok", { headers: activeCorsHeaders });
   }
 
   if (req.method !== "POST") {
@@ -282,9 +340,15 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, message: "المساعد زيد مخصص لصلاحية المدير العام (admin) فقط." }, 403);
     }
 
-    const rawText = await req.text();
-    if (rawText.length > 10_500_000) {
-      return jsonResponse({ ok: false, message: "حجم بيانات JSON يتجاوز الحد الأقصى المسموح." }, 413);
+    if (!checkRateLimit(callerProfile.id)) {
+      return jsonResponse({ ok: false, message: "تم تجاوز حد الطلبات المسموح به في الدقيقة؛ يرجى الانتظار قليلاً." }, 429);
+    }
+
+    let rawText: string;
+    try {
+      rawText = await readBoundedText(req, MAX_BODY_BYTES);
+    } catch {
+      return jsonResponse({ ok: false, message: "حجم بيانات JSON يتجاوز الحد الأقصى المسموح (10MB)." }, 413);
     }
 
     let body: Record<string, unknown>;

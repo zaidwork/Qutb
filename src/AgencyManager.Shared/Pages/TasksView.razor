@@ -1346,7 +1346,6 @@
     private string GetMemberGradient(string? name)
     {
         if (string.IsNullOrEmpty(name)) return "background: linear-gradient(135deg, #2563EB, #3B82F6);";
-        var hash = Math.Abs(name.GetHashCode());
         var palettes = new[]
         {
             "background: linear-gradient(135deg, #2563EB, #3B82F6);",
@@ -1356,7 +1355,8 @@
             "background: linear-gradient(135deg, #AF52DE, #C770F0);",
             "background: linear-gradient(135deg, #0284C7, #38BDF8);"
         };
-        return palettes[hash % palettes.Length];
+        var idx = (int)((uint)name.GetHashCode() % (uint)palettes.Length);
+        return palettes[idx];
     }
 
     private async Task ToggleTaskComplete(TaskItem task)
@@ -1514,7 +1514,8 @@
         {
             var task = OutageConfirmTask;
             var completeAfter = OutageThenCompleteTask;
-            var added = AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow, Math.Max(0m, approvedHours));
+            var clampedHours = Math.Clamp(approvedHours, 0m, 16m);
+            var added = AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow, clampedHours);
             if (completeAfter)
             {
                 task.Status = TaskItemStatus.Completed;

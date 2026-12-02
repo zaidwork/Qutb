@@ -28,27 +28,28 @@ window.agencyInterop = {
 
     printHtml: function (htmlContent) {
         var printIframe = document.getElementById('contract-print-iframe');
-        if (!printIframe) {
-            printIframe = document.createElement('iframe');
-            printIframe.id = 'contract-print-iframe';
-            printIframe.style.position = 'fixed';
-            printIframe.style.right = '0';
-            printIframe.style.bottom = '0';
-            printIframe.style.width = '0';
-            printIframe.style.height = '0';
-            printIframe.style.border = '0';
-            document.body.appendChild(printIframe);
+        if (printIframe && printIframe.parentNode) {
+            printIframe.parentNode.removeChild(printIframe);
         }
-
-        var doc = printIframe.contentWindow.document;
-        doc.open();
-        doc.write(htmlContent);
-        doc.close();
-
-        setTimeout(function () {
-            printIframe.contentWindow.focus();
-            printIframe.contentWindow.print();
-        }, 300);
+        printIframe = document.createElement('iframe');
+        printIframe.id = 'contract-print-iframe';
+        printIframe.setAttribute('sandbox', 'allow-modals');
+        printIframe.style.position = 'fixed';
+        printIframe.style.right = '0';
+        printIframe.style.bottom = '0';
+        printIframe.style.width = '0';
+        printIframe.style.height = '0';
+        printIframe.style.border = '0';
+        printIframe.onload = function () {
+            setTimeout(function () {
+                try {
+                    printIframe.contentWindow.focus();
+                    printIframe.contentWindow.print();
+                } catch (err) { console.error('Print error:', err); }
+            }, 220);
+        };
+        printIframe.srcdoc = String(htmlContent || '');
+        document.body.appendChild(printIframe);
     },
 
     applyAccentColor: function (name, customHex) {
@@ -772,24 +773,25 @@ window.zaidMagic = {
         this._pasteHandler = function (e) {
             if (!e.clipboardData || !e.clipboardData.items) return;
             var items = e.clipboardData.items;
+            var allowedImageMimes = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+            var maxPasteBytes = 5 * 1024 * 1024;
             for (var i = 0; i < items.length; i++) {
                 var item = items[i];
-                if (item.type && item.type.indexOf('image/') === 0) {
+                if (item.type && allowedImageMimes[item.type]) {
                     e.preventDefault();
                     var blob = item.getAsFile();
-                    if (!blob) continue;
+                    if (!blob || blob.size > maxPasteBytes) continue;
                     var reader = new FileReader();
-                    (function (mime) {
+                    (function (mime, safeExt) {
                         reader.onload = function () {
                             try {
                                 var res = String(reader.result || '');
                                 var commaIdx = res.indexOf(',');
                                 var b64 = commaIdx >= 0 ? res.slice(commaIdx + 1) : res;
-                                var ext = mime.split('/')[1] || 'png';
-                                dotNetHelper.invokeMethodAsync('HandlePastedImage', 'clipboard_' + Date.now() + '.' + ext, mime, b64);
+                                dotNetHelper.invokeMethodAsync('HandlePastedImage', 'clipboard_' + Date.now() + '.' + safeExt, mime, b64);
                             } catch (err) { }
                         };
-                    })(item.type);
+                    })(item.type, allowedImageMimes[item.type]);
                     reader.readAsDataURL(blob);
                 }
             }

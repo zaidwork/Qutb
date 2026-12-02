@@ -222,8 +222,8 @@ public static class ContractAndArchiveTests
                             filesView.Contains("filter-toolbar", StringComparison.Ordinal) &&
                             filesView.Contains("filter-segments", StringComparison.Ordinal) &&
                             !filesView.Contains("apple-segmented-control", StringComparison.Ordinal) &&
-                            File.ReadAllText(System.IO.Path.Combine(repoRoot, "installer", "VividPulseSetup.iss")).Contains("MyAppVersion \"3.0.0\"", StringComparison.Ordinal) &&
-                            File.ReadAllText(System.IO.Path.Combine(repoRoot, "installer", "VividPulseSetup.iss")).Contains("VividPulse-Setup-v3.0.0", StringComparison.Ordinal) &&
+                            File.ReadAllText(System.IO.Path.Combine(repoRoot, "installer", "VividPulseSetup.iss")).Contains($"MyAppVersion \"{AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}\"", StringComparison.Ordinal) &&
+                            File.ReadAllText(System.IO.Path.Combine(repoRoot, "installer", "VividPulseSetup.iss")).Contains($"VividPulse-Setup-v{AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}", StringComparison.Ordinal) &&
                             contractsView.Contains("DocumentLanguage.Hebrew", StringComparison.Ordinal) &&
                             contractsView.Contains("DocumentLanguage.BilingualArHe", StringComparison.Ordinal) &&
                             contractsView.Contains("ArchiveSvc.SaveDocumentAsync", StringComparison.Ordinal) &&

@@ -144,25 +144,53 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
   };
 
   const toggleStopwatch = async (task: TaskItemRow) => {
+    // ✅ SECURITY & CONCURRENCY FIX (M-02): استخدام RPC ذرّي يعتمد على ساعة الخادم مع سقف 12 ساعة
+    const { data: rpcRes, error: rpcErr } = await supabase.rpc('toggle_task_stopwatch_atomic', {
+      p_task_id: task.id,
+    });
+    if (!rpcErr && rpcRes) {
+      const res = rpcRes as { ok?: boolean; running?: boolean; added_hours?: number; msg?: string };
+      if (!res.ok) {
+        onNotify(res.msg ?? 'تعذر تحديث عداد الوقت.', 'error');
+        return;
+      }
+      onNotify(
+        res.running
+          ? `بدأ عداد الوقت للمهمة: ${task.title}`
+          : `تم حفظ ${res.added_hours ?? 0} ساعة عمل على: ${task.title}`
+      );
+      await loadData();
+      return;
+    }
+
+    const isMissingRpc = rpcErr && (rpcErr.code === 'PGRST202' || rpcErr.message?.includes('toggle_task_stopwatch_atomic'));
+    if (rpcErr && !isMissingRpc) {
+      onNotify(rpcErr.message, 'error');
+      return;
+    }
+
     const nowIso = new Date().toISOString();
     if (!task.is_timer_running) {
       const nextStatus = task.status === 1 ? 2 : task.status;
       const { error } = await supabase
         .from('task_items')
         .update({ is_timer_running: true, timer_started_at: nowIso, status: nextStatus })
-        .eq('id', task.id);
+        .eq('id', task.id)
+        .eq('is_timer_running', false);
       if (error) onNotify(error.message, 'error');
       else {
         onNotify(`بدأ عداد الوقت للمهمة: ${task.title}`);
         await loadData();
       }
     } else {
-      const added = task.timer_started_at ? computeElapsedHoursDelta(task.timer_started_at, nowIso) : 0;
+      const rawAdded = task.timer_started_at ? computeElapsedHoursDelta(task.timer_started_at, nowIso) : 0;
+      const added = Math.min(12, Math.max(0, rawAdded));
       const total = Math.round((Number(task.actual_hours_spent || 0) + added) * 100) / 100;
       const { error } = await supabase
         .from('task_items')
         .update({ is_timer_running: false, timer_started_at: null, actual_hours_spent: total })
-        .eq('id', task.id);
+        .eq('id', task.id)
+        .eq('is_timer_running', true);
       if (error) onNotify(error.message, 'error');
       else {
         onNotify(`تم حفظ ${added} ساعة عمل على: ${task.title}`);
@@ -268,7 +296,7 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
                 </div>
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div className="chips-scroll">
               {([
                 { id: 'all', label: 'كل المهام' },
                 { id: 'open', label: 'الجاهزة / المفتوحة' },
@@ -283,7 +311,7 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
                   key={pill.id}
                   type="button"
                   className={taskFilter === pill.id ? 'btn-primary' : 'btn-secondary'}
-                  style={{ padding: '4px 10px', fontSize: 11.5, minHeight: 28 }}
+                  style={{ padding: '6px 12px', fontSize: 12, minHeight: 34, borderRadius: 999 }}
                   onClick={() => setTaskFilter(pill.id)}
                 >
                   {pill.label}
@@ -518,16 +546,19 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
 
       <nav className="mobile-bottom-dock" aria-label="التنقل للفريق">
         <button type="button" className={`dock-item ${tab === 'tasks' ? 'active' : ''}`} onClick={() => setTab('tasks')}>
-          <Briefcase size={19} />
-          <span>مهامي ({tasks.length})</span>
+          <Briefcase size={20} />
+          <span>مهامي</span>
+          {tasks.filter((t) => t.status !== 4).length > 0 && (
+            <span className="dock-badge">{tasks.filter((t) => t.status !== 4).length}</span>
+          )}
         </button>
         <button type="button" className={`dock-item ${tab === 'advances' ? 'active' : ''}`} onClick={() => setTab('advances')}>
-          <Wallet size={19} />
-          <span>مستحقاتي وسلف</span>
+          <Wallet size={20} />
+          <span>مستحقاتي</span>
         </button>
         <button type="button" className={`dock-item ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
-          <MessageCircle size={19} />
-          <span>الجروبات والشات</span>
+          <MessageCircle size={20} />
+          <span>المراسلة</span>
         </button>
       </nav>
     </div>

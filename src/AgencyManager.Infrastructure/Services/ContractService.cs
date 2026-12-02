@@ -17,58 +17,74 @@ public class ContractService
         _context = context;
     }
 
+    private static readonly SemaphoreSlim DecomposeGate = new(1, 1);
+
     /// <summary>
     /// تفكيك بنود العقد تلقائياً إلى تاسكات مخصصة لكل تخصص في الفريق (مبرمج، مصمم، مونتير)
     /// </summary>
     public async Task<int> DecomposeContractToTasksAsync(Guid contractId)
     {
-        var contract = await _context.Contracts
-            .Include(c => c.Items)
-            .FirstOrDefaultAsync(c => c.Id == contractId);
-
-        if (contract == null || contract.Items.Count == 0) return 0;
-
-        var teamMembers = await _context.TeamMembers.Where(m => m.IsActive).ToListAsync();
-        if (teamMembers.Count == 0) return 0;
-
-        int tasksCreated = 0;
-
-        foreach (var item in contract.Items.Where(i => !i.IsConvertedToTask))
+        await DecomposeGate.WaitAsync();
+        try
         {
-            // إيجاد العضو المناسب حسب المنصب الديناميكي أولاً ثم التخصص الأساسي
-            TeamMember? targetMember = null;
-            if (!string.IsNullOrWhiteSpace(item.CustomRoleKey))
+            await using var tx = await _context.Database.BeginTransactionAsync();
+
+            var contract = await _context.Contracts
+                .Include(c => c.Items)
+                .FirstOrDefaultAsync(c => c.Id == contractId);
+
+            if (contract == null || contract.Items.Count == 0 || contract.Status == ContractStatus.Cancelled)
+                return 0;
+
+            var pendingItems = contract.Items.Where(i => !i.IsConvertedToTask).ToList();
+            if (pendingItems.Count == 0) return 0;
+
+            var teamMembers = await _context.TeamMembers.Where(m => m.IsActive).ToListAsync();
+            if (teamMembers.Count == 0) return 0;
+
+            int tasksCreated = 0;
+
+            foreach (var item in pendingItems)
             {
-                targetMember = teamMembers.FirstOrDefault(m =>
-                    string.Equals(m.CustomRoleKey, item.CustomRoleKey, StringComparison.OrdinalIgnoreCase));
+                TeamMember? targetMember = null;
+                if (!string.IsNullOrWhiteSpace(item.CustomRoleKey))
+                {
+                    targetMember = teamMembers.FirstOrDefault(m =>
+                        string.Equals(m.CustomRoleKey, item.CustomRoleKey, StringComparison.OrdinalIgnoreCase));
+                }
+                targetMember ??= teamMembers.FirstOrDefault(m => m.Role == item.TargetRole)
+                                 ?? teamMembers.FirstOrDefault(m => m.Role != RoleType.Admin)
+                                 ?? teamMembers.First();
+
+                var task = new TaskItem
+                {
+                    Title = $"[{contract.Title}] {item.Title}",
+                    Description = item.Description,
+                    ContractId = contract.Id,
+                    AssignedToUserId = item.AssignedToUserId ?? targetMember.Id,
+                    Deadline = contract.DeliveryDeadline,
+                    EstimatedHours = Math.Max(0m, item.EstimatedHours),
+                    ActualHoursSpent = 0,
+                    ProgressPercentage = 0,
+                    Status = TaskItemStatus.Pending,
+                    Priority = TaskPriority.High,
+                    DeliverableLinkOrNotes = "مهمة تم توليدها تلقائياً من بنود العقد الرسمي"
+                };
+
+                item.IsConvertedToTask = true;
+                item.AssignedToUserId = task.AssignedToUserId;
+                _context.TaskItems.Add(task);
+                tasksCreated++;
             }
-            targetMember ??= teamMembers.FirstOrDefault(m => m.Role == item.TargetRole)
-                             ?? teamMembers.FirstOrDefault(m => m.Role != RoleType.Admin)
-                             ?? teamMembers.First();
 
-            var task = new TaskItem
-            {
-                Title = $"[{contract.Title}] {item.Title}",
-                Description = item.Description,
-                ContractId = contract.Id,
-                AssignedToUserId = item.AssignedToUserId ?? targetMember.Id,
-                Deadline = contract.DeliveryDeadline,
-                EstimatedHours = item.EstimatedHours,
-                ActualHoursSpent = 0,
-                ProgressPercentage = 0,
-                Status = TaskItemStatus.Pending,
-                Priority = TaskPriority.High,
-                DeliverableLinkOrNotes = "مهمة تم توليدها تلقائياً من بنود العقد الرسمي"
-            };
-
-            item.IsConvertedToTask = true;
-            item.AssignedToUserId = task.AssignedToUserId;
-            _context.TaskItems.Add(task);
-            tasksCreated++;
+            await _context.SaveChangesAsync();
+            await tx.CommitAsync();
+            return tasksCreated;
         }
-
-        await _context.SaveChangesAsync();
-        return tasksCreated;
+        finally
+        {
+            DecomposeGate.Release();
+        }
     }
 
     /// <summary>

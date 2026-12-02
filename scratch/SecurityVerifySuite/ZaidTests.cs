@@ -255,15 +255,18 @@ public static class ZaidTests
                         return "تم تحديث إعدادات الوكالة والمظهر بنجاح.";
                     });
 
-                // Z11: Add TeamMember + update + set PIN + confirm delete
-                var addMem = fullExecutor.ExecuteToolCallAsync(
+                // Z11: Add TeamMember with PIN requires 1-click confirmation (C-02), then creates member with hashed credentials & 6-digit PIN
+                var pendingAddMem = fullExecutor.ExecuteToolCallAsync(
                     "manage_team_member",
                     JsonDocument.Parse("""{"action":"add","full_name":"سعيد أبو هلال","role":"Designer","monthly_salary":6500,"phone":"0599445566","email":"saeed@vivid.ps","pin":"482917"}""").RootElement,
                     RoleType.Admin).GetAwaiter().GetResult();
+                var addMem = pendingAddMem.RequiresConfirmation && pendingAddMem.PendingAction != null
+                    ? fullExecutor.ConfirmPendingActionAsync(pendingAddMem.PendingAction, RoleType.Admin).GetAwaiter().GetResult()
+                    : pendingAddMem;
                 var member = db.TeamMembers.FirstOrDefault(m => m.FullName == "سعيد أبو هلال");
                 var authCheck = member != null && teamAuthSvc.AuthenticateMember(member.Id, "482917").Success;
-                assert(addMem.Executed && member != null && authCheck,
-                    "Z11 manage_team_member creates member with hashed credentials and sets 6-digit PIN", addMem.Message);
+                assert(pendingAddMem.RequiresConfirmation && addMem.Executed && member != null && authCheck,
+                    "Z11 manage_team_member with PIN enforces confirmation card and creates member with hashed credentials and 6-digit PIN", addMem.Message);
 
                 var updMem = fullExecutor.ExecuteToolCallAsync(
                     "manage_team_member",

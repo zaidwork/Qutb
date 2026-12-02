@@ -927,13 +927,13 @@ else
 
     private async Task TogglePinThreadAsync(Guid threadId)
     {
-        await ZaidSvc.ToggleThreadPinAsync(threadId);
+        await ZaidSvc.ToggleThreadPinAsync(threadId, State.CurrentRole);
         Threads = await ZaidSvc.LoadThreadsAsync(ThreadSearchQuery);
     }
 
     private async Task DeleteThreadAsync(Guid threadId)
     {
-        await ZaidSvc.DeleteThreadAsync(threadId);
+        await ZaidSvc.DeleteThreadAsync(threadId, State.CurrentRole);
         if (ActiveThreadId == threadId)
         {
             ActiveThreadId = Guid.NewGuid();
@@ -1060,6 +1060,11 @@ else
         if (PendingImages.Count >= ZaidImageHelper.MaxImagesPerRequest)
         {
             State.ShowNotification($"الحد الأقصى {ZaidImageHelper.MaxImagesPerRequest} صور بالرسالة", "warning");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(base64Data) || base64Data.Length > 7_000_000)
+        {
+            State.ShowNotification("الصورة الملصقة تتجاوز الحد الأقصى الآمن (5 ميجابايت).", "warning");
             return;
         }
         PendingImages.Add(new ZaidImageInput(fileName, contentType, base64Data));
@@ -1255,7 +1260,7 @@ else
 
     private async Task CancelCardAsync(Guid messageId, string actionId)
     {
-        await ZaidSvc.CancelConfirmationCardAsync(messageId, actionId);
+        await ZaidSvc.CancelConfirmationCardAsync(messageId, actionId, State.CurrentRole);
         await LoadDataAsync();
         State.ShowNotification("تم إلغاء الإجراء بناءً على طلبك", "info");
     }
@@ -1283,7 +1288,7 @@ else
     private async Task ClearChatAsync()
     {
         ConfirmClearChat = false;
-        await ZaidSvc.ClearChatHistoryAsync(ActiveThreadId);
+        await ZaidSvc.ClearChatHistoryAsync(ActiveThreadId, State.CurrentRole);
         ActiveThreadId = Guid.NewGuid();
         State.ActiveZaidThreadId = ActiveThreadId;
         await LoadDataAsync();

@@ -164,11 +164,15 @@ public sealed class DocumentArchiveService
         return combined;
     }
 
+    public const long MaxArchiveDocumentBytes = 50L * 1024L * 1024L;
+
     public async Task<ArchivedDocument> SaveDocumentAsync(SaveDocumentRequest req)
     {
         ArgumentNullException.ThrowIfNull(req);
         if (req.Bytes == null || req.Bytes.Length == 0)
             throw new ArgumentException("محتوى الملف فارغ.", nameof(req));
+        if (req.Bytes.LongLength > MaxArchiveDocumentBytes)
+            throw new ArgumentException("حجم المستند يتجاوز الحد الأقصى المسموح (50 ميجابايت).", nameof(req));
 
         var category = NormalizeCategory(req.Category);
         var ext = req.MimeType.Contains("html", StringComparison.OrdinalIgnoreCase) ? ".html" : ".pdf";
@@ -212,16 +216,25 @@ public sealed class DocumentArchiveService
             Notes = req.Notes?.Trim() ?? string.Empty
         };
 
-        if (_dbFactory != null)
+        try
         {
-            await using var ctx = await _dbFactory.CreateDbContextAsync();
-            ctx.ArchivedDocuments.Add(entity);
-            await ctx.SaveChangesAsync();
+            if (_dbFactory != null)
+            {
+                await using var ctx = await _dbFactory.CreateDbContextAsync();
+                ctx.ArchivedDocuments.Add(entity);
+                await ctx.SaveChangesAsync();
+            }
+            else
+            {
+                _db.ArchivedDocuments.Add(entity);
+                await _db.SaveChangesAsync();
+            }
         }
-        else
+        catch
         {
-            _db.ArchivedDocuments.Add(entity);
-            await _db.SaveChangesAsync();
+            // ✅ تنظيف الملف من القرص عند فشل حفظ السجل في قاعدة البيانات
+            try { if (File.Exists(fullPath)) File.Delete(fullPath); } catch { }
+            throw;
         }
 
         _notifier?.NotifyChanged(entity.Id);

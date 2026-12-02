@@ -44,7 +44,7 @@ export function PublicTrackView({ token, onExitToLogin }: PublicTrackViewProps) 
   }, [token, retryNonce]);
 
   return (
-    <div style={{ minHeight: '100dvh', padding: 16, display: 'grid', placeItems: 'center' }}>
+    <div className="safe-viewport-center">
       <div className="glass-panel card-pad" style={{ width: '100%', maxWidth: 680, display: 'flex', flexDirection: 'column', gap: 16 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

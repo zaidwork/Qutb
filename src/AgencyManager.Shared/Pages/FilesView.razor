@@ -404,6 +404,11 @@
 
     private async Task DeleteDocumentAsync(ArchivedDocument doc)
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("حذف المستندات الرسمية المؤرشفة مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         ConfirmDeleteId = null;
         if (PreviewDocument?.Id == doc.Id)
         {

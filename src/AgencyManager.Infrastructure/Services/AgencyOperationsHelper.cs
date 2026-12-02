@@ -272,13 +272,19 @@ public static class AgencyOperationsHelper
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(updatedValues);
 
+        var cleanAmount = Math.Round(updatedValues.Amount, 2, MidpointRounding.AwayFromZero);
+        if (cleanAmount <= 0m)
+        {
+            throw new ArgumentOutOfRangeException(nameof(updatedValues), "قيمة الشيك يجب أن تكون أكبر من صفر.");
+        }
+
         target.ClientId = updatedValues.ClientId;
         target.ContractId = updatedValues.ContractId;
         target.CheckNumber = (updatedValues.CheckNumber ?? string.Empty).Trim();
         target.BankName = (updatedValues.BankName ?? string.Empty).Trim();
         target.BranchName = (updatedValues.BranchName ?? string.Empty).Trim();
         target.DrawerName = (updatedValues.DrawerName ?? string.Empty).Trim();
-        target.Amount = updatedValues.Amount;
+        target.Amount = cleanAmount;
         target.ReceivedDate = updatedValues.ReceivedDate;
         target.DueDate = updatedValues.DueDate;
         target.Notes = (updatedValues.Notes ?? string.Empty).Trim();

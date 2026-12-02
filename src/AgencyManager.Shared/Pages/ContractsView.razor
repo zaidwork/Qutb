@@ -1191,6 +1191,16 @@
                     return;
                 }
 
+                if (existing.ClientId != NewContract.ClientId)
+                {
+                    var hasLinkedFinancials = await Db.PaymentRecords.AnyAsync(p => p.ContractId == existing.Id && p.IsConfirmed) ||
+                                              await Db.BankChecks.AnyAsync(ch => ch.ContractId == existing.Id);
+                    if (hasLinkedFinancials)
+                    {
+                        State.ShowNotification("لا يمكن تغيير العميل لعقد مرتبط بسندات قبض أو شيكات حفاظاً على تطابق دفتر الأستاذ.", "warning");
+                        return;
+                    }
+                }
                 existing.ClientId = NewContract.ClientId;
                 existing.ContractNumber = string.IsNullOrWhiteSpace(NewContract.ContractNumber) ? existing.ContractNumber : NewContract.ContractNumber.Trim();
                 existing.Title = NewContract.Title.Trim();
@@ -1297,6 +1307,11 @@
 
     private async Task DeleteContract(Contract contract)
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("حذف العقود مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (IsBusy) return;
         IsBusy = true;
         ConfirmDeleteContractId = null;

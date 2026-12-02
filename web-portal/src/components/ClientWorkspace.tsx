@@ -1,5 +1,15 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, MessageCircle, FolderKanban, Edit3, Printer, Palette, Copy } from 'lucide-react';
+import {
+  CheckCircle2,
+  MessageCircle,
+  FolderKanban,
+  Edit3,
+  Printer,
+  Palette,
+  Copy,
+  Home,
+  Wallet,
+} from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
   allocateClientPaymentsToContracts,
@@ -26,11 +36,14 @@ interface ClientWorkspaceProps {
   onNotify: (msg: string, tone?: 'success' | 'error') => void;
 }
 
+type ClientTab = 'overview' | 'projects' | 'finance' | 'chat';
+
 export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
   const tabKey = `vp_client_tab_${profile.id}`;
-  const [tab, setTab] = useState<'overview' | 'chat'>(() => {
+  const [tab, setTab] = useState<ClientTab>(() => {
     try {
-      return (sessionStorage.getItem(tabKey) as 'overview' | 'chat') || 'overview';
+      const saved = sessionStorage.getItem(tabKey) as ClientTab | null;
+      return saved && ['overview', 'projects', 'finance', 'chat'].includes(saved) ? saved : 'overview';
     } catch {
       return 'overview';
     }
@@ -49,7 +62,7 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
   useEffect(() => {
     try {
       sessionStorage.setItem(tabKey, tab);
-    } catch { }
+    } catch { /* ignore */ }
   }, [tab, tabKey]);
 
   const loadData = async () => {
@@ -93,6 +106,7 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
   const financials = calculateClientFinancials(contracts, payments);
   const contractAlloc = allocateClientPaymentsToContracts(contracts, payments);
   const activeContractsCount = contracts.filter((c) => c.status !== 4).length;
+  const pendingApprovalCount = tasks.filter((t) => !t.client_approved && (t.status === 3 || t.status === 4)).length;
 
   const openPrintableMonthlyPdf = () => {
     const monthLabel = new Date().toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' });
@@ -153,6 +167,10 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
       onNotify('يرجى كتابة ملاحظات التعديل المطلوبة أولاً.', 'error');
       return;
     }
+    if (feedbackModalTask.current_revisions_count >= feedbackModalTask.max_free_revisions) {
+      onNotify('تم استنفاد رصيد التعديلات المجانية لهذه المرحلة — تواصل مع الإدارة عبر المراسلة.', 'error');
+      return;
+    }
 
     setActionBusy(true);
     try {
@@ -163,7 +181,8 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
           client_feedback: feedbackText.trim(),
           current_revisions_count: feedbackModalTask.current_revisions_count + 1,
         })
-        .eq('id', feedbackModalTask.id);
+        .eq('id', feedbackModalTask.id)
+        .eq('current_revisions_count', feedbackModalTask.current_revisions_count);
 
       if (error) onNotify(error.message, 'error');
       else {
@@ -178,12 +197,229 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
     }
   };
 
+  const renderContractsSection = () => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      {contracts.length === 0 ? (
+        <div className="glass-panel card-pad" style={{ textAlign: 'center', color: 'var(--text-muted)' }}>
+          لا توجد مشاريع أو عقود مسجلة حالياً.
+        </div>
+      ) : (
+        contracts.map((c) => {
+          const cTasks = tasks.filter((t) => t.contract_id === c.id);
+          const pct = calculateContractProgress(c.status, cTasks);
+          const cFin = contractAlloc.get(c.id);
+          return (
+            <div key={c.id} className="glass-panel card-pad">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
+                <div style={{ flex: 1, minWidth: 200 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span className="badge badge-blue font-mono dir-ltr">{c.contract_number}</span>
+                    {c.is_retainer && <span className="badge badge-green">باقة شهرية</span>}
+                    {c.status === 4 && <span className="badge badge-red">ملغي</span>}
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      style={{ padding: '4px 9px', fontSize: 11, minHeight: 28 }}
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(`${window.location.origin}/?track=${c.tracking_token}`);
+                        onNotify('تم نسخ رابط المتابعة المباشر للمشروع.');
+                      }}
+                    >
+                      <Copy size={11} /> رابط المتابعة
+                    </button>
+                  </div>
+                  <h3 style={{ margin: '7px 0 3px 0', fontSize: 16 }}>{c.title}</h3>
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                    {contractStatusLabel(c.status)} • التسليم: <span className="font-mono dir-ltr">{safeDateSlice(c.delivery_deadline)}</span>
+                  </div>
+                  {c.status !== 4 && cFin && (
+                    <div style={{ fontSize: 12, marginTop: 6, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                      <span>القيمة: <strong className="font-mono dir-ltr">{formatIls(cFin.agreedAmount)}</strong></span>
+                      <span style={{ color: 'var(--green)' }}>المدفوع: <strong className="font-mono dir-ltr">{formatIls(cFin.effectivePaid)}</strong></span>
+                      <span style={{ color: cFin.remainingBalance > 0 ? 'var(--amber)' : 'var(--green)' }}>المتبقي: <strong className="font-mono dir-ltr">{formatIls(cFin.remainingBalance)}</strong></span>
+                    </div>
+                  )}
+                </div>
+                <div style={{ textAlign: 'left' }}>
+                  <div style={{ fontSize: 22, fontWeight: 900, color: 'var(--primary-blue)' }}>{pct}%</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>نسبة الإنجاز</div>
+                </div>
+              </div>
+
+              <div style={{ height: 9, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden', marginTop: 12 }}>
+                <div style={{ height: '100%', width: `${pct}%`, background: 'linear-gradient(90deg, #1d4ed8, #10b981)', transition: 'width 0.35s ease' }} />
+              </div>
+
+              <h4 style={{ margin: '14px 0 8px 0', fontSize: 13.5 }}>مراحل التنفيذ والتسليم ({cTasks.length})</h4>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {cTasks.map((t) => {
+                  const remainingRevs = Math.max(0, t.max_free_revisions - t.current_revisions_count);
+                  return (
+                    <div key={t.id} style={{ padding: '12px 13px', borderRadius: 15, background: 'rgba(255,255,255,0.72)', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                      <div style={{ flex: 1, minWidth: 190 }}>
+                        <div style={{ fontWeight: 700, fontSize: 13.5 }}>{t.title}</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 3 }}>
+                          <span>{taskStatusLabel(t.status)} • {t.progress_percentage}%</span>
+                          <span className={`badge ${remainingRevs > 0 ? 'badge-blue' : 'badge-amber'}`}>
+                            التعديلات المتبقية: {remainingRevs} / {t.max_free_revisions}
+                          </span>
+                        </div>
+                        {t.deliverable_link_or_notes && (
+                          <div style={{ fontSize: 12, marginTop: 4, color: 'var(--primary-blue)', wordBreak: 'break-word' }}>
+                            المخرجات: {t.deliverable_link_or_notes}
+                          </div>
+                        )}
+                        {t.client_feedback && (
+                          <div style={{ fontSize: 12, marginTop: 2, color: 'var(--amber)' }}>ملاحظتك: {t.client_feedback}</div>
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                        {t.client_approved ? (
+                          <span className="badge badge-green">معتمد منكم ✓</span>
+                        ) : (
+                          (t.status === 3 || t.status === 4) && (
+                            <>
+                              <button type="button" className="btn-secondary btn-success" disabled={actionBusy} onClick={() => void approveStage(t)}>
+                                <CheckCircle2 size={14} />
+                                <span>اعتماد</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={actionBusy || remainingRevs <= 0}
+                                onClick={() => { setFeedbackModalTask(t); setFeedbackText(''); }}
+                              >
+                                <Edit3 size={14} />
+                                <span>طلب تعديل</span>
+                              </button>
+                            </>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+
+  const renderFinanceSection = () => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <div style={{ fontSize: 13, fontWeight: 800, color: 'var(--text-primary)' }}>كشف الحساب والمدفوعات والشيكات</div>
+        <button type="button" className="btn-primary" style={{ padding: '7px 14px', fontSize: 12.5, minHeight: 38 }} onClick={openPrintableMonthlyPdf}>
+          <Printer size={14} />
+          <span>تحميل كشف الحساب PDF</span>
+        </button>
+      </div>
+
+      <div className="grid-2">
+        <div className="glass-panel card-pad">
+          <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5 }}>سجل الدفعات ({payments.length})</h3>
+          {payments.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>لا توجد دفعات مسجلة بعد.</div>
+          ) : (
+            <>
+              <div className="table-wrap desktop-table-only">
+                <table className="glass-table">
+                  <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th>الحالة</th><th>المرجع</th></tr></thead>
+                  <tbody>
+                    {payments.map((p) => (
+                      <tr key={p.id} style={p.is_confirmed ? undefined : { opacity: 0.6 }}>
+                        <td className="font-mono dir-ltr">{safeDateSlice(p.payment_date)}</td>
+                        <td className="font-mono dir-ltr" style={{ color: p.is_confirmed ? 'var(--green)' : 'var(--text-muted)', fontWeight: 700, textDecoration: p.is_confirmed ? 'none' : 'line-through' }}>{formatIls(p.amount)}</td>
+                        <td>{paymentMethodLabel(p.method)}</td>
+                        <td>
+                          <span className={`badge ${p.is_confirmed ? 'badge-green' : 'badge-red'}`}>
+                            {p.is_confirmed ? 'مؤكدة' : 'ملغاة / مرتجع'}
+                          </span>
+                        </td>
+                        <td className="font-mono dir-ltr">{p.reference_number || '-'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mobile-card-list">
+                {payments.map((p) => (
+                  <div key={p.id} className="mobile-record-card" style={p.is_confirmed ? undefined : { opacity: 0.65 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong className="font-mono dir-ltr" style={{ fontSize: 16, color: p.is_confirmed ? 'var(--green)' : 'var(--text-muted)' }}>{formatIls(p.amount)}</strong>
+                      <span className={`badge ${p.is_confirmed ? 'badge-green' : 'badge-red'}`}>{p.is_confirmed ? 'مؤكدة' : 'ملغاة'}</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>{paymentMethodLabel(p.method)}</span>
+                      <span className="font-mono dir-ltr">{safeDateSlice(p.payment_date)}</span>
+                    </div>
+                    {p.reference_number && <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>المرجع: <span className="font-mono dir-ltr">{p.reference_number}</span></div>}
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="glass-panel card-pad">
+          <h3 style={{ margin: '0 0 12px 0', fontSize: 15.5 }}>الشيكات المرتبطة ({checks.length})</h3>
+          {checks.length === 0 ? (
+            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>لا توجد شيكات مسجلة.</div>
+          ) : (
+            <>
+              <div className="table-wrap desktop-table-only">
+                <table className="glass-table">
+                  <thead><tr><th>رقم الشيك</th><th>البنك</th><th>المبلغ</th><th>الاستحقاق</th><th>الحالة</th></tr></thead>
+                  <tbody>
+                    {checks.map((ch) => (
+                      <tr key={ch.id}>
+                        <td className="font-mono dir-ltr">#{ch.check_number}</td>
+                        <td>{ch.bank_name}</td>
+                        <td className="font-mono dir-ltr" style={{ fontWeight: 700 }}>{formatIls(ch.amount)}</td>
+                        <td className="font-mono dir-ltr">{safeDateSlice(ch.due_date)}</td>
+                        <td><span className="badge badge-gray">{checkStatusLabel(ch.status)}</span></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mobile-card-list">
+                {checks.map((ch) => (
+                  <div key={ch.id} className="mobile-record-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong className="font-mono dir-ltr" style={{ fontSize: 15.5 }}>{formatIls(ch.amount)}</strong>
+                      <span className="badge badge-gray">{checkStatusLabel(ch.status)}</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>{ch.bank_name} • <span className="font-mono dir-ltr">#{ch.check_number}</span></span>
+                      <span className="font-mono dir-ltr">{safeDateSlice(ch.due_date)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div>
       <div className="nav-pills-bar desktop-only-pills">
         <button type="button" className={`nav-pill-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
+          <Home size={15} />
+          <span>الملخص الرئيسي</span>
+        </button>
+        <button type="button" className={`nav-pill-btn ${tab === 'projects' ? 'active' : ''}`} onClick={() => setTab('projects')}>
           <FolderKanban size={15} />
-          <span>مشاريعي والحساب المالي</span>
+          <span>مشاريعي والتسليمات ({contracts.length})</span>
+        </button>
+        <button type="button" className={`nav-pill-btn ${tab === 'finance' ? 'active' : ''}`} onClick={() => setTab('finance')}>
+          <Wallet size={15} />
+          <span>المدفوعات والشيكات</span>
         </button>
         <button type="button" className={`nav-pill-btn ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
           <MessageCircle size={15} />
@@ -191,11 +427,11 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
         </button>
       </div>
 
-      {tab === 'chat' ? (
-        <ChatCenter profile={profile} onNotify={onNotify} />
-      ) : (
-        <>
-          <div className="kpi-row">
+      {tab === 'chat' && <ChatCenter profile={profile} onNotify={onNotify} />}
+
+      {tab === 'overview' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="kpi-row" style={{ marginBottom: 0 }}>
             <div className="glass-panel kpi-tile">
               <span className="kpi-lbl">إجمالي قيمة العقود</span>
               <span className="kpi-val dir-ltr">{formatIls(financials.totalAgreed)}</span>
@@ -219,21 +455,24 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-muted)' }}>لوحة متابعة المشاريع والفواتير الخاصة بكم</div>
-            <button type="button" className="btn-primary" style={{ padding: '7px 14px', fontSize: 12.5, minHeight: 38 }} onClick={openPrintableMonthlyPdf}>
+          <div className="glass-panel card-pad" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+            <div>
+              <div style={{ fontWeight: 800, fontSize: 14.5 }}>كشف الحساب والملخص الشهري</div>
+              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>يمكنك تحميل أو طباعة ملخص مشاريعك ومدفوعاتك بضغطة زر.</div>
+            </div>
+            <button type="button" className="btn-primary" style={{ padding: '8px 14px', fontSize: 12.5 }} onClick={openPrintableMonthlyPdf}>
               <Printer size={14} />
-              <span>تحميل كشف الحساب / الملخص الشهري PDF</span>
+              <span>تحميل التقرير PDF</span>
             </button>
           </div>
 
           {brandKit && (brandKit.colors || brandKit.fonts || brandKit.links_notes) && (
-            <div className="glass-panel card-pad" style={{ marginBottom: 14 }}>
+            <div className="glass-panel card-pad">
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, marginBottom: 8 }}>
                 <Palette size={15} color="var(--primary-blue)" />
                 <span>حقيبة الهوية البصرية المعتمدة لعلامتكم (Brand Kit)</span>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, fontSize: 12.5 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, fontSize: 12.5 }}>
                 {brandKit.colors && <div><strong>الألوان:</strong> <span className="font-mono dir-ltr">{brandKit.colors}</span></div>}
                 {brandKit.fonts && <div><strong>الخطوط:</strong> {brandKit.fonts}</div>}
                 {brandKit.links_notes && <div><strong>روابط الملفات:</strong> <span className="dir-ltr">{brandKit.links_notes}</span></div>}
@@ -241,150 +480,12 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
             </div>
           )}
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            {contracts.map((c) => {
-              const cTasks = tasks.filter((t) => t.contract_id === c.id);
-              const pct = calculateContractProgress(c.status, cTasks);
-              const cFin = contractAlloc.get(c.id);
-              return (
-                <div key={c.id} className="glass-panel card-pad">
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                    <div>
-                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                        <span className="badge badge-blue font-mono dir-ltr">{c.contract_number}</span>
-                        {c.is_retainer && <span className="badge badge-green">باقة شهرية</span>}
-                        {c.status === 4 && <span className="badge badge-red">ملغي</span>}
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          style={{ padding: '3px 8px', fontSize: 11, minHeight: 26 }}
-                          onClick={async () => {
-                            await navigator.clipboard.writeText(`${window.location.origin}/?track=${c.tracking_token}`);
-                            onNotify('تم نسخ رابط المتابعة المباشر للمشروع.');
-                          }}
-                        >
-                          <Copy size={11} /> رابط المتابعة
-                        </button>
-                      </div>
-                      <h3 style={{ margin: '6px 0 2px 0' }}>{c.title}</h3>
-                      <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                        {contractStatusLabel(c.status)} • التسليم المتوقع: <span className="font-mono dir-ltr">{safeDateSlice(c.delivery_deadline)}</span>
-                      </div>
-                      {c.status !== 4 && cFin && (
-                        <div style={{ fontSize: 12, marginTop: 4, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                          <span>القيمة: <strong className="font-mono dir-ltr">{formatIls(cFin.agreedAmount)}</strong></span>
-                          <span style={{ color: 'var(--green)' }}>المدفوع: <strong className="font-mono dir-ltr">{formatIls(cFin.effectivePaid)}</strong></span>
-                          <span style={{ color: cFin.remainingBalance > 0 ? 'var(--amber)' : 'var(--green)' }}>المتبقي: <strong className="font-mono dir-ltr">{formatIls(cFin.remainingBalance)}</strong></span>
-                        </div>
-                      )}
-                    </div>
-                    <div style={{ textAlign: 'left' }}>
-                      <div style={{ fontSize: 22, fontWeight: 900, color: 'var(--primary-blue)' }}>{pct}%</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>نسبة الإنجاز</div>
-                    </div>
-                  </div>
-
-                  <div style={{ height: 10, borderRadius: 999, background: '#e2e8f0', overflow: 'hidden', marginTop: 12 }}>
-                    <div style={{ height: '100%', width: `${pct}%`, background: 'linear-gradient(90deg, #1d4ed8, #10b981)' }} />
-                  </div>
-
-                  <h4 style={{ margin: '16px 0 8px 0', fontSize: 14 }}>مراحل التنفيذ والتسليم ({cTasks.length})</h4>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    {cTasks.map((t) => {
-                      const remainingRevs = Math.max(0, t.max_free_revisions - t.current_revisions_count);
-                      return (
-                      <div key={t.id} style={{ padding: '12px 14px', borderRadius: 14, background: 'rgba(255,255,255,0.65)', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-                        <div style={{ flex: 1, minWidth: 200 }}>
-                          <div style={{ fontWeight: 700, fontSize: 13.5 }}>{t.title}</div>
-                          <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
-                            <span>{taskStatusLabel(t.status)} • {t.progress_percentage}%</span>
-                            <span className={`badge ${remainingRevs > 0 ? 'badge-blue' : 'badge-amber'}`}>
-                              المراجعات المجانية المتبقية: {remainingRevs} من {t.max_free_revisions}
-                            </span>
-                          </div>
-                          {t.deliverable_link_or_notes && (
-                            <div style={{ fontSize: 12, marginTop: 4, color: 'var(--primary-blue)' }}>
-                              المخرجات: {t.deliverable_link_or_notes}
-                            </div>
-                          )}
-                          {t.client_feedback && (
-                            <div style={{ fontSize: 12, marginTop: 2, color: 'var(--amber)' }}>ملاحظتك: {t.client_feedback}</div>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                          {t.client_approved ? (
-                            <span className="badge badge-green">معتمد منكم ✓</span>
-                          ) : (
-                            (t.status === 3 || t.status === 4) && (
-                              <>
-                                <button type="button" className="btn-secondary btn-success" onClick={() => void approveStage(t)}>
-                                  <CheckCircle2 size={13} />
-                                  <span>اعتماد</span>
-                                </button>
-                                <button type="button" className="btn-secondary" onClick={() => { setFeedbackModalTask(t); setFeedbackText(''); }}>
-                                  <Edit3 size={13} />
-                                  <span>طلب تعديل</span>
-                                </button>
-                              </>
-                            )
-                          )}
-                        </div>
-                      </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
-
-            <div className="grid-2">
-              <div className="glass-panel card-pad">
-                <h3 style={{ margin: '0 0 12px 0', fontSize: 16 }}>سجل الدفعات ({payments.length})</h3>
-                <div className="table-wrap">
-                  <table className="glass-table">
-                    <thead><tr><th>التاريخ</th><th>المبلغ</th><th>الطريقة</th><th>الحالة</th><th>المرجع</th></tr></thead>
-                    <tbody>
-                      {payments.map((p) => (
-                        <tr key={p.id} style={p.is_confirmed ? undefined : { opacity: 0.6 }}>
-                          <td className="font-mono dir-ltr">{safeDateSlice(p.payment_date)}</td>
-                          <td className="font-mono dir-ltr" style={{ color: p.is_confirmed ? 'var(--green)' : 'var(--text-muted)', fontWeight: 700, textDecoration: p.is_confirmed ? 'none' : 'line-through' }}>{formatIls(p.amount)}</td>
-                          <td>{paymentMethodLabel(p.method)}</td>
-                          <td>
-                            <span className={`badge ${p.is_confirmed ? 'badge-green' : 'badge-red'}`}>
-                              {p.is_confirmed ? 'مؤكدة' : 'ملغاة / مرتجع'}
-                            </span>
-                          </td>
-                          <td className="font-mono dir-ltr">{p.reference_number || '-'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="glass-panel card-pad">
-                <h3 style={{ margin: '0 0 12px 0', fontSize: 16 }}>الشيكات المرتبطة ({checks.length})</h3>
-                <div className="table-wrap">
-                  <table className="glass-table">
-                    <thead><tr><th>رقم الشيك</th><th>البنك</th><th>المبلغ</th><th>الاستحقاق</th><th>الحالة</th></tr></thead>
-                    <tbody>
-                      {checks.map((ch) => (
-                        <tr key={ch.id}>
-                          <td className="font-mono dir-ltr">#{ch.check_number}</td>
-                          <td>{ch.bank_name}</td>
-                          <td className="font-mono dir-ltr" style={{ fontWeight: 700 }}>{formatIls(ch.amount)}</td>
-                          <td className="font-mono dir-ltr">{safeDateSlice(ch.due_date)}</td>
-                          <td><span className="badge badge-gray">{checkStatusLabel(ch.status)}</span></td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>
-          </div>
-        </>
+          {renderContractsSection()}
+        </div>
       )}
+
+      {tab === 'projects' && renderContractsSection()}
+      {tab === 'finance' && renderFinanceSection()}
 
       {feedbackModalTask && (
         <div className="modal-backdrop" onClick={() => setFeedbackModalTask(null)}>
@@ -402,7 +503,7 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
             />
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
               <button type="button" className="btn-secondary" onClick={() => setFeedbackModalTask(null)}>إلغاء</button>
-              <button type="submit" className="btn-primary">إرسال طلب التعديل</button>
+              <button type="submit" className="btn-primary" disabled={actionBusy}>إرسال طلب التعديل</button>
             </div>
           </form>
         </div>
@@ -410,12 +511,21 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
 
       <nav className="mobile-bottom-dock" aria-label="التنقل للعميل">
         <button type="button" className={`dock-item ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
+          <Home size={20} />
+          <span>الرئيسية</span>
+        </button>
+        <button type="button" className={`dock-item ${tab === 'projects' ? 'active' : ''}`} onClick={() => setTab('projects')}>
           <FolderKanban size={20} />
-          <span>مشاريعي ومستحقاتي</span>
+          <span>مشاريعي</span>
+          {pendingApprovalCount > 0 && <span className="dock-badge">{pendingApprovalCount}</span>}
+        </button>
+        <button type="button" className={`dock-item ${tab === 'finance' ? 'active' : ''}`} onClick={() => setTab('finance')}>
+          <Wallet size={20} />
+          <span>المالية</span>
         </button>
         <button type="button" className={`dock-item ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
           <MessageCircle size={20} />
-          <span>محادثة الإدارة</span>
+          <span>المراسلة</span>
         </button>
       </nav>
     </div>

@@ -95,9 +95,11 @@ public class AppState : IDisposable
     public string ZaidMagicHudText { get; private set; } = string.Empty;
 
     public event Action? OnChange;
+    public event Action? OnToastChanged;
     public event Func<List<AgencyManager.Infrastructure.Services.ZaidVisualStep>, Task>? OnZaidVisualSequenceRequested;
 
-    public bool IsAdmin => CurrentUser == null || CurrentUser.Role == RoleType.Admin;
+    public bool IsAuthenticated => CurrentUser != null && CurrentUser.IsActive;
+    public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;
 
     public AppState()
     {
@@ -143,10 +145,10 @@ public class AppState : IDisposable
         NotifyStateChanged();
     }
 
-    public RoleType CurrentRole => CurrentUser?.Role ?? RoleType.Admin;
+    public RoleType CurrentRole => IsAuthenticated ? CurrentUser!.Role : RoleType.Developer;
 
     public bool CanAccessTab(string tabName) =>
-        AgencyManager.Infrastructure.Services.RbacAuthorizationService.CanAccessTab(CurrentRole, tabName);
+        IsAuthenticated && AgencyManager.Infrastructure.Services.RbacAuthorizationService.CanAccessTab(CurrentRole, tabName);
 
     public AgencyManager.Infrastructure.Services.AgencyDocumentInfo BuildDocumentInfo() => new()
     {
@@ -163,7 +165,7 @@ public class AppState : IDisposable
     public void SetCurrentUser(TeamMember? user)
     {
         CurrentUser = user;
-        if (!CanAccessTab(CurrentTab))
+        if (user != null && !CanAccessTab(CurrentTab))
         {
             CurrentTab = AgencyManager.Infrastructure.Services.RbacAuthorizationService.GetDefaultLandingTab(CurrentRole);
         }
@@ -261,9 +263,9 @@ public class AppState : IDisposable
         ToastMessage = message;
         ToastType = type;
         ShowToast = true;
-        NotifyStateChanged();
+        NotifyToastChanged();
 
-        // إخفاء تلقائي بعد 3.5 ثانية مع إلغاء أي مؤقت سابق
+        // إخفاء تلقائي بعد 3.5 ثانية مع إلغاء أي مؤقت سابق (دون إطلاق OnChange حتى لا يُمسح ChangeTracker في الشاشات)
         _ = Task.Run(async () =>
         {
             try
@@ -272,7 +274,7 @@ public class AppState : IDisposable
                 if (!token.IsCancellationRequested && !_disposed)
                 {
                     ShowToast = false;
-                    NotifyStateChanged();
+                    NotifyToastChanged();
                 }
             }
             catch (TaskCanceledException) { }
@@ -287,8 +289,10 @@ public class AppState : IDisposable
             _toastCts?.Cancel();
         }
         ShowToast = false;
-        NotifyStateChanged();
+        NotifyToastChanged();
     }
+
+    public void NotifyToastChanged() => OnToastChanged?.Invoke();
 
     public void Dispose()
     {

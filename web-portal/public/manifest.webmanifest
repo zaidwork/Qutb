@@ -1,14 +1,18 @@
 {
+  "id": "/",
   "name": "Vivid Pulse — بوابة الوكالة",
   "short_name": "Vivid Pulse",
   "description": "Brand. Strategy. Digital. — بوابة الإدارة والعملاء وفريق العمل",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "portrait-primary",
   "dir": "rtl",
   "lang": "ar",
-  "background_color": "#f2f5f9",
-  "theme_color": "#1e40af",
+  "background_color": "#eef3fb",
+  "theme_color": "#eef3fb",
+  "categories": ["business", "productivity", "finance"],
   "icons": [
     {
       "src": "/brand/apple-touch-icon.png",
@@ -21,6 +25,20 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "المشاريع والتسليمات",
+      "short_name": "المشاريع",
+      "url": "/#projects",
+      "icons": [{ "src": "/brand/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }]
+    },
+    {
+      "name": "المراسلة الفورية",
+      "short_name": "المراسلة",
+      "url": "/#chat",
+      "icons": [{ "src": "/brand/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }]
     }
   ]
 }

@@ -911,7 +911,6 @@
     private string GetAvatarGradient(string name)
     {
         if (string.IsNullOrEmpty(name)) return "background: linear-gradient(135deg, #2563EB, #3B82F6);";
-        var hash = Math.Abs(name.GetHashCode());
         var palettes = new[]
         {
             "background: linear-gradient(135deg, #2563EB, #3B82F6);",
@@ -921,7 +920,8 @@
             "background: linear-gradient(135deg, #AF52DE, #C770F0);",
             "background: linear-gradient(135deg, #0284C7, #38BDF8);"
         };
-        return palettes[hash % palettes.Length];
+        var idx = (int)((uint)name.GetHashCode() % (uint)palettes.Length);
+        return palettes[idx];
     }
 
     private void OpenNewClientModal()
@@ -1095,6 +1095,11 @@
 
     private async Task DeleteClient(Client client)
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("حذف العملاء مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (IsBusy) return;
         IsBusy = true;
         ConfirmDeleteClientId = null;
@@ -1118,6 +1123,11 @@
 
     private async Task SavePayment()
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("قيد أو تعديل سندات القبض مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (IsBusy) return;
         if (NewPayment.ClientId == Guid.Empty || NewPayment.Amount <= 0)
         {
@@ -1188,6 +1198,11 @@
 
     private async Task DeletePayment(PaymentRecord payment)
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("حذف سندات القبض مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (IsBusy) return;
         IsBusy = true;
         ConfirmDeletePaymentId = null;

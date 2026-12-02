@@ -36,13 +36,25 @@ public static class ZaidToolCatalog
         var action = ZaidJsonHelper.GetStr(args, "action").ToLowerInvariant();
 
         if (action == "delete") return true;
-        if (fn == "manage_team_member" &&
-            (action == "set_pin" ||
-             (action is "add" or "update" &&
-              (ZaidJsonHelper.GetStr(args, "role").Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
-               ZaidJsonHelper.GetBool(args, false, "full_permissions", "is_co_admin")))))
+        if (fn == "manage_team_member")
         {
-            return true;
+            var hasPin = !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "pin"));
+            var wantsAdmin = ZaidJsonHelper.GetStr(args, "role").Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
+                             ZaidJsonHelper.GetBool(args, false, "full_permissions", "is_co_admin");
+            if (action == "set_pin" || hasPin || action == "toggle_active" || (action is "add" or "update" && wantsAdmin))
+            {
+                return true;
+            }
+        }
+        if (fn == "check_system_updates")
+        {
+            var reqRepo = ZaidJsonHelper.GetStr(args, "repo", "repository");
+            if (!string.IsNullOrWhiteSpace(reqRepo) &&
+                (!GitHubAutoUpdateService.TryParseOwnerRepo(reqRepo, out var o, out var r) ||
+                 !GitHubAutoUpdateService.IsAllowedRepository(o, r)))
+            {
+                return true;
+            }
         }
         if (fn is "manage_check" &&
             (action is "clear" or "bounce" or "delete" or "revert" or "in_vault" or "return_to_vault" or "un_clear" or "set_status" ||
@@ -57,11 +69,11 @@ public static class ZaidToolCatalog
             return (action == "update_status" || fn == "update_contract_status") &&
                    status is "cancelled" or "completed" or "ملغي" or "ملغى" or "مكتمل" or "مسلم";
         }
-        if (fn == "manage_cloud_portal" && action is "provision_account" or "update_profile" or "toggle_account" or "reset_password" or "review_advance")
+        if (fn == "manage_cloud_portal" && action is "provision_account" or "update_profile" or "toggle_account" or "reset_password" or "review_advance" or "send_chat_message")
         {
             return true;
         }
-        if (fn == "manage_system_settings" && action == "create_backup")
+        if (fn == "manage_system_settings" && action is "create_backup" or "update_settings")
         {
             return true;
         }
@@ -655,17 +667,55 @@ public class ZaidToolExecutor
             summary = $"تحديث رمز دخول العضو ({tm.Role.ToArabic()}) بـ 6 أرقام مشفرة.";
             danger = "warning";
         }
-        else if (fn == "manage_team_member" && action is "add" or "update" &&
-                 (ZaidJsonHelper.GetStr(args, "role").Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
-                  ZaidJsonHelper.GetBool(args, false, "full_permissions", "is_co_admin")))
+        else if (fn == "manage_team_member" && action is "add" or "update" or "toggle_active")
         {
-            var name = ZaidJsonHelper.GetStr(args, "full_name", "member_name");
+            var wantsAdmin = ZaidJsonHelper.GetStr(args, "role").Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
+                             ZaidJsonHelper.GetBool(args, false, "full_permissions", "is_co_admin");
             var pinSupplied = !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "pin"));
+            var name = ZaidJsonHelper.GetStr(args, "full_name", "member_name");
+            if (string.IsNullOrWhiteSpace(name) && action != "add")
+            {
+                var tm = await ResolveTeamMemberAsync(args);
+                if (tm == null) return Fail("لم أجد عضو الفريق المطلوب.");
+                name = tm.FullName;
+            }
             var customTitle = ZaidJsonHelper.GetStr(args, "custom_role_title", "role");
-            title = action == "add" ? $"إنشاء حساب نائب مدير / صلاحيات كاملة ({name})" : $"ترقية «{name}» لصلاحيات مدير كاملة";
-            summary = $"منح صلاحيات كاملة ({(string.IsNullOrWhiteSpace(customTitle) || customTitle.Equals("Admin", StringComparison.OrdinalIgnoreCase) ? "نائب المدير" : customTitle)})"
-                      + (pinSupplied ? " مع تعيين رمز PIN شخصي مشفّر للظهور على شاشة تسجيل الدخول." : " — يرجى التأكيد الصريح.");
-            danger = "danger";
+            if (action == "toggle_active")
+            {
+                title = $"تغيير حالة تفعيل حساب العضو ({name})";
+                summary = "تفعيل أو تعطيل صلاحية دخول عضو الفريق للنظام.";
+                danger = "warning";
+            }
+            else if (wantsAdmin)
+            {
+                title = action == "add" ? $"إنشاء حساب نائب مدير / صلاحيات كاملة ({name})" : $"ترقية «{name}» لصلاحيات مدير كاملة";
+                summary = $"منح صلاحيات كاملة ({(string.IsNullOrWhiteSpace(customTitle) || customTitle.Equals("Admin", StringComparison.OrdinalIgnoreCase) ? "نائب المدير" : customTitle)})"
+                          + (pinSupplied ? " مع تعيين رمز PIN شخصي مشفّر للظهور على شاشة تسجيل الدخول." : " — يرجى التأكيد الصريح.");
+                danger = "danger";
+            }
+            else
+            {
+                title = action == "add" ? $"إنشاء حساب فريق وتعيين PIN ({name})" : $"تحديث رمز PIN لعضو الفريق ({name})";
+                summary = "إنشاء أو تعديل رمز الدخول الشخصي (PIN) لعضو الفريق على شاشة تسجيل الدخول — يتطلب موافقة المدير العام.";
+                danger = "warning";
+            }
+        }
+        else if (fn == "manage_cloud_portal" && action == "send_chat_message")
+        {
+            var msgText = ZaidJsonHelper.GetStr(args, "message");
+            title = "إرسال رسالة محادثة سحابية باسم المدير العام";
+            summary = msgText.Length > 120 ? msgText[..120] + "..." : msgText;
+            danger = "warning";
+        }
+        else if (fn == "manage_system_settings" && action == "update_settings")
+        {
+            title = "تحديث إعدادات النظام والوكالة";
+            summary = "تعديل إعدادات الوكالة والمظهر المحفوظة محلياً.";
+            danger = "warning";
+        }
+        else if (fn == "check_system_updates")
+        {
+            return Fail($"تم حظر الفحص أمنياً: لا يُسمح إلا بمستودع التحديثات الرسمي المعتمد ({AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}).");
         }
         else if (fn is "bounce_bank_check" || (fn == "manage_check" && action == "bounce"))
         {
@@ -1258,7 +1308,7 @@ public class ZaidToolExecutor
             var wantsFullAdmin = roleStr.Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
                                  ZaidJsonHelper.GetBool(args, false, "full_permissions", "is_co_admin");
             var pin = ZaidJsonHelper.GetStr(args, "pin");
-            if (wantsFullAdmin && !confirmed)
+            if ((wantsFullAdmin || !string.IsNullOrWhiteSpace(pin)) && !confirmed)
                 return await BuildConfirmationResultAsync("manage_team_member", args);
 
             var salary = ZaidJsonHelper.GetDecimal(args, "monthly_salary", "salary");
@@ -1332,6 +1382,10 @@ public class ZaidToolExecutor
             var pinMsg = string.Empty;
             if (!string.IsNullOrWhiteSpace(pin) && _teamAuth != null)
             {
+                if (!confirmed)
+                {
+                    return await BuildConfirmationResultAsync("manage_team_member", args);
+                }
                 var pinRes = _teamAuth.SetMemberAccessPin(member.Id, pin, RoleType.Admin);
                 pinMsg = pinRes.Success
                     ? " • تم تفعيل رمز PIN الشخصي بنجاح وسيظهر الحساب فوراً على شاشة تسجيل الدخول!"
@@ -1391,7 +1445,7 @@ public class ZaidToolExecutor
             var wantsFullAdmin = requestedRoleRaw.Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
                                  ZaidJsonHelper.GetBool(args, false, "full_permissions", "is_co_admin");
             var pin = ZaidJsonHelper.GetStr(args, "pin");
-            if (wantsFullAdmin && !confirmed)
+            if ((wantsFullAdmin || !string.IsNullOrWhiteSpace(pin)) && !confirmed)
                 return await BuildConfirmationResultAsync("manage_team_member", args);
 
             if (wantsFullAdmin)
@@ -2162,7 +2216,7 @@ public class ZaidToolExecutor
             return Fail("جلسة السحابة غير متصلة حالياً. سجّل دخول الأدمن من تبويب إدارة البوابة أولاً.");
 
         var action = ZaidJsonHelper.GetStr(args, "action").ToLowerInvariant();
-        if (action is "provision_account" or "update_profile" or "toggle_account" or "reset_password" or "review_advance" && !confirmed)
+        if (action is "provision_account" or "update_profile" or "toggle_account" or "reset_password" or "review_advance" or "send_chat_message" && !confirmed)
             return await BuildConfirmationResultAsync("manage_cloud_portal", args);
 
         switch (action)
@@ -2194,30 +2248,44 @@ public class ZaidToolExecutor
                 var full = ZaidJsonHelper.GetStr(args, "full_name");
                 var role = ZaidJsonHelper.GetStr(args, "role");
 
-                // فحص ذكي مسبق: إذا كان الإيميل مسجّلاً مسبقاً في البوابة، نحدّث الحساب/كلمة المرور بدل الفشل!
+                // ✅ SECURITY FIX (H-06): رفض الكتابة الصامتة فوق حساب قائم؛ يجب استخدام update_profile أو reset_password صراحةً
                 var existingProfiles = await _cloud.ListPortalProfilesAsync();
                 var existingByEmail = existingProfiles.FirstOrDefault(p =>
                     !string.IsNullOrWhiteSpace(email) &&
                     p.Email.Equals(email.Trim(), StringComparison.OrdinalIgnoreCase));
                 if (existingByEmail != null)
                 {
-                    var upd = await _cloud.UpdatePortalProfileAsync(existingByEmail.Id, role, full, pw, true);
-                    if (upd.Success) return Ok($"الحساب ({existingByEmail.Email}) كان مسجّلاً مسبقاً، فحدّثتهلك مباشرة: {upd.Message}");
-                    if (!string.IsNullOrWhiteSpace(pw))
-                    {
-                        var fallbackPw = await _cloud.ResetPortalPasswordAsync(existingByEmail.Id, pw);
-                        if (fallbackPw.Success)
-                            return Ok($"الحساب ({existingByEmail.Email}) مسجّل مسبقاً (الدور: {existingByEmail.Role}) — حدّثت كلمة مروره بنجاح! (لتغيير الدور السحابي أعد نشر دالة admin-manage-users).");
-                    }
-                    return Fail($"الحساب ({existingByEmail.Email}) مسجّل مسبقاً في البوابة بدور ({existingByEmail.Role}). استخدم reset_password لتغيير كلمة مروره أو update_profile بعد تحديث دالة السحابة.");
+                    return Fail($"الحساب ({existingByEmail.Email}) مسجّل مسبقاً في البوابة بدور ({existingByEmail.Role}). لأسباب أمنية استخدم update_profile أو reset_password بشكل صريح.");
                 }
 
                 Guid? linkedId = null;
-                var linkName = ZaidJsonHelper.GetStr(args, "linked_entity_name");
+                var linkName = ZaidJsonHelper.GetStr(args, "linked_entity_name").Trim();
                 if (!string.IsNullOrWhiteSpace(linkName))
                 {
-                    if (role == "client") linkedId = (await _db.Clients.ToListAsync()).FirstOrDefault(c => c.FullName.Contains(linkName, StringComparison.OrdinalIgnoreCase))?.Id;
-                    else if (role == "team_member") linkedId = (await _db.TeamMembers.ToListAsync()).FirstOrDefault(m => m.FullName.Contains(linkName, StringComparison.OrdinalIgnoreCase))?.Id;
+                    if (role == "client")
+                    {
+                        var allClients = await _db.Clients.AsNoTracking().ToListAsync();
+                        var exact = allClients.Where(c => c.FullName.Trim().Equals(linkName, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (exact.Count == 1) linkedId = exact[0].Id;
+                        else
+                        {
+                            var partial = allClients.Where(c => c.FullName.Contains(linkName, StringComparison.OrdinalIgnoreCase)).ToList();
+                            if (partial.Count == 1) linkedId = partial[0].Id;
+                            else if (partial.Count > 1) return Fail($"يوجد أكثر من عميل يطابق الاسم «{linkName}» — يرجى تحديد الاسم الكامل بدقة منعاً لربط حساب بعميل خاطئ.");
+                        }
+                    }
+                    else if (role == "team_member")
+                    {
+                        var allMembers = await _db.TeamMembers.AsNoTracking().ToListAsync();
+                        var exact = allMembers.Where(m => m.FullName.Trim().Equals(linkName, StringComparison.OrdinalIgnoreCase)).ToList();
+                        if (exact.Count == 1) linkedId = exact[0].Id;
+                        else
+                        {
+                            var partial = allMembers.Where(m => m.FullName.Contains(linkName, StringComparison.OrdinalIgnoreCase)).ToList();
+                            if (partial.Count == 1) linkedId = partial[0].Id;
+                            else if (partial.Count > 1) return Fail($"يوجد أكثر من موظف يطابق الاسم «{linkName}» — يرجى تحديد الاسم الكامل بدقة.");
+                        }
+                    }
                 }
                 var prov = await _cloud.ProvisionPortalUserAsync(email, pw, full, role, linkedId);
                 return prov.Success ? Ok(prov.Message) : Fail(prov.Message);
@@ -3433,11 +3501,15 @@ public class ZaidToolExecutor
 
     private async Task<ZaidToolExecutionResult> CheckSystemUpdatesAsync(JsonElement args)
     {
-        var repo = ZaidJsonHelper.GetStr(args, "repo", "repository");
-        if (string.IsNullOrWhiteSpace(repo))
+        var officialRepo = $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}";
+        var requestedRepo = ZaidJsonHelper.GetStr(args, "repo", "repository");
+        if (!string.IsNullOrWhiteSpace(requestedRepo) &&
+            (!GitHubAutoUpdateService.TryParseOwnerRepo(requestedRepo, out var o, out var r) ||
+             !GitHubAutoUpdateService.IsAllowedRepository(o, r)))
         {
-            repo = $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}";
+            return Fail($"تم حظر الفحص أمنياً: لا يُسمح إلا بمستودع التحديثات الرسمي المعتمد ({officialRepo}).");
         }
+        var repo = officialRepo;
 
         UpdateCheckResult check;
         if (_updateSvc != null)

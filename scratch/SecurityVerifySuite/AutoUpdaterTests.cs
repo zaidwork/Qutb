@@ -222,12 +222,27 @@ public static class AutoUpdaterTests
                 payloadBytes,
                 finalUri: "https://objects.githubusercontent.com/assets/Qutb-win-x64-v4.0.0.zip");
 
-            // Check 404 repo (before any release is published)
-            using (var http = new HttpClient(handler))
-            using (var svc404 = new GitHubAutoUpdateService(sec, storageOpts, auditSvc, http))
+            // Check 404 repo (before any release is published) on official repo using empty mock handler
+            using (var emptyHttp = new HttpClient(new MockGitHubHttpHandler()))
+            using (var svc404 = new GitHubAutoUpdateService(sec, storageOpts, auditSvc, emptyHttp))
             {
-                var check404 = svc404.CheckForUpdatesAsync("zaidwork", "EmptyRepo", "3.0.0").GetAwaiter().GetResult();
-                assert(check404.Ok && !check404.UpdateAvailable, "U06a Empty GitHub repo (HTTP 404) returns clean up-to-date status without crashing", check404.Message);
+                var check404 = svc404.CheckForUpdatesAsync("zaidwork", "Qutb", "3.0.0").GetAwaiter().GetResult();
+                assert(check404.Ok && !check404.UpdateAvailable, "U06a Empty official GitHub repo (HTTP 404) returns clean up-to-date status without crashing", check404.Message);
+            }
+
+            // U11: Security hardening — untrusted repos blocked, never fire OnUpdateAvailable, and PowerShell packageType injection neutralized
+            {
+                bool firedForUntrusted = false;
+                using var secUpdater = new GitHubAutoUpdateService(sec, storageOpts, auditSvc, new HttpClient(handler));
+                secUpdater.OnUpdateAvailable += _ => firedForUntrusted = true;
+                var untrustedRes = secUpdater.CheckForUpdatesAsync("evil/hijack-repo", currentVersionOverride: "3.0.0").GetAwaiter().GetResult();
+                var injectedScript = GitHubAutoUpdateService.BuildAtomicUpdaterScript(
+                    1234, appDir, Path.Combine(root, "bk"), "zip$(calc)", appDir, Path.Combine(root, "a.exe"), "AgencyManager.Desktop.exe", Path.Combine(root, "u.log"));
+                assert(
+                    !untrustedRes.Ok && !untrustedRes.UpdateAvailable && !firedForUntrusted &&
+                    !injectedScript.Contains("$(calc)") && injectedScript.Contains("$pkgType = 'zip'"),
+                    "U11 AutoUpdater pins official zaidwork/Qutb repo, suppresses OnUpdateAvailable for untrusted repos, and blocks PowerShell packageType injection",
+                    $"ok={untrustedRes.Ok}, fired={firedForUntrusted}");
             }
 
             using var updater = new GitHubAutoUpdateService(sec, storageOpts, auditSvc, new HttpClient(handler));

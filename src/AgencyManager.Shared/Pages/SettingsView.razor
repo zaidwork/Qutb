@@ -1196,7 +1196,7 @@
                                 @if (LatestUpdateCheck.UpdateAvailable)
                                 {
                                     <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-                                        @if (ShutdownSvc.CanRestartSelf)
+                                        @if (ShutdownSvc.CanRestartSelf && State.IsAdmin)
                                         {
                                             <button type="button" class="btn-apple-primary" disabled="@(IsApplyingSettingsUpdate || string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))" @onclick="ApplySettingsUpdateAsync">
                                                 <span>@(IsApplyingSettingsUpdate ? "جاري التنزيل والتبديل..." : "تحديث وإعادة التشغيل الآن 🚀")</span>
@@ -1341,9 +1341,16 @@
             ActiveCategory = "about";
         }
 
-        LoadBackupInfo();
-        await LoadStorageCounts();
-        await LoadSecurityMetadataAsync();
+        if (State.IsAdmin)
+        {
+            LoadBackupInfo();
+            await LoadStorageCounts();
+            await LoadSecurityMetadataAsync();
+        }
+        else if (!RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, ActiveCategory))
+        {
+            ActiveCategory = "profile";
+        }
     }
 
     private async Task LoadSecurityMetadataAsync()
@@ -1412,6 +1419,11 @@
 
     private async Task SavePrefsOnly()
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("تعديل إعدادات النظام العامة مقتصر على المدير العام.", "warning");
+            return;
+        }
         State.Preferences.DefaultVatRate = Math.Clamp(State.Preferences.DefaultVatRate, 0m, 100m);
         State.Preferences.ChequeAlertDays = Math.Clamp(State.Preferences.ChequeAlertDays, 1, 365);
         State.Preferences.AutoLockMinutes = Math.Clamp(State.Preferences.AutoLockMinutes, 0, 240);
@@ -1753,15 +1765,17 @@
     private void SaveUpdateRepo()
     {
         if (!State.IsAdmin) return;
-        if (!GitHubAutoUpdateService.TryParseOwnerRepo(ModelGitHubRepo, out var owner, out var repo))
+        if (!GitHubAutoUpdateService.TryParseOwnerRepo(ModelGitHubRepo, out var owner, out var repo) ||
+            !GitHubAutoUpdateService.IsAllowedRepository(owner, repo))
         {
-            State.ShowNotification("صيغة المستودع غير صالحة — استخدم صيغة owner/repo مثل zaidwork/Qutb", "warning");
+            State.ShowNotification($"لأسباب أمنية، مستودع التحديثات مثبّت حصرياً على المصدر الرسمي {AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}", "warning");
+            ModelGitHubRepo = $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}";
             return;
         }
         State.Preferences.GitHubUpdateRepo = $"{owner}/{repo}";
         ModelGitHubRepo = State.Preferences.GitHubUpdateRepo;
         State.SavePreferences();
-        SuccessMessage = $"تم ربط مصدر التحديثات الذرّية بالمستودع: {ModelGitHubRepo}";
+        SuccessMessage = $"تم ربط مصدر التحديثات الذرّية بالمستودع الرسمي: {ModelGitHubRepo}";
         State.ShowNotification($"تم حفظ مستودع التحديثات: {ModelGitHubRepo}");
     }
 
@@ -1787,6 +1801,11 @@
 
     private async Task ApplySettingsUpdateAsync()
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("تطبيق التحديثات مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (LatestUpdateCheck == null || !LatestUpdateCheck.UpdateAvailable || IsApplyingSettingsUpdate) return;
         IsApplyingSettingsUpdate = true;
         SettingsUpdateProgress = new UpdateProgressInfo("بدء تنزيل وتجهيز التحديث...", 3, 0, LatestUpdateCheck.SizeBytes);

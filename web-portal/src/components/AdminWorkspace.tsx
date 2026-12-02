@@ -553,8 +553,8 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
 
   return (
     <div>
-      {/* شريط التبويبات الكامل */}
-      <div className="nav-pills-bar">
+      {/* شريط التبويبات الكامل لسطح المكتب فقط (يُستبدل على الهاتف بشريط سفلي وتقسيمات سريعة) */}
+      <div className="nav-pills-bar desktop-only-pills">
         <button type="button" className={`nav-pill-btn ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
           <BarChart3 size={15} />
           <span>نظرة عامة</span>
@@ -584,6 +584,37 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
           <span>المراسلة والجروبات</span>
         </button>
       </div>
+
+      {/* تقسيمات فرعية سلسة للهاتف داخل قسم المالية (مصاريف / سلف) وقسم الأفراد (العملاء والفريق / الحسابات) */}
+      {(tab === 'expenses' || tab === 'advances') && (
+        <div className="mobile-section-switcher">
+          <div className="segmented-apple full-width">
+            <button type="button" className={tab === 'expenses' ? 'active' : ''} onClick={() => setTab('expenses')}>
+              <Receipt size={14} />
+              <span>المصاريف والاشتراكات</span>
+            </button>
+            <button type="button" className={tab === 'advances' ? 'active' : ''} onClick={() => setTab('advances')}>
+              <Wallet size={14} />
+              <span>طلبات السلف {pendingAdvancesCount > 0 ? `(${pendingAdvancesCount})` : ''}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(tab === 'directory' || tab === 'accounts') && (
+        <div className="mobile-section-switcher">
+          <div className="segmented-apple full-width">
+            <button type="button" className={tab === 'directory' ? 'active' : ''} onClick={() => setTab('directory')}>
+              <Users size={14} />
+              <span>العملاء والفريق ({clients.length + members.length})</span>
+            </button>
+            <button type="button" className={tab === 'accounts' ? 'active' : ''} onClick={() => setTab('accounts')}>
+              <UserPlus size={14} />
+              <span>الحسابات والصلاحيات</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {tab === 'chat' && <ChatCenter profile={profile} onNotify={onNotify} />}
 
@@ -1626,26 +1657,35 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
         </div>
       )}
 
-      {/* شريط التنقل السفلي المخصص للهواتف بأسلوب أبل */}
+      {/* شريط التنقل السفلي العائم بأسلوب iOS للهواتف (يغطي كافة الأقسام الـ 7 بـ 5 تبويبات رئيسية + تقسيمات فرعية) */}
       <nav className="mobile-bottom-dock" aria-label="التنقل السريع للأدمن">
         <button type="button" className={`dock-item ${tab === 'overview' ? 'active' : ''}`} onClick={() => setTab('overview')}>
-          <BarChart3 size={19} />
+          <BarChart3 size={20} />
           <span>الرئيسية</span>
         </button>
-        <button type="button" className={`dock-item ${tab === 'directory' ? 'active' : ''}`} onClick={() => setTab('directory')}>
-          <Users size={19} />
-          <span>العملاء والفريق</span>
+        <button type="button" className={`dock-item ${tab === 'projects' ? 'active' : ''}`} onClick={() => setTab('projects')}>
+          <FolderKanban size={20} />
+          <span>المشاريع</span>
         </button>
-        <button type="button" className={`dock-item ${tab === 'expenses' ? 'active' : ''}`} onClick={() => setTab('expenses')}>
-          <Receipt size={19} />
-          <span>المصاريف</span>
+        <button
+          type="button"
+          className={`dock-item ${tab === 'expenses' || tab === 'advances' ? 'active' : ''}`}
+          onClick={() => setTab(tab === 'expenses' ? 'advances' : pendingAdvancesCount > 0 && tab !== 'advances' ? 'advances' : 'expenses')}
+        >
+          <Wallet size={20} />
+          <span>المالية</span>
+          {pendingAdvancesCount > 0 && <span className="dock-badge">{pendingAdvancesCount}</span>}
         </button>
-        <button type="button" className={`dock-item ${tab === 'accounts' ? 'active' : ''}`} onClick={() => setTab('accounts')}>
-          <UserPlus size={19} />
-          <span>الحسابات</span>
+        <button
+          type="button"
+          className={`dock-item ${tab === 'directory' || tab === 'accounts' ? 'active' : ''}`}
+          onClick={() => setTab(tab === 'directory' ? 'accounts' : 'directory')}
+        >
+          <Users size={20} />
+          <span>الأفراد</span>
         </button>
         <button type="button" className={`dock-item ${tab === 'chat' ? 'active' : ''}`} onClick={() => setTab('chat')}>
-          <MessageCircle size={19} />
+          <MessageCircle size={20} />
           <span>المراسلة</span>
         </button>
       </nav>

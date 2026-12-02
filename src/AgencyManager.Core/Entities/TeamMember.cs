@@ -15,7 +15,7 @@ public class TeamMember
     public string Phone { get; set; } = string.Empty;
     public string Email { get; set; } = string.Empty;
     public decimal MonthlyRateOrSalary { get; set; } // بالشيكل ₪
-    public decimal HourlyRate => MonthlyRateOrSalary > 0 ? Math.Round(MonthlyRateOrSalary / 160m, 2) : 50; // سعر الساعة بالشيكل ₪
+    public decimal HourlyRate => MonthlyRateOrSalary > 0 ? Math.Round(MonthlyRateOrSalary / 160m, 2, MidpointRounding.AwayFromZero) : 50; // سعر الساعة بالشيكل ₪
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 

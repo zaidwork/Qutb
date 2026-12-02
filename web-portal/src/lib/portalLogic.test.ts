@@ -31,6 +31,7 @@ import {
   parseCustomRoles,
   parseMemberCustomRoleMap,
   parsePositiveMoney,
+  roundMoney,
   resolveMemberRoleBadge,
   safeDateSlice,
   sanitizeHexColor,
@@ -521,5 +522,40 @@ describe('Agency OS Web Portal Logic', () => {
     assert.deepEqual(filterTeamTasks(sample, 'overdue', '', now).map((t) => t.id), ['t2', 't4']);
     assert.deepEqual(filterTeamTasks(sample, 'all', 'react', now).map((t) => t.id), ['t2']);
     assert.deepEqual(filterTeamTasks(sample, 'overdue', 'معلقة', now).map((t) => t.id), ['t4']);
+  });
+
+  it('fixes IEEE-754 money rounding, strips passwords from WhatsApp URLs, and enforces iPhone 14+ Dynamic Island PWA & CSP', () => {
+    // IEEE-754 AwayFromZero rounding consistency with C#
+    assert.equal(roundMoney(1.005), 1.01);
+    assert.equal(roundMoney(35.855), 35.86);
+    assert.equal(parsePositiveMoney('1.005'), 1.01);
+
+    // WhatsApp invite URL must NEVER expose plaintext password in query parameters
+    const waUrl = buildWhatsAppPortalInviteUrl('0599123456', 'https://vivid-pulsee.netlify.app', 'client@vivid.com', 'SuperSecret#99');
+    assert.equal(waUrl.includes('SuperSecret'), false);
+    assert.equal(decodeURIComponent(waUrl).includes('https://vivid-pulsee.netlify.app'), true);
+
+    const portalRoot = path.resolve(import.meta.dirname, '..', '..');
+    const repoRoot = path.resolve(portalRoot, '..');
+    const css = fs.readFileSync(path.join(portalRoot, 'src', 'index.css'), 'utf-8');
+    const html = fs.readFileSync(path.join(portalRoot, 'index.html'), 'utf-8');
+    const manifest = fs.readFileSync(path.join(portalRoot, 'public', 'manifest.webmanifest'), 'utf-8');
+    const netlify = fs.readFileSync(path.join(portalRoot, 'netlify.toml'), 'utf-8');
+    const vercel = fs.readFileSync(path.join(portalRoot, 'vercel.json'), 'utf-8');
+    const migrationSql = fs.readFileSync(
+      path.join(repoRoot, 'supabase', 'migrations', '20261202_security_rls_and_atomic_rpcs.sql'),
+      'utf-8'
+    );
+
+    assert.equal(html.includes('viewport-fit=cover') && html.includes('black-translucent'), true);
+    assert.equal(css.includes('.ios-status-shield') && css.includes('env(safe-area-inset-top') && css.includes('.mobile-bottom-dock'), true);
+    assert.equal(manifest.includes('"standalone"') && manifest.includes('"shortcuts"'), true);
+    assert.equal(netlify.includes('Content-Security-Policy') && vercel.includes('Content-Security-Policy'), true);
+    assert.equal(
+      migrationSql.includes('settle_bank_check_atomic') &&
+      migrationSql.includes('toggle_task_stopwatch_atomic') &&
+      migrationSql.includes('enforce_chat_message_integrity'),
+      true
+    );
   });
 });

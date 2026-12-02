@@ -1171,6 +1171,11 @@
 
     private void ToggleReveal(Guid id)
     {
+        if (!RbacAuthorizationService.CanManageVault(State.CurrentRole) || !State.IsAdmin)
+        {
+            State.ShowNotification("الوصول لأسرار الخزنة مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (RevealedPasswords.Contains(id))
             RevealedPasswords.Remove(id);
         else
@@ -1189,6 +1194,11 @@
 
     private async Task CopyPassword(VaultCredential cred)
     {
+        if (!RbacAuthorizationService.CanManageVault(State.CurrentRole) || !State.IsAdmin)
+        {
+            State.ShowNotification("نسخ كلمات مرور الخزنة مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (!Security.TryDecryptSecret(cred.EncryptedPassword, out var decrypted))
         {
             State.ShowNotification("تعذر فك تشفير كلمة المرور (سجل قديم أو تالف) — يرجى تحديثها", "warning");
@@ -1287,6 +1297,11 @@
 
     private async Task SaveCredential()
     {
+        if (!RbacAuthorizationService.CanManageVault(State.CurrentRole) || !State.IsAdmin)
+        {
+            State.ShowNotification("إدارة الخزنة مقتصرة على المدير العام فقط.", "warning");
+            return;
+        }
         if (IsBusy) return;
         if (string.IsNullOrWhiteSpace(NewCred.Title) || string.IsNullOrWhiteSpace(PlainPassword))
         {
@@ -1321,6 +1336,7 @@
             NewCred.EncryptedPassword = Security.EncryptSecret(PlainPassword);
             Db.VaultCredentials.Add(NewCred);
             await Db.SaveChangesAsync();
+            AuditSvc.LogEvent("VaultSecretCreated", State.AdminGreetingName, State.CurrentRole, $"إضافة سجل خزنة: {NewCred.Title}", "Info");
             CloseModal();
             await LoadCredentialsAsync();
             State.ShowNotification("تم تشفير وحفظ بيانات الاعتماد في الخزنة بنجاح");
@@ -1330,13 +1346,20 @@
 
     private async Task DeleteCredential(VaultCredential cred)
     {
+        if (!RbacAuthorizationService.CanManageVault(State.CurrentRole) || !State.IsAdmin)
+        {
+            State.ShowNotification("حذف أسرار الخزنة مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (IsBusy) return;
         IsBusy = true;
         ConfirmDeleteCredId = null;
         try
         {
+            var title = cred.Title;
             Db.VaultCredentials.Remove(cred);
             await Db.SaveChangesAsync();
+            AuditSvc.LogEvent("VaultSecretDeleted", State.AdminGreetingName, State.CurrentRole, $"حذف سجل خزنة: {title}", "Warning");
             await LoadCredentialsAsync();
             State.ShowNotification("تم حذف الحساب من الخزنة");
         }

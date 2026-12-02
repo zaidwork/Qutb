@@ -18,7 +18,8 @@ public sealed class CloudPortalConfig
 {
     public string SupabaseUrl { get; set; } = "https://biosuurgfweocfqzrecg.supabase.co";
     public string PublishableKey { get; set; } = "sb_publishable_gRq4kCbVPiiPnPDAG5leWQ_TS1xNlxQ";
-    public string WebPortalBaseUrl { get; set; } = "https://vivid-pulsee.netlify.app";
+    // Official published Web Portal URL (editable in Control Center): https://vivid-pulsee.netlify.app
+    public string WebPortalBaseUrl { get; set; } = AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl;
     public string AdminEmail { get; set; } = string.Empty;
     public string RefreshToken { get; set; } = string.Empty;
     public string AccessToken { get; set; } = string.Empty;
@@ -839,6 +840,8 @@ public class SupabaseCloudService : IDisposable
             return false;
         }
 
+        if (cloudExp.Amount <= 0m) return false;
+
         db.CompanyExpenses.Add(new CompanyExpense
         {
             Id = cloudExp.Id == Guid.Empty ? Guid.NewGuid() : cloudExp.Id,
@@ -908,7 +911,7 @@ public class SupabaseCloudService : IDisposable
             {
                 if (!ExpenseMatches(local, ce))
                 {
-                    if (lastSyncedAtUtc.HasValue && ce.UpdatedAt.ToUniversalTime() > lastSyncedAtUtc.Value.AddSeconds(5))
+                    if (ce.Amount > 0m && lastSyncedAtUtc.HasValue && ce.UpdatedAt.ToUniversalTime() > lastSyncedAtUtc.Value.AddSeconds(5))
                     {
                         local.Title = ce.Title;
                         local.Category = ClampExpenseCategory(ce.Category);
@@ -975,7 +978,7 @@ public class SupabaseCloudService : IDisposable
             {
                 if (!SubscriptionMatches(local, cs))
                 {
-                    if (lastSyncedAtUtc.HasValue && cs.UpdatedAt.ToUniversalTime() > lastSyncedAtUtc.Value.AddSeconds(5))
+                    if (cs.Cost > 0m && lastSyncedAtUtc.HasValue && cs.UpdatedAt.ToUniversalTime() > lastSyncedAtUtc.Value.AddSeconds(5))
                     {
                         local.ServiceName = cs.ServiceName;
                         local.Cost = cs.Cost;
@@ -999,7 +1002,7 @@ public class SupabaseCloudService : IDisposable
                                   cs.CreatedAt.ToUniversalTime() > lastSyncedAtUtc.Value.AddSeconds(-5) ||
                                   cs.UpdatedAt.ToUniversalTime() > lastSyncedAtUtc.Value.AddSeconds(-5);
 
-            if (isNewFromCloud)
+            if (isNewFromCloud && cs.Cost > 0m)
             {
                 db.SubscriptionItems.Add(new SubscriptionItem
                 {
@@ -1028,6 +1031,22 @@ public class SupabaseCloudService : IDisposable
 
         return new SubscriptionReconcilePlan(pulled, toPush.ToList());
     }
+
+    public static bool ShouldApplyCloudUpdate(DateTime? lastSyncUtc, DateTime cloudUpdatedUtc)
+    {
+        if (!lastSyncUtc.HasValue || lastSyncUtc.Value <= DateTime.MinValue.AddDays(1))
+            return true;
+        return cloudUpdatedUtc > lastSyncUtc.Value;
+    }
+
+    private static int GetIntSafe(JsonElement el, string prop, int fallback = 0) =>
+        el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v) ? v : fallback;
+
+    private static decimal GetDecimalSafe(JsonElement el, string prop, decimal fallback = 0m) =>
+        el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetDecimal(out var v) ? v : fallback;
+
+    private static string GetStringSafe(JsonElement el, string prop, string fallback = "") =>
+        el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.String ? (p.GetString() ?? fallback) : fallback;
 
     public async Task<CloudSyncResult> SyncWithCloudAsync(AppDbContext db)
     {
@@ -1092,23 +1111,29 @@ public class SupabaseCloudService : IDisposable
                 {
                     if (!cctr.TryGetProperty("client_id", out var clEl) || !Guid.TryParse(clEl.GetString(), out var clId) || !localClientsMap.ContainsKey(clId))
                         continue;
+                    var rawTotal = GetDecimalSafe(cctr, "total_amount", 0m);
+                    if (rawTotal < 0m) continue;
+                    var rawCtrStatus = GetIntSafe(cctr, "status", (int)ContractStatus.Active);
+                    var safeCtrStatus = Enum.IsDefined(typeof(ContractStatus), rawCtrStatus)
+                        ? (ContractStatus)rawCtrStatus
+                        : ContractStatus.Active;
                     var addedCtr = new Contract
                     {
                         Id = ctrId,
                         ClientId = clId,
-                        ContractNumber = cctr.TryGetProperty("contract_number", out var numEl) ? numEl.GetString() ?? "" : "",
-                        Title = cctr.TryGetProperty("title", out var tEl) ? tEl.GetString() ?? "" : "",
-                        TotalAmount = cctr.TryGetProperty("total_amount", out var amEl) ? amEl.GetDecimal() : 0m,
-                        StartDate = cctr.TryGetProperty("start_date", out var sdEl) && sdEl.TryGetDateTime(out var sdt) ? sdEl.GetDateTime().ToLocalTime() : DateTime.Now,
-                        DeliveryDeadline = cctr.TryGetProperty("delivery_deadline", out var ddEl) && ddEl.TryGetDateTime(out var ddt) ? ddt.ToLocalTime() : DateTime.Now.AddDays(30),
-                        Status = cctr.TryGetProperty("status", out var stEl) ? (ContractStatus)stEl.GetInt32() : ContractStatus.Active,
-                        ProjectScope = cctr.TryGetProperty("project_scope", out var scEl) ? scEl.GetString() ?? "" : "",
-                        TermsAndConditions = cctr.TryGetProperty("terms_and_conditions", out var tcEl) ? tcEl.GetString() ?? "" : "",
-                        TrackingToken = cctr.TryGetProperty("tracking_token", out var tkEl) && !string.IsNullOrWhiteSpace(tkEl.GetString()) ? tkEl.GetString()! : Contract.GenerateSecureTrackingToken(),
+                        ContractNumber = GetStringSafe(cctr, "contract_number"),
+                        Title = GetStringSafe(cctr, "title"),
+                        TotalAmount = rawTotal,
+                        StartDate = cctr.TryGetProperty("start_date", out var sdEl) && sdEl.ValueKind == JsonValueKind.String && sdEl.TryGetDateTime(out var sdt) ? sdt.ToLocalTime() : DateTime.Now,
+                        DeliveryDeadline = cctr.TryGetProperty("delivery_deadline", out var ddEl) && ddEl.ValueKind == JsonValueKind.String && ddEl.TryGetDateTime(out var ddt) ? ddt.ToLocalTime() : DateTime.Now.AddDays(30),
+                        Status = safeCtrStatus,
+                        ProjectScope = GetStringSafe(cctr, "project_scope"),
+                        TermsAndConditions = GetStringSafe(cctr, "terms_and_conditions"),
+                        TrackingToken = !string.IsNullOrWhiteSpace(GetStringSafe(cctr, "tracking_token")) ? GetStringSafe(cctr, "tracking_token") : Contract.GenerateSecureTrackingToken(),
                         IsRetainer = cctr.TryGetProperty("is_retainer", out var irEl) && irEl.ValueKind == JsonValueKind.True,
-                        BillingDay = cctr.TryGetProperty("billing_day", out var bdEl) && bdEl.TryGetInt32(out var bday) ? bday : 1,
+                        BillingDay = Math.Clamp(GetIntSafe(cctr, "billing_day", 1), 1, 28),
                         NextBillingDate = cctr.TryGetProperty("next_billing_date", out var nbEl) && nbEl.ValueKind == JsonValueKind.String && nbEl.TryGetDateTime(out var nbdt) ? nbdt.ToLocalTime() : null,
-                        CreatedAt = cctr.TryGetProperty("created_at", out var caEl) && caEl.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
+                        CreatedAt = cctr.TryGetProperty("created_at", out var caEl) && caEl.ValueKind == JsonValueKind.String && caEl.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
                     };
                     db.Contracts.Add(addedCtr);
                     localContractsMap[ctrId] = addedCtr;
@@ -1118,14 +1143,14 @@ public class SupabaseCloudService : IDisposable
                 {
                     var cloudUpdated = cctr.TryGetProperty("updated_at", out var upEl) && upEl.ValueKind == JsonValueKind.String && upEl.TryGetDateTime(out var upDt)
                         ? upDt.ToUniversalTime() : DateTime.MinValue;
-                    if (cloudUpdated > lastSyncUtc)
+                    if (ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdated))
                     {
-                        if (cctr.TryGetProperty("status", out var stUpEl) && stUpEl.TryGetInt32(out var newStInt) && Enum.IsDefined(typeof(ContractStatus), newStInt))
+                        if (cctr.TryGetProperty("status", out var stUpEl) && stUpEl.ValueKind == JsonValueKind.Number && stUpEl.TryGetInt32(out var newStInt) && Enum.IsDefined(typeof(ContractStatus), newStInt))
                         {
                             var newSt = (ContractStatus)newStInt;
                             if (lctr.Status != newSt) { lctr.Status = newSt; pulled++; }
                         }
-                        if (cctr.TryGetProperty("total_amount", out var amUpEl) && amUpEl.TryGetDecimal(out var newAmt) && newAmt >= 0m && lctr.TotalAmount != newAmt)
+                        if (cctr.TryGetProperty("total_amount", out var amUpEl) && amUpEl.ValueKind == JsonValueKind.Number && amUpEl.TryGetDecimal(out var newAmt) && newAmt >= 0m && lctr.TotalAmount != newAmt)
                         {
                             lctr.TotalAmount = newAmt;
                             pulled++;
@@ -1145,11 +1170,12 @@ public class SupabaseCloudService : IDisposable
                     foreach (var ct in cloudTasks)
                     {
                         if (!ct.TryGetProperty("id", out var tidEl) || !Guid.TryParse(tidEl.GetString(), out var tid)) continue;
-                        var cloudStatus = (TaskItemStatus)ct.GetProperty("status").GetInt32();
-                        var cloudPct = ct.GetProperty("progress_percentage").GetInt32();
-                        var cloudNotes = ct.GetProperty("deliverable_link_or_notes").GetString() ?? "";
-                        var cloudRevs = ct.GetProperty("current_revisions_count").GetInt32();
-                        var cloudActualHours = ct.TryGetProperty("actual_hours_spent", out var ahEl) ? ahEl.GetDecimal() : 0m;
+                        var rawTaskStatus = GetIntSafe(ct, "status", (int)TaskItemStatus.Pending);
+                        var cloudStatus = Enum.IsDefined(typeof(TaskItemStatus), rawTaskStatus) ? (TaskItemStatus)rawTaskStatus : TaskItemStatus.Pending;
+                        var cloudPct = Math.Clamp(GetIntSafe(ct, "progress_percentage", 0), 0, 100);
+                        var cloudNotes = GetStringSafe(ct, "deliverable_link_or_notes");
+                        var cloudRevs = Math.Max(0, GetIntSafe(ct, "current_revisions_count", 0));
+                        var cloudActualHours = Math.Max(0m, GetDecimalSafe(ct, "actual_hours_spent", 0m));
                         var cloudTimerRunning = ct.TryGetProperty("is_timer_running", out var trEl) && trEl.ValueKind == JsonValueKind.True;
                         DateTime? cloudTimerStart = ct.TryGetProperty("timer_started_at", out var tsEl) && tsEl.ValueKind == JsonValueKind.String && tsEl.TryGetDateTime(out var tsDt)
                             ? tsDt.ToUniversalTime() : null;
@@ -1164,26 +1190,28 @@ public class SupabaseCloudService : IDisposable
                                 continue;
                             Guid? ctrId = ct.TryGetProperty("contract_id", out var cidEl) && cidEl.ValueKind == JsonValueKind.String && Guid.TryParse(cidEl.GetString(), out var parsedCtr) && localContractsMap.ContainsKey(parsedCtr)
                                 ? parsedCtr : null;
+                            var rawPriority = GetIntSafe(ct, "priority", (int)TaskPriority.Medium);
+                            var safePriority = Enum.IsDefined(typeof(TaskPriority), rawPriority) ? (TaskPriority)rawPriority : TaskPriority.Medium;
                             var addedTask = new TaskItem
                             {
                                 Id = tid,
-                                Title = ct.TryGetProperty("title", out var tt) ? tt.GetString() ?? "" : "",
-                                Description = ct.TryGetProperty("description", out var td) ? td.GetString() ?? "" : "",
+                                Title = GetStringSafe(ct, "title"),
+                                Description = GetStringSafe(ct, "description"),
                                 ContractId = ctrId,
                                 AssignedToUserId = assignedId,
-                                Deadline = ct.TryGetProperty("deadline", out var dl) && dl.TryGetDateTime(out var dldt) ? dldt.ToLocalTime() : DateTime.Now.AddDays(7),
-                                EstimatedHours = ct.TryGetProperty("estimated_hours", out var eh) ? Math.Max(0m, eh.GetDecimal()) : 4m,
-                                ActualHoursSpent = Math.Max(0m, cloudActualHours),
-                                ProgressPercentage = Math.Clamp(cloudPct, 0, 100),
+                                Deadline = ct.TryGetProperty("deadline", out var dl) && dl.ValueKind == JsonValueKind.String && dl.TryGetDateTime(out var dldt) ? dldt.ToLocalTime() : DateTime.Now.AddDays(7),
+                                EstimatedHours = Math.Max(0m, GetDecimalSafe(ct, "estimated_hours", 4m)),
+                                ActualHoursSpent = cloudActualHours,
+                                ProgressPercentage = cloudPct,
                                 Status = cloudStatus,
-                                Priority = ct.TryGetProperty("priority", out var pr) ? (TaskPriority)pr.GetInt32() : TaskPriority.Medium,
+                                Priority = safePriority,
                                 DeliverableLinkOrNotes = cloudNotes,
                                 IsTimerRunning = cloudTimerRunning,
                                 TimerStartedAt = cloudTimerStart,
                                 CompletedAt = cloudStatus == TaskItemStatus.Completed ? (cloudCompletedAt ?? DateTime.Now) : null,
-                                MaxFreeRevisions = ct.TryGetProperty("max_free_revisions", out var mfr) ? mfr.GetInt32() : 2,
+                                MaxFreeRevisions = Math.Max(0, GetIntSafe(ct, "max_free_revisions", 2)),
                                 CurrentRevisionsCount = cloudRevs,
-                                CreatedAt = ct.TryGetProperty("created_at", out var ca) && ca.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
+                                CreatedAt = ct.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
                             };
                             db.TaskItems.Add(addedTask);
                             localTasks[tid] = addedTask;
@@ -1191,18 +1219,17 @@ public class SupabaseCloudService : IDisposable
                             continue;
                         }
 
-                        // لا نكتب فوق تعديلات محلية حديثة إلا إذا كان التحديث السحابي أحدث من آخر مزامنة
-                        if ((lastSyncUtc == DateTime.MinValue || cloudTaskUpdatedUtc > lastSyncUtc) &&
+                        if (ShouldApplyCloudUpdate(lastSyncUtc, cloudTaskUpdatedUtc) &&
                             (lt.Status != cloudStatus || lt.ProgressPercentage != cloudPct ||
                              lt.DeliverableLinkOrNotes != cloudNotes || lt.CurrentRevisionsCount != cloudRevs ||
                              lt.ActualHoursSpent != cloudActualHours || lt.IsTimerRunning != cloudTimerRunning ||
                              lt.TimerStartedAt != cloudTimerStart))
                         {
                             lt.Status = cloudStatus;
-                            lt.ProgressPercentage = Math.Clamp(cloudPct, 0, 100);
+                            lt.ProgressPercentage = cloudPct;
                             lt.DeliverableLinkOrNotes = cloudNotes;
                             lt.CurrentRevisionsCount = cloudRevs;
-                            lt.ActualHoursSpent = Math.Max(0m, cloudActualHours);
+                            lt.ActualHoursSpent = cloudActualHours;
                             lt.IsTimerRunning = cloudTimerRunning;
                             lt.TimerStartedAt = cloudTimerStart;
                             lt.CompletedAt = cloudStatus == TaskItemStatus.Completed ? (cloudCompletedAt ?? lt.CompletedAt ?? DateTime.Now) : null;
@@ -1217,7 +1244,8 @@ public class SupabaseCloudService : IDisposable
             foreach (var cch in cloudChecks)
             {
                 if (!cch.TryGetProperty("id", out var chIdEl) || !Guid.TryParse(chIdEl.GetString(), out var chId)) continue;
-                var cStatus = cch.TryGetProperty("status", out var stEl) ? (CheckStatus)stEl.GetInt32() : CheckStatus.InVault;
+                var rawChStatus = GetIntSafe(cch, "status", (int)CheckStatus.InVault);
+                var cStatus = Enum.IsDefined(typeof(CheckStatus), rawChStatus) ? (CheckStatus)rawChStatus : CheckStatus.InVault;
                 var cloudCheckUpdatedUtc = cch.TryGetProperty("updated_at", out var chUpEl) && chUpEl.ValueKind == JsonValueKind.String && chUpEl.TryGetDateTime(out var chUpDt)
                     ? chUpDt.ToUniversalTime() : DateTime.MinValue;
                 if (!localChecksMap.TryGetValue(chId, out var lch))
@@ -1229,29 +1257,29 @@ public class SupabaseCloudService : IDisposable
                                   localContractsMap.TryGetValue(parsedCtr, out var linkedCtr) &&
                                   linkedCtr.ClientId == clId && linkedCtr.Status != ContractStatus.Cancelled
                         ? parsedCtr : null;
-                    var amtVal = cch.TryGetProperty("amount", out var am) ? am.GetDecimal() : 0m;
+                    var amtVal = GetDecimalSafe(cch, "amount", 0m);
                     if (amtVal <= 0m) continue;
                     lch = new BankCheck
                     {
                         Id = chId,
                         ClientId = clId,
                         ContractId = ctrId,
-                        CheckNumber = cch.TryGetProperty("check_number", out var cn) ? cn.GetString() ?? "" : "",
-                        BankName = cch.TryGetProperty("bank_name", out var bn) ? bn.GetString() ?? "" : "",
-                        BranchName = cch.TryGetProperty("branch_name", out var brn) ? brn.GetString() ?? "" : "",
-                        DrawerName = cch.TryGetProperty("drawer_name", out var drn) ? drn.GetString() ?? "" : "",
+                        CheckNumber = GetStringSafe(cch, "check_number"),
+                        BankName = GetStringSafe(cch, "bank_name"),
+                        BranchName = GetStringSafe(cch, "branch_name"),
+                        DrawerName = GetStringSafe(cch, "drawer_name"),
                         Amount = amtVal,
-                        ReceivedDate = cch.TryGetProperty("issue_date", out var isd) && isd.TryGetDateTime(out var isdt) ? isdt.ToLocalTime() : DateTime.Now,
-                        DueDate = cch.TryGetProperty("due_date", out var dud) && dud.TryGetDateTime(out var dudt) ? dudt.ToLocalTime() : DateTime.Now.AddDays(30),
+                        ReceivedDate = cch.TryGetProperty("issue_date", out var isd) && isd.ValueKind == JsonValueKind.String && isd.TryGetDateTime(out var isdt) ? isdt.ToLocalTime() : DateTime.Now,
+                        DueDate = cch.TryGetProperty("due_date", out var dud) && dud.ValueKind == JsonValueKind.String && dud.TryGetDateTime(out var dudt) ? dudt.ToLocalTime() : DateTime.Now.AddDays(30),
                         Status = cStatus,
-                        Notes = cch.TryGetProperty("notes", out var nt) ? nt.GetString() ?? "" : ""
+                        Notes = GetStringSafe(cch, "notes")
                     };
                     db.BankChecks.Add(lch);
                     localChecksMap[chId] = lch;
                     pulled++;
                 }
                 else if (lch.Status != cStatus &&
-                         (lastSyncUtc == DateTime.MinValue || cloudCheckUpdatedUtc > lastSyncUtc) &&
+                         ShouldApplyCloudUpdate(lastSyncUtc, cloudCheckUpdatedUtc) &&
                          cStatus is CheckStatus.Cleared or CheckStatus.Bounced or CheckStatus.Deposited or CheckStatus.InVault)
                 {
                     if (cStatus == CheckStatus.Bounced)
@@ -1286,7 +1314,7 @@ public class SupabaseCloudService : IDisposable
                     ? pUpDt.ToUniversalTime() : DateTime.MinValue;
                 if (localPaymentsMap.TryGetValue(pid, out var existingPay))
                 {
-                    if ((lastSyncUtc == DateTime.MinValue || cloudPayUpdatedUtc > lastSyncUtc) && existingPay.IsConfirmed != cloudConfirmed)
+                    if (ShouldApplyCloudUpdate(lastSyncUtc, cloudPayUpdatedUtc) && existingPay.IsConfirmed != cloudConfirmed)
                     {
                         existingPay.IsConfirmed = cloudConfirmed;
                         pulled++;
@@ -1295,7 +1323,7 @@ public class SupabaseCloudService : IDisposable
                 }
                 if (!cp.TryGetProperty("client_id", out var clEl) || !Guid.TryParse(clEl.GetString(), out var clId) || !localClientsMap.ContainsKey(clId))
                     continue;
-                var payAmt = cp.TryGetProperty("amount", out var am) ? am.GetDecimal() : 0m;
+                var payAmt = GetDecimalSafe(cp, "amount", 0m);
                 if (payAmt <= 0m) continue;
                 Guid? ctrId = cp.TryGetProperty("contract_id", out var ctrEl) && ctrEl.ValueKind == JsonValueKind.String &&
                               Guid.TryParse(ctrEl.GetString(), out var pCtr) &&

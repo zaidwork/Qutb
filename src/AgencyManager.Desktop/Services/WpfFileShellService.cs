@@ -17,11 +17,17 @@ public sealed class WpfFileShellService : IFileShellService
 
     public bool IsNativeShellSupported => true;
 
+    private static bool IsUnsafeShellPath(string rawPath) =>
+        string.IsNullOrWhiteSpace(rawPath) ||
+        rawPath.StartsWith(@"\\", StringComparison.Ordinal) ||
+        rawPath.StartsWith("//", StringComparison.Ordinal) ||
+        rawPath.Any(c => char.IsControl(c) || c == '"');
+
     public bool OpenFile(string fullPath)
     {
-        if (string.IsNullOrWhiteSpace(fullPath)) return false;
+        if (IsUnsafeShellPath(fullPath)) return false;
         var resolved = Path.GetFullPath(fullPath);
-        if (!File.Exists(resolved)) return false;
+        if (resolved.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(resolved)) return false;
         var ext = Path.GetExtension(resolved);
         if (!AllowedExtensions.Contains(ext)) return false;
 

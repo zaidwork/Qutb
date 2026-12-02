@@ -415,6 +415,113 @@ public static class AuditHardeningTests
                     "A11 UI RBAC guards (Tasks/Settings/MainLayout), Dashboard confirmed filter, Check reversal, and Sync save-before-repair wired cleanly",
                     $"Tasks={tasksGuarded}, Settings={settingsGuarded}, Layout={layoutGuarded}, Dash={dashConfirmedOnly}, Checks={checksReverse}, Sync={syncSaveBeforeRepair}");
             }
+
+            // -----------------------------------------------------------------
+            // D01-D08: Deep Audit v3.1.0 Security & Integrity Regression Suite
+            // -----------------------------------------------------------------
+            {
+                // D01: Zaid confirmation bypass closed for PIN update on Co-Admin, PIN add, chat message, and untrusted repo
+                var pinUpdateConfirm = ZaidToolCatalog.IsSensitiveInvocation(
+                    "manage_team_member",
+                    JsonDocument.Parse("""{"action":"update","member_name":"نائب المدير","pin":"849201"}""").RootElement);
+                var pinAddConfirm = ZaidToolCatalog.IsSensitiveInvocation(
+                    "manage_team_member",
+                    JsonDocument.Parse("""{"action":"add","full_name":"حساب جديد","role":"ProjectManager","pin":"849201"}""").RootElement);
+                var chatSendConfirm = ZaidToolCatalog.IsSensitiveInvocation(
+                    "manage_cloud_portal",
+                    JsonDocument.Parse("""{"action":"send_chat_message","room_id":"11111111-1111-1111-1111-111111111111","message":"hi"}""").RootElement);
+                var untrustedRepoConfirm = ZaidToolCatalog.IsSensitiveInvocation(
+                    "check_system_updates",
+                    JsonDocument.Parse("""{"repo":"attacker/malicious"}""").RootElement);
+                assert(pinUpdateConfirm && pinAddConfirm && chatSendConfirm && untrustedRepoConfirm,
+                    "D01 ZaidToolCatalog requires confirmation for PIN updates/adds, admin chat impersonation, and untrusted repos",
+                    $"pinUpd={pinUpdateConfirm}, pinAdd={pinAddConfirm}, chat={chatSendConfirm}, repo={untrustedRepoConfirm}");
+
+                // D02: TeamAuthService lockout persists in SQLite across fresh service instances
+                var persistDb = Path.Combine(tempDir, "team_lock_persist.db");
+                var persistOpts = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={persistDb}").Options;
+                var secLocal = new SecurityService(Path.Combine(tempDir, "tp1"), Path.Combine(tempDir, "tp2"));
+                var coAdmin = new TeamMember { FullName = "نائب المدير", Username = "deputy", Role = RoleType.Admin, IsActive = true };
+                using (var db = new AppDbContext(persistOpts))
+                {
+                    DbInitializer.Initialize(db, secLocal, seedDemoData: false);
+                    db.TeamMembers.Add(coAdmin);
+                    db.SaveChanges();
+                }
+                var tUtc = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
+                var auth1 = new TeamAuthService(secLocal, persistDb, () => tUtc);
+                auth1.SetMemberAccessPin(coAdmin.Id, "749316", RoleType.Admin);
+                for (int i = 0; i < 5; i++) auth1.AuthenticateMember(coAdmin.Id, "111111");
+                // Fresh instance (simulating app restart) must STILL be locked out!
+                var auth2 = new TeamAuthService(secLocal, persistDb, () => tUtc);
+                var afterRestart = auth2.AuthenticateMember(coAdmin.Id, "749316");
+                assert(!afterRestart.Success && afterRestart.IsLockedOut,
+                    "D02 TeamAuthService persists lockout state in SQLite across app restarts",
+                    $"Success={afterRestart.Success}, LockedOut={afterRestart.IsLockedOut}");
+
+                // D03: SupabaseCloudService.ShouldApplyCloudUpdate handles null first-sync correctly
+                var firstSyncAccepts = SupabaseCloudService.ShouldApplyCloudUpdate(null, new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
+                var newerCloudAccepts = SupabaseCloudService.ShouldApplyCloudUpdate(new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc), new DateTime(2026, 12, 1, 11, 0, 0, DateTimeKind.Utc));
+                var olderCloudSkipped = !SupabaseCloudService.ShouldApplyCloudUpdate(new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc), new DateTime(2026, 12, 1, 11, 0, 0, DateTimeKind.Utc));
+                assert(firstSyncAccepts && newerCloudAccepts && olderCloudSkipped,
+                    "D03 SupabaseCloudService.ShouldApplyCloudUpdate applies first-sync (null) updates cleanly without lifted-nullable drop",
+                    $"first={firstSyncAccepts}, newer={newerCloudAccepts}, olderSkipped={olderCloudSkipped}");
+
+                // D04 & D05: UpdateCheckWithSync rejects <=0 amount & DecomposeContractToTasksAsync rejects Cancelled contracts
+                bool rejectedNegCheck = false;
+                int cancelledDecomposed = -1;
+                using (var db = new AppDbContext(persistOpts))
+                {
+                    var cli = new Client { FullName = "عميل اختبار" };
+                    var cancelledCtr = new Contract
+                    {
+                        ClientId = cli.Id,
+                        Title = "عقد ملغى",
+                        TotalAmount = 5000m,
+                        Status = ContractStatus.Cancelled,
+                        Items = [new ContractItem { Title = "بند", Price = 5000m, TargetRole = RoleType.Developer }]
+                    };
+                    var chk = new BankCheck { ClientId = cli.Id, CheckNumber = "CHQ-1", BankName = "بنك", Amount = 1000m };
+                    db.Clients.Add(cli);
+                    db.Contracts.Add(cancelledCtr);
+                    db.BankChecks.Add(chk);
+                    db.SaveChanges();
+
+                    try
+                    {
+                        AgencyOperationsHelper.UpdateCheckWithSync(db, chk, new BankCheck { ClientId = cli.Id, CheckNumber = "CHQ-1", BankName = "بنك", Amount = -500m }, CheckStatus.Cleared);
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        rejectedNegCheck = true;
+                    }
+
+                    cancelledDecomposed = new ContractService(db).DecomposeContractToTasksAsync(cancelledCtr.Id).GetAwaiter().GetResult();
+                }
+                assert(rejectedNegCheck && cancelledDecomposed == 0,
+                    "D04/D05 UpdateCheckWithSync rejects negative amounts and ContractService refuses to decompose Cancelled contracts",
+                    $"rejectedNeg={rejectedNegCheck}, cancelledDecomposed={cancelledDecomposed}");
+
+                // D06: ZaidAiService.IsAllowedLocalEndpoint blocks cleartext HTTP to remote hosts
+                var blocksRemoteHttp = !ZaidAiService.IsAllowedLocalEndpoint("http://api.openai.com/v1/chat/completions");
+                var blocksPrivateIp = !ZaidAiService.IsAllowedLocalEndpoint("https://192.168.1.50/v1/chat");
+                var allowsLoopbackHttp = ZaidAiService.IsAllowedLocalEndpoint("http://localhost:11434/v1/chat/completions");
+                assert(blocksRemoteHttp && blocksPrivateIp && allowsLoopbackHttp,
+                    "D06 ZaidAiService.IsAllowedLocalEndpoint blocks non-loopback HTTP and private-network SSRF targets",
+                    $"remoteHttpBlocked={blocksRemoteHttp}, privateBlocked={blocksPrivateIp}, loopbackOk={allowsLoopbackHttp}");
+
+                // D07 & D08: Version 3.1.0 & official portal URL + Fail-Closed AppState verification
+                var rootDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+                var appStateSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Services", "AppState.cs"));
+                var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
+                                      appStateSrc.Contains("event Action? OnToastChanged;");
+                assert(
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.1.0" &&
+                    AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
+                    failClosedAdmin,
+                    "D07/D08 Version bumped to 3.1.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
+            }
         }
         finally
         {

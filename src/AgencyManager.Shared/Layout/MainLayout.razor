@@ -704,7 +704,7 @@ else
                         }
                     </div>
                     <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
-                        @upd.ReleaseTitle • المصدر الموثّق: <span class="font-mono dir-ltr">@State.Preferences.GitHubUpdateRepo</span>
+                        @upd.ReleaseTitle • المصدر الفعلي: <span class="font-mono dir-ltr">@upd.SourceRepository</span>
                     </div>
                 </div>
                 @if (!upd.IsMandatory && !IsApplyingUpdate)
@@ -768,7 +768,7 @@ else
             }
 
             <div class="update-modal-actions">
-                @if (ShutdownSvc.CanRestartSelf)
+                @if (ShutdownSvc.CanRestartSelf && State.IsAdmin)
                 {
                     <button type="button" class="btn btn-primary" disabled="@(IsApplyingUpdate || string.IsNullOrWhiteSpace(upd.ExpectedSha256))" @onclick="ApplyUpdateNowAsync">
                         @(IsApplyingUpdate ? "جاري التحميل والتجهيز..." : "تحديث وإعادة التشغيل الآن 🚀")
@@ -1257,6 +1257,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         State.OnChange += OnStateChanged;
+        State.OnToastChanged += OnStateChanged;
         State.OnZaidVisualSequenceRequested += ExecuteZaidVisualSequenceAsync;
         ZaidSvc.RegisterSettingsHandlers(UpdatePreferencesFromZaid, () => State.Preferences);
         PinService.OnLockStateChanged += OnPinLockChanged;
@@ -1331,6 +1332,11 @@ else
 
     private async Task ApplyUpdateNowAsync()
     {
+        if (!State.IsAdmin)
+        {
+            State.ShowNotification("تطبيق تحديثات النظام مقتصر على المدير العام فقط.", "warning");
+            return;
+        }
         if (AvailableUpdate == null || IsApplyingUpdate) return;
         IsApplyingUpdate = true;
         UpdateError = null;
@@ -1530,6 +1536,8 @@ else
                 await JS.InvokeVoidAsync("agencyInterop.removeIdleAutoLock");
             }
             catch { }
+            _cloudLoopCts?.Cancel();
+            State.SetCurrentUser(null);
             PinService.Lock($"قفل تلقائي بعد {State.Preferences.AutoLockMinutes} دقيقة خمول");
             await InvokeAsync(StateHasChanged);
         }
@@ -1548,6 +1556,8 @@ else
                     await JS.InvokeVoidAsync("agencyInterop.removeIdleAutoLock");
                 }
                 catch { }
+                _cloudLoopCts?.Cancel();
+                State.SetCurrentUser(null);
                 PinService.Lock(reason);
                 StateHasChanged();
             });
@@ -1889,6 +1899,8 @@ else
             }
             catch { }
         });
+        _cloudLoopCts?.Cancel();
+        State.SetCurrentUser(null);
         PinService.Lock();
         StateHasChanged();
     }
@@ -2219,6 +2231,7 @@ else
     {
         _disposed = true;
         State.OnChange -= OnStateChanged;
+        State.OnToastChanged -= OnStateChanged;
         State.OnZaidVisualSequenceRequested -= ExecuteZaidVisualSequenceAsync;
         ZaidSvc.UnregisterSettingsHandlers();
         PinService.OnLockStateChanged -= OnPinLockChanged;

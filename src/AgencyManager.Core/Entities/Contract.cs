@@ -35,11 +35,11 @@ public class Contract
     public ICollection<BankCheck> Checks { get; set; } = new List<BankCheck>();
 
     public decimal EffectiveTotalAmount => Status == ContractStatus.Cancelled ? 0m : Math.Max(0m, TotalAmount);
-    public decimal TotalPaid => Payments?.Where(p => p.IsConfirmed && p.Amount > 0m && (ClientId == Guid.Empty || p.ClientId == ClientId)).Sum(p => p.Amount) ?? 0m;
+    public decimal TotalPaid => Status == ContractStatus.Cancelled ? 0m : (Payments?.Where(p => p.IsConfirmed && p.Amount > 0m && (ClientId == Guid.Empty || p.ClientId == ClientId)).Sum(p => p.Amount) ?? 0m);
     public decimal RemainingBalance => Status == ContractStatus.Cancelled ? 0m : Math.Round(Math.Max(0m, EffectiveTotalAmount - TotalPaid), 2, MidpointRounding.AwayFromZero);
 
     // محرك حساب التكلفة وصافي الأرباح الفعلية للمشروع بالشيكل ₪
-    public decimal ActualLaborCost => GeneratedTasks?.Sum(t => t.ActualHoursSpent * (t.AssignedToUser?.HourlyRate ?? 50m)) ?? 0;
+    public decimal ActualLaborCost => GeneratedTasks?.Sum(t => Math.Max(0m, t.ActualHoursSpent) * (t.AssignedToUser?.HourlyRate ?? 50m)) ?? 0;
     public decimal ActualNetProfit => EffectiveTotalAmount - ActualLaborCost;
     public decimal ProfitMarginPercentage => EffectiveTotalAmount > 0 ? Math.Round((ActualNetProfit / EffectiveTotalAmount) * 100m, 1, MidpointRounding.AwayFromZero) : 0;
 

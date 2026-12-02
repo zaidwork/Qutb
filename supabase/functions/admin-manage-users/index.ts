@@ -1,16 +1,37 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bootstrap-secret",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://vivid-pulsee.netlify.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
+
+function resolveCorsHeaders(req?: Request): Record<string, string> {
+  const configured = (Deno.env.get("ALLOWED_PORTAL_ORIGINS") ?? "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  const allowedSet = new Set([...DEFAULT_ALLOWED_ORIGINS, ...configured]);
+  const origin = req?.headers.get("origin") ?? "";
+  const isLocalDev = /^http:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/i.test(origin);
+  const allowOrigin = origin && (allowedSet.has(origin) || isLocalDev)
+    ? origin
+    : "https://vivid-pulsee.netlify.app";
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Vary": "Origin",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bootstrap-secret",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+  };
+}
+
+let activeCorsHeaders: Record<string, string> = resolveCorsHeaders();
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json; charset=utf-8" },
+    headers: { ...activeCorsHeaders, "Content-Type": "application/json; charset=utf-8" },
   });
 }
 
@@ -51,8 +72,9 @@ function normalizeCustomEmail(raw: unknown, role: string): string {
 }
 
 Deno.serve(async (req: Request) => {
+  activeCorsHeaders = resolveCorsHeaders(req);
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: corsHeaders });
+    return new Response("ok", { headers: activeCorsHeaders });
   }
 
   if (req.method !== "POST") {
@@ -80,20 +102,22 @@ Deno.serve(async (req: Request) => {
 
   // Non-PII portal setup readiness status (used by desktop Control Center before login)
   if (action === "portal_status") {
-    const [{ count: adminCount, error: aErr }, { count: totalCount, error: tErr }] = await Promise.all([
-      adminClient.from("profiles").select("id", { count: "exact", head: true }).eq("role", "admin").eq("is_active", true),
-      adminClient.from("profiles").select("id", { count: "exact", head: true }),
-    ]);
+    const { count: adminCount, error: aErr } = await adminClient
+      .from("profiles")
+      .select("id", { count: "exact", head: true })
+      .eq("role", "admin")
+      .eq("is_active", true);
 
-    if (aErr || tErr) {
-      return jsonResponse({ ok: false, message: aErr?.message ?? tErr?.message ?? "تعذر فحص حالة البوابة." }, 500);
+    if (aErr) {
+      return jsonResponse({ ok: false, message: "تعذر فحص حالة البوابة." }, 500);
     }
 
-    const bootstrapSecretConfigured = Boolean((Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim());
+    const hasAdmin = (adminCount ?? 0) > 0;
+    const bootstrapSecretConfigured = !hasAdmin && Boolean((Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim());
     return jsonResponse({
       ok: true,
-      has_admin: (adminCount ?? 0) > 0,
-      profiles_count: totalCount ?? 0,
+      has_admin: hasAdmin,
+      profiles_count: hasAdmin ? 1 : 0,
       bootstrap_secret_configured: bootstrapSecretConfigured,
     });
   }
@@ -146,7 +170,7 @@ Deno.serve(async (req: Request) => {
     const { data: existingByEmail } = await adminClient
       .from("profiles")
       .select("id, email, role")
-      .ilike("email", email)
+      .eq("email", email.toLowerCase())
       .maybeSingle();
 
     if (existingByEmail) {
@@ -267,7 +291,7 @@ Deno.serve(async (req: Request) => {
     const { data: existingByEmail } = await adminClient
       .from("profiles")
       .select("id, email, role")
-      .ilike("email", email)
+      .eq("email", email.toLowerCase())
       .maybeSingle();
 
     if (existingByEmail) {
@@ -344,19 +368,24 @@ Deno.serve(async (req: Request) => {
   if (action === "reset_password") {
     const targetUserId = String(body.target_user_id ?? "").trim();
     const newPassword = String(body.new_password ?? "");
-    const mustChange = Boolean(body.must_change_password ?? false);
+    const mustChange = Boolean(body.must_change_password ?? true);
 
-    if (!UUID_REGEX.test(targetUserId) || newPassword.length < 6 || newPassword.length > 128) {
-      return jsonResponse({ ok: false, message: "المعرف الصالح وكلمة المرور الجديدة (6-128 حرفاً) مطلوبان." }, 400);
+    if (!UUID_REGEX.test(targetUserId)) {
+      return jsonResponse({ ok: false, message: "المعرّف الصالح مطلوب." }, 400);
     }
 
     const { data: existingProf, error: findErr } = await adminClient
       .from("profiles")
-      .select("id")
+      .select("id, role")
       .eq("id", targetUserId)
       .single();
     if (findErr || !existingProf) {
       return jsonResponse({ ok: false, message: "تعذر العثور على الحساب المطلوب." }, 404);
+    }
+
+    const minPwdLen = existingProf.role === "admin" ? 8 : 6;
+    if (newPassword.length < minPwdLen || newPassword.length > 128) {
+      return jsonResponse({ ok: false, message: `كلمة المرور الجديدة يجب أن تكون بين ${minPwdLen} و 128 حرفاً.` }, 400);
     }
 
     const { error: updErr } = await adminClient.auth.admin.updateUserById(targetUserId, {
@@ -415,9 +444,18 @@ Deno.serve(async (req: Request) => {
       }
     }
 
+    const roleChanged = nextRole !== targetProfile.role;
+    const requestedLinkedId = body.linked_entity_id && UUID_REGEX.test(String(body.linked_entity_id))
+      ? String(body.linked_entity_id)
+      : null;
+    const nextLinkedId = nextRole === "admin"
+      ? null
+      : (roleChanged ? requestedLinkedId : (requestedLinkedId ?? targetProfile.linked_entity_id));
+
     const authUpdate: Record<string, unknown> = {
       user_metadata: { full_name: nextName },
-      app_metadata: { role: nextRole, linked_entity_id: nextRole === "admin" ? null : targetProfile.linked_entity_id },
+      app_metadata: { role: nextRole, linked_entity_id: nextLinkedId },
+      ban_duration: nextActive ? "none" : "876000h",
     };
     if (newPassword) {
       const minLen = nextRole === "admin" ? 8 : 6;
@@ -438,13 +476,18 @@ Deno.serve(async (req: Request) => {
         full_name: nextName,
         role: nextRole,
         is_active: nextActive,
-        linked_entity_id: nextRole === "admin" ? null : targetProfile.linked_entity_id,
+        linked_entity_id: nextLinkedId,
         updated_at: new Date().toISOString(),
       })
       .eq("id", targetUserId);
 
     if (profErr) {
-      return jsonResponse({ ok: false, message: profErr.message }, 500);
+      await adminClient.auth.admin.updateUserById(targetUserId, {
+        user_metadata: { full_name: targetProfile.full_name },
+        app_metadata: { role: targetProfile.role, linked_entity_id: targetProfile.linked_entity_id },
+        ban_duration: targetProfile.is_active ? "none" : "876000h",
+      });
+      return jsonResponse({ ok: false, message: "فشل تحديث بيانات الملف وتم التراجع عن تغييرات المصادقة." }, 500);
     }
 
     return jsonResponse({ ok: true, message: `تم تحديث حساب «${nextName}» (${nextRole}) بنجاح.` });

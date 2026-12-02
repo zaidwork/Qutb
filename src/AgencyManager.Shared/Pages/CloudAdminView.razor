@@ -307,12 +307,13 @@
                     <div class="apple-inset-group">
                         <div class="apple-row">
                             <div class="row-info">
-                                <span class="row-title">رابط الموقع الإلكتروني المربوط (Web Portal URL)</span>
-                                <span class="row-desc">يُدرج تلقائياً في رسائل الدعوة والواتساب للعملاء والفريق</span>
+                                <span class="row-title">رابط الموقع الإلكتروني المعتمد (Web Portal URL)</span>
+                                <span class="row-desc">الرابط الرسمي المثبّت بالنظام هو <span class="font-mono dir-ltr">@AppVersionInfo.DefaultWebPortalBaseUrl</span> ويمكنك تعديله في أي وقت</span>
                             </div>
-                            <div class="row-control">
-                                <input class="apple-text-input font-mono dir-ltr" style="min-width: 260px;" @bind="PortalUrlInput" placeholder="http://192.168.1.26:5173" />
-                                <button type="button" class="btn-apple-secondary" @onclick="SavePortalUrl">حفظ الرابط</button>
+                            <div class="row-control" style="flex-wrap: wrap; gap: 6px;">
+                                <input class="apple-text-input font-mono dir-ltr" style="min-width: 260px;" @bind="PortalUrlInput" placeholder="@AppVersionInfo.DefaultWebPortalBaseUrl" />
+                                <button type="button" class="btn-apple-primary" style="padding: 6px 12px; font-size: 12px;" @onclick="SavePortalUrl">حفظ الرابط</button>
+                                <button type="button" class="btn-apple-secondary" style="padding: 6px 10px; font-size: 12px;" @onclick="ResetToOfficialPortalUrl">استعادة الرسمي</button>
                             </div>
                         </div>
 
@@ -829,7 +830,7 @@
             <div style="display:flex; flex-direction:column; gap:10px; margin-top:12px;">
                 <div class="font-mono dir-ltr" style="font-size:12px; color:var(--text-muted);">@ResetTargetProfile.Email</div>
                 <div style="display:flex; gap:6px;">
-                    <input class="form-control dir-ltr font-mono" @bind="ResetNewPassword" placeholder="كلمة مرور جديدة (6+ أحرف)" />
+                    <input class="form-control dir-ltr font-mono" @bind="ResetNewPassword" placeholder="كلمة مرور جديدة (8+ أحرف)" />
                     <button type="button" class="btn btn-secondary btn-sm" @onclick="RegenerateResetModalPassword">توليد</button>
                 </div>
                 <div style="display:flex; gap:8px; justify-content:flex-end;">
@@ -952,9 +953,10 @@
     protected override async Task OnInitializedAsync()
     {
         LocalLanUrls = SupabaseCloudService.GetLocalLanPortalUrls(5173);
+        // الرابط الرسمي المعتمد افتراضياً: https://vivid-pulsee.netlify.app (قابل للتعديل من الإعدادات)
         PortalUrlInput = !string.IsNullOrWhiteSpace(CloudSvc.Config.WebPortalBaseUrl)
             ? CloudSvc.Config.WebPortalBaseUrl
-            : "https://vivid-pulsee.netlify.app";
+            : AppVersionInfo.DefaultWebPortalBaseUrl;
 
         AdminEmailInput = string.IsNullOrWhiteSpace(CloudSvc.Config.AdminEmail)
             ? State.Preferences.AdminEmail
@@ -1110,7 +1112,7 @@
         var url = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
         if (!string.IsNullOrWhiteSpace(url))
         {
-            await JS.InvokeVoidAsync("open", url, "_blank");
+            await JS.InvokeVoidAsync("open", url, "_blank", "noopener,noreferrer");
         }
         else
         {
@@ -1179,6 +1181,12 @@
         State.ShowNotification(BannerSuccess);
     }
 
+    private void ResetToOfficialPortalUrl()
+    {
+        PortalUrlInput = AppVersionInfo.DefaultWebPortalBaseUrl;
+        SavePortalUrl();
+    }
+
     private void UseLanUrl(string url)
     {
         PortalUrlInput = url;
@@ -1190,7 +1198,7 @@
         var clean = SupabaseCloudService.SanitizePortalUrl(PortalUrlInput);
         if (!string.IsNullOrWhiteSpace(clean))
         {
-            await JS.InvokeVoidAsync("open", clean, "_blank");
+            await JS.InvokeVoidAsync("open", clean, "_blank", "noopener,noreferrer");
         }
     }
 

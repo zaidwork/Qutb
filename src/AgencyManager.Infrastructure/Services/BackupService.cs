@@ -114,7 +114,9 @@ public class BackupService
         var sourceDbPath = !string.IsNullOrWhiteSpace(explicitDbPath) ? explicitDbPath : GetDatabasePath(rootDirectory);
         if (!File.Exists(sourceDbPath)) return string.Empty;
 
-        var tempDbSnapshot = Path.Combine(Path.GetTempPath(), $"agb_snap_{Guid.NewGuid():N}.db");
+        var stagingDir = Path.Combine(backupDir, ".staging");
+        Directory.CreateDirectory(stagingDir);
+        var tempDbSnapshot = Path.Combine(stagingDir, $"agb_snap_{Guid.NewGuid():N}.db");
         try
         {
             using (var srcConn = new SqliteConnection(SqliteDurabilityHelper.BuildConnectionString(sourceDbPath, pooling: false)))
@@ -178,7 +180,9 @@ public class BackupService
         var sourceDbPath = !string.IsNullOrWhiteSpace(explicitDbPath) ? explicitDbPath : GetDatabasePath(rootDirectory);
         if (!File.Exists(sourceDbPath)) return string.Empty;
 
-        var tempDbSnapshot = Path.Combine(Path.GetTempPath(), $"agbp_snap_{Guid.NewGuid():N}.db");
+        var stagingDir = Path.Combine(backupDir, ".staging");
+        Directory.CreateDirectory(stagingDir);
+        var tempDbSnapshot = Path.Combine(stagingDir, $"agbp_snap_{Guid.NewGuid():N}.db");
         try
         {
             using (var srcConn = new SqliteConnection(SqliteDurabilityHelper.BuildConnectionString(sourceDbPath, pooling: false)))
@@ -244,6 +248,7 @@ public class BackupService
     }
 
     public const int MaxRestoredDbBytes = 256 * 1024 * 1024; // 256 MB حد أقصى لحماية الذاكرة من قنابل الضغط (GZip Bomb)
+    private const long MaxEnvelopeFileBytes = 400L * 1024L * 1024L;
     private const int MaxPortableIterations = 2_000_000;
 
     public static byte[] DecompressBoundedGzip(byte[] compressedBytes, int maxBytes = MaxRestoredDbBytes)
@@ -283,6 +288,10 @@ public class BackupService
 
         try
         {
+            if (new FileInfo(portableFilePath).Length > MaxEnvelopeFileBytes)
+            {
+                return new BackupOperationResult(false, "حجم ملف النسخة المحمولة يتجاوز الحد الآمن المسموح.");
+            }
             var rawJson = File.ReadAllText(portableFilePath, Encoding.UTF8);
             var env = JsonSerializer.Deserialize<PortableBackupEnvelope>(rawJson);
             if (env == null || env.Format != "AGBP1" || env.Iterations < 100_000 || env.Iterations > MaxPortableIterations)
@@ -355,6 +364,10 @@ public class BackupService
                     return new BackupOperationResult(false, "مطلوب خدمة التشفير لفك تشفير النسخة الاحتياطية المشفرة.");
                 }
 
+                if (new FileInfo(backupFilePath).Length > MaxEnvelopeFileBytes)
+                {
+                    return new BackupOperationResult(false, "حجم ملف النسخة الاحتياطية المشفرة يتجاوز الحد الآمن المسموح.");
+                }
                 var rawJson = File.ReadAllText(backupFilePath, Encoding.UTF8);
                 var envelope = JsonSerializer.Deserialize<EncryptedBackupEnvelope>(rawJson);
                 if (envelope == null ||
@@ -378,7 +391,7 @@ public class BackupService
                 restoredBytes = File.ReadAllBytes(backupFilePath);
             }
 
-            return CommitVerifiedSqliteRestoreBytes(restoredBytes, rootDirectory, targetDbPath);
+            return CommitVerifiedSqliteRestoreBytes(restoredBytes, rootDirectory, targetDbPath, security);
         }
         catch (Exception ex)
         {
@@ -386,7 +399,7 @@ public class BackupService
         }
     }
 
-    private BackupOperationResult CommitVerifiedSqliteRestoreBytes(byte[] restoredBytes, string rootDirectory, string targetDbPath)
+    private BackupOperationResult CommitVerifiedSqliteRestoreBytes(byte[] restoredBytes, string rootDirectory, string targetDbPath, ISecurityService? security = null)
     {
         if (restoredBytes.Length < 16 ||
             Encoding.ASCII.GetString(restoredBytes, 0, 15) != "SQLite format 3")
@@ -406,7 +419,14 @@ public class BackupService
             if (File.Exists(targetDbPath))
             {
                 SqliteDurabilityHelper.CheckpointWal(targetDbPath, truncate: true);
-                CreateDatabaseBackup(rootDirectory, targetDbPath, "pre_restore_");
+                if (security != null)
+                {
+                    CreateEncryptedBackup(rootDirectory, security, targetDbPath, "pre_restore_");
+                }
+                else
+                {
+                    CreateDatabaseBackup(rootDirectory, targetDbPath, "pre_restore_");
+                }
             }
 
             SqliteConnection.ClearAllPools();

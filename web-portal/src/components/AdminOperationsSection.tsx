@@ -536,13 +536,32 @@ export async function settleCheckToPaymentSupabase(
     return { ok: false, msg: 'لا يمكن تحصيل شيك بقيمة صفر أو سالبة.' };
   }
 
+  // ✅ SECURITY & CONCURRENCY FIX (H-04): استخدام RPC ذرّي لمنع سباق التحصيل المزدوج (Double Credit)
+  const { data: rpcData, error: rpcErr } = await supabase.rpc('settle_bank_check_atomic', {
+    p_check_id: check.id,
+  });
+  if (!rpcErr && rpcData) {
+    const res = rpcData as { ok?: boolean; msg?: string };
+    return { ok: Boolean(res.ok), msg: res.msg ?? 'تم تحصيل الشيك بنجاح.' };
+  }
+  // Fallback آمن فقط في حال لم تُطبَّق هجرة SQL بعد على قاعدة البيانات الحية
+  const isMissingRpc = rpcErr && (rpcErr.code === 'PGRST202' || rpcErr.message?.includes('settle_bank_check_atomic'));
+  if (rpcErr && !isMissingRpc) {
+    return { ok: false, msg: rpcErr.message };
+  }
+
   const validContractId = check.contract_id
     ? (allContracts
         ? (allContracts.find((c) => c.id === check.contract_id && c.client_id === check.client_id && c.status !== 4)?.id ?? null)
         : check.contract_id)
     : null;
 
-  const existing = existingPayments.find((p) => p.bank_check_id === check.id);
+  const { data: freshPays } = await supabase
+    .from('payment_records')
+    .select('id, is_confirmed')
+    .eq('bank_check_id', check.id)
+    .limit(1);
+  const existing = (freshPays && freshPays[0]) || existingPayments.find((p) => p.bank_check_id === check.id);
   const nowIso = new Date().toISOString();
 
   if (existing?.is_confirmed) {
@@ -593,7 +612,6 @@ export async function settleCheckToPaymentSupabase(
     .update({ status: 3, contract_id: validContractId, updated_at: nowIso })
     .eq('id', check.id);
   if (chkErr) {
-    // تراجع فوري لمنع ترك دفعة مؤكدة لشيك لم تتحدث حالته
     if (createdPaymentId) {
       await supabase.from('payment_records').delete().eq('id', createdPaymentId);
     } else if (existing) {
@@ -616,6 +634,20 @@ export async function revertCheckStatusSupabase(
   existingPayments: PaymentRecordRow[],
   reason?: string
 ): Promise<{ ok: boolean; msg: string; reversedCount: number }> {
+  const { data: rpcData, error: rpcErr } = await supabase.rpc('revert_bank_check_atomic', {
+    p_check_id: check.id,
+    p_target_status: targetStatus,
+    p_reason: reason?.trim() || null,
+  });
+  if (!rpcErr && rpcData) {
+    const res = rpcData as { ok?: boolean; msg?: string; reversedCount?: number };
+    return { ok: Boolean(res.ok), msg: res.msg ?? 'تم تعديل حالة الشيك.', reversedCount: Number(res.reversedCount ?? 0) };
+  }
+  const isMissingRpc = rpcErr && (rpcErr.code === 'PGRST202' || rpcErr.message?.includes('revert_bank_check_atomic'));
+  if (rpcErr && !isMissingRpc) {
+    return { ok: false, msg: rpcErr.message, reversedCount: 0 };
+  }
+
   const nowIso = new Date().toISOString();
   const statusLabelAr = targetStatus === 1 ? 'غير مستلم / في الخزنة' : targetStatus === 2 ? 'مودع في البنك' : 'مرتجع';
   const updatedNotes = reason?.trim()
@@ -677,8 +709,9 @@ export async function updateCheckDetailsSupabase(
   }
 
   const nowIso = new Date().toISOString();
+  // ✅ FIX (H-04): استبعاد العقود الملغاة (status === 4) عند ربط الشيك بعقد
   const validContractId =
-    updated.contract_id && (!allContracts || allContracts.some((c) => c.id === updated.contract_id && c.client_id === check.client_id))
+    updated.contract_id && (!allContracts || allContracts.some((c) => c.id === updated.contract_id && c.client_id === check.client_id && c.status !== 4))
       ? updated.contract_id
       : null;
 
@@ -713,7 +746,7 @@ export async function updateCheckDetailsSupabase(
 
     const existingConfirmed = existingPayments.find((p) => p.bank_check_id === check.id && p.is_confirmed);
     if (check.status === 3 && existingConfirmed) {
-      await supabase
+      const { error: syncPayErr } = await supabase
         .from('payment_records')
         .update({
           amount: updated.amount,
@@ -722,6 +755,9 @@ export async function updateCheckDetailsSupabase(
           updated_at: nowIso,
         })
         .eq('id', existingConfirmed.id);
+      if (syncPayErr) {
+        return { ok: false, msg: `تم حفظ بيانات الشيك لكن تعذر مزامنة الدفعة: ${syncPayErr.message}` };
+      }
       return { ok: true, msg: `تم تحديث بيانات الشيك #${num} ومزامنة الدفعة بنجاح.` };
     }
 
@@ -748,7 +784,7 @@ export async function updateCheckDetailsSupabase(
   const confirmedLinked = existingPayments.filter((p) => p.bank_check_id === check.id && p.is_confirmed);
   let reversedCount = 0;
   for (const pay of confirmedLinked) {
-    await supabase
+    const { error: revErr } = await supabase
       .from('payment_records')
       .update({
         is_confirmed: false,
@@ -756,6 +792,9 @@ export async function updateCheckDetailsSupabase(
         updated_at: nowIso,
       })
       .eq('id', pay.id);
+    if (revErr) {
+      return { ok: false, msg: `تم تحديث الشيك لكن فشل عكس الدفعة المرتبطة: ${revErr.message}` };
+    }
     reversedCount += 1;
   }
 

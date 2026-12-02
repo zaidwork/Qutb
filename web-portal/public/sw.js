@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vivid-pulse-pwa-v1';
+const CACHE_NAME = 'vivid-pulse-pwa-v3.1.0';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -6,6 +6,7 @@ const APP_SHELL = [
   '/brand/apple-touch-icon.png',
   '/brand/vivid-pulse-mark.png',
   '/brand/vivid-pulse-full.png',
+  '/brand/vivid-pulse-square.png',
   '/brand/favicon.ico'
 ];
 
@@ -25,6 +26,12 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -37,8 +44,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put('/index.html', clone)).catch(() => undefined);
+          if (res.ok && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put('/index.html', clone)).catch(() => undefined);
+          }
           return res;
         })
         .catch(() => caches.match('/index.html'))
