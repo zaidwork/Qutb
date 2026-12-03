@@ -5,8 +5,76 @@ namespace AgencyManager.Infrastructure.Data;
 
 public class AppDbContext : DbContext
 {
+    private static readonly HashSet<Type> SyncableEntityTypes =
+    [
+        typeof(Client),
+        typeof(TeamMember),
+        typeof(Contract),
+        typeof(ContractItem),
+        typeof(TaskItem),
+        typeof(PaymentRecord),
+        typeof(BankCheck),
+        typeof(SubscriptionItem),
+        typeof(CompanyExpense),
+        typeof(LeadProposal),
+        typeof(ZaidMemoryItem),
+        typeof(ZaidChatMessage),
+        typeof(AgencyCustomExtension),
+        typeof(EntityCustomValue)
+    ];
+
+    /// <summary>
+    /// يُفعّل أثناء حفظ البيانات المسحوبة من السحابة حتى لا تُطلق عملية مزامنة ارتدادية (Echo Loop).
+    /// </summary>
+    public bool SuppressSyncNotification { get; set; }
+
+    /// <summary>
+    /// حدث فوري يُطلق تلقائياً فقط عند حدوث إضافة أو تعديل أو حذف محلي في أي جدول مرتبط بالمزامنة السحابية.
+    /// </summary>
+    public static event Action? OnSyncableLocalDataChanged;
+
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
     {
+    }
+
+    private bool HasPendingSyncableChanges()
+    {
+        foreach (var entry in ChangeTracker.Entries())
+        {
+            if (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted &&
+                SyncableEntityTypes.Contains(entry.Entity.GetType()))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void RaiseSyncableLocalDataChanged()
+    {
+        try { OnSyncableLocalDataChanged?.Invoke(); } catch { }
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        var shouldNotify = !SuppressSyncNotification && HasPendingSyncableChanges();
+        var written = base.SaveChanges(acceptAllChangesOnSuccess);
+        if (written > 0 && shouldNotify)
+        {
+            RaiseSyncableLocalDataChanged();
+        }
+        return written;
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        var shouldNotify = !SuppressSyncNotification && HasPendingSyncableChanges();
+        var written = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        if (written > 0 && shouldNotify)
+        {
+            RaiseSyncableLocalDataChanged();
+        }
+        return written;
     }
 
     public DbSet<TeamMember> TeamMembers => Set<TeamMember>();

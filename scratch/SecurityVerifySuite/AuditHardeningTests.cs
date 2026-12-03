@@ -516,10 +516,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.2" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.3" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.2.2, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.2.3, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -553,6 +553,53 @@ public static class AuditHardeningTests
                 assert(isolatedCloudAdmin && cloudPullsMembersAndClears && catNormOk && zaidAutoSyncs,
                     "D10 CloudAdminView isolates sync scope (prevents EF Client duplicate tracking), SupabaseCloudService pulls team_members/client updates & normalizes memory categories, and ZaidView triggers immediate background sync",
                     $"isolated={isolatedCloudAdmin}, pulls={cloudPullsMembersAndClears}, catNorm={catNormOk}, zaidSync={zaidAutoSyncs}");
+
+                // D11 (v3.2.3 regression): FK-safe push order (bank_checks before payment_records) & true event-driven change-only instant sync
+                int syncEventCount = 0;
+                Action syncHandler = () => Interlocked.Increment(ref syncEventCount);
+                AppDbContext.OnSyncableLocalDataChanged += syncHandler;
+                try
+                {
+                    using var evtDb = new AppDbContext(opts);
+                    evtDb.Clients.Add(new Client { FullName = "عميل اختبار الحدث الفوري" });
+                    evtDb.SaveChanges();
+                    var firedOnSyncable = Volatile.Read(ref syncEventCount) == 1;
+
+                    evtDb.SuppressSyncNotification = true;
+                    evtDb.Clients.Add(new Client { FullName = "عميل سحب سحابي بدون صدى" });
+                    evtDb.SaveChanges();
+                    evtDb.SuppressSyncNotification = false;
+                    var suppressedOnCloudPull = Volatile.Read(ref syncEventCount) == 1;
+
+                    evtDb.SecurityAuditLogs.Add(new SecurityAuditLog { EventType = "LocalOnly", ActorName = "Admin", Details = "Test" });
+                    evtDb.SaveChanges();
+                    var skippedLocalOnly = Volatile.Read(ref syncEventCount) == 1;
+
+                    var checksPushIdx = cloudSrc.IndexOf("UpsertTableIfChangedAsync(\"bank_checks\"", StringComparison.Ordinal);
+                    var paymentsPushIdx = cloudSrc.IndexOf("UpsertTableIfChangedAsync(\"payment_records\"", StringComparison.Ordinal);
+                    var fkOrderFixed = checksPushIdx > 0 && paymentsPushIdx > checksPushIdx &&
+                                       cloudSrc.Contains("validCheckIds.Contains(p.BankCheckId.Value)") &&
+                                       cloudSrc.Contains("cloudAdvanceIds.Contains(e.AdvanceRequestId.Value)") &&
+                                       cloudSrc.Contains("RunRealtimeListenerAsync") &&
+                                       cloudSrc.Contains("GetCloudSyncWatermarkAsync");
+
+                    var mainLayoutSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Layout", "MainLayout.razor"));
+                    var eventDrivenMain = mainLayoutSrc.Contains("AppDbContext.OnSyncableLocalDataChanged += OnLocalDbChanged") &&
+                                          mainLayoutSrc.Contains("CloudSvc.OnRemoteTableChanged += OnRemoteCloudTableChanged") &&
+                                          mainLayoutSrc.Contains("CloudSvc.RunRealtimeListenerAsync(token)") &&
+                                          mainLayoutSrc.Contains("CloudSvc.HasRemoteCloudChangesAsync(token)");
+
+                    var migPath = Path.Combine(rootDir, "supabase", "migrations", "20261203_realtime_all_tables_and_sync_watermark.sql");
+                    var hasMigration = File.Exists(migPath) && File.ReadAllText(migPath).Contains("get_cloud_sync_watermark");
+
+                    assert(firedOnSyncable && suppressedOnCloudPull && skippedLocalOnly && fkOrderFixed && eventDrivenMain && hasMigration,
+                        "D11 FK push pushes bank_checks before payment_records with orphan guards, AppDbContext fires event-driven sync only on real local changes without echo loops, and MainLayout runs Realtime + watermark change-only sync",
+                        $"fired={firedOnSyncable}, suppressed={suppressedOnCloudPull}, skippedLocal={skippedLocalOnly}, fkOrder={fkOrderFixed}, eventDriven={eventDrivenMain}, mig={hasMigration}");
+                }
+                finally
+                {
+                    AppDbContext.OnSyncableLocalDataChanged -= syncHandler;
+                }
             }
         }
         finally

@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -142,15 +143,38 @@ public class SupabaseCloudService : IDisposable
     private bool _disposed;
 
     private string? _accessToken;
+    private string? _lastSyncedCloudWatermark;
     public Guid? AuthenticatedUserId { get; private set; }
     public string? AuthenticatedEmail { get; private set; }
     public bool IsConnected => !string.IsNullOrWhiteSpace(_accessToken);
+    public bool IsRealtimeConnected { get; private set; }
     public bool HasSavedSession => !string.IsNullOrWhiteSpace(Config.RefreshToken);
     public int UnreadIncomingMessagesCount { get; private set; }
     public int PendingAdvancesCount { get; private set; }
     public Guid? LatestIncomingMessageId { get; private set; }
     public string LatestIncomingMessagePreview { get; private set; } = string.Empty;
     public event Action? OnCloudStateChanged;
+    public event Action<string>? OnRemoteTableChanged;
+    public event Action<CloudSyncResult>? OnSyncCompleted;
+
+    public static readonly HashSet<string> SyncedCloudTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "clients",
+        "team_members",
+        "contracts",
+        "contract_items",
+        "task_items",
+        "payment_records",
+        "bank_checks",
+        "company_expenses",
+        "subscription_items",
+        "lead_proposals",
+        "client_brand_kits",
+        "agency_custom_extensions",
+        "entity_custom_values",
+        "zaid_memories",
+        "zaid_chat_messages"
+    };
 
     public CloudPortalConfig Config { get; private set; }
 
@@ -585,6 +609,212 @@ public class SupabaseCloudService : IDisposable
         NotifyCloudStateChanged();
     }
 
+    /// <summary>
+    /// استعلام بصمة فائق السرعة (استعلام واحد ~120 بايت) عبر دالة get_cloud_sync_watermark
+    /// لكشف أي إضافة/تعديل/حذف في السحابة دون إجراء مزامنة ثقيلة عند عدم وجود تغييرات.
+    /// </summary>
+    public async Task<string?> GetCloudSyncWatermarkAsync(CancellationToken ct = default)
+    {
+        if (!await TryRestoreSessionAsync() || !IsConnected || string.IsNullOrWhiteSpace(_accessToken))
+        {
+            return null;
+        }
+        try
+        {
+            using var req = CreateRestRequest(HttpMethod.Post, "rpc/get_cloud_sync_watermark", _accessToken);
+            req.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("watermark", out var wm) &&
+                wm.ValueKind == JsonValueKind.String)
+            {
+                return wm.GetString();
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task<bool> HasRemoteCloudChangesAsync(CancellationToken ct = default)
+    {
+        var current = await GetCloudSyncWatermarkAsync(ct);
+        if (string.IsNullOrWhiteSpace(current)) return false;
+        return string.IsNullOrWhiteSpace(_lastSyncedCloudWatermark) ||
+               !string.Equals(current, _lastSyncedCloudWatermark, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// مستمع WebSocket فوري (Supabase Realtime postgres_changes) — يعمل بصفر استهلاك أثناء الخمول
+    /// ويطلق OnRemoteTableChanged خلال أجزاء من الثانية فور أي تغيير من تطبيق الهاتف أو البوابة.
+    /// </summary>
+    public async Task RunRealtimeListenerAsync(CancellationToken ct)
+    {
+        int backoffSeconds = 3;
+        while (!ct.IsCancellationRequested && !_disposed)
+        {
+            try
+            {
+                if (!await TryRestoreSessionAsync() || !IsConnected || string.IsNullOrWhiteSpace(_accessToken))
+                {
+                    IsRealtimeConnected = false;
+                    await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    continue;
+                }
+
+                var baseUrl = Config.SupabaseUrl.Trim().TrimEnd('/');
+                if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var httpUri) || string.IsNullOrWhiteSpace(httpUri.Host))
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(15), ct);
+                    continue;
+                }
+
+                var wsScheme = httpUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase) ? "wss" : "ws";
+                var wsUrl = $"{wsScheme}://{httpUri.Host}/realtime/v1/websocket?apikey={Uri.EscapeDataString(Config.PublishableKey)}&vsn=1.0.0";
+
+                using var ws = new ClientWebSocket();
+                ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(25);
+                using var connCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                using var sendLock = new SemaphoreSlim(1, 1);
+
+                async Task SendJsonAsync(object payload, CancellationToken sendCt)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload, JsonOpts));
+                    await sendLock.WaitAsync(sendCt);
+                    try
+                    {
+                        if (ws.State == WebSocketState.Open)
+                        {
+                            await ws.SendAsync(bytes, WebSocketMessageType.Text, true, sendCt);
+                        }
+                    }
+                    finally
+                    {
+                        sendLock.Release();
+                    }
+                }
+
+                await ws.ConnectAsync(new Uri(wsUrl), connCts.Token);
+                var tokenAtJoin = _accessToken;
+                int msgRef = 1;
+
+                await SendJsonAsync(new
+                {
+                    topic = "realtime:public",
+                    @event = "phx_join",
+                    payload = new
+                    {
+                        config = new
+                        {
+                            broadcast = new { self = false },
+                            presence = new { key = "" },
+                            postgres_changes = new[] { new { @event = "*", schema = "public" } }
+                        },
+                        access_token = tokenAtJoin
+                    },
+                    @ref = (msgRef++).ToString()
+                }, connCts.Token);
+
+                IsRealtimeConnected = true;
+                backoffSeconds = 3;
+                try { OnRemoteTableChanged?.Invoke("__reconnected__"); } catch { }
+
+                // مهمة نبض خفيفة + تحديث التوكن عند تجديد الجلسة
+                var heartbeatTask = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var hbTimer = new PeriodicTimer(TimeSpan.FromSeconds(25));
+                        while (await hbTimer.WaitForNextTickAsync(connCts.Token))
+                        {
+                            if (ws.State != WebSocketState.Open) break;
+                            await SendJsonAsync(new
+                            {
+                                topic = "phoenix",
+                                @event = "heartbeat",
+                                payload = new { },
+                                @ref = (msgRef++).ToString()
+                            }, connCts.Token);
+
+                            if (!string.IsNullOrWhiteSpace(_accessToken) && !string.Equals(_accessToken, tokenAtJoin, StringComparison.Ordinal))
+                            {
+                                tokenAtJoin = _accessToken;
+                                await SendJsonAsync(new
+                                {
+                                    topic = "realtime:public",
+                                    @event = "access_token",
+                                    payload = new { access_token = tokenAtJoin },
+                                    @ref = (msgRef++).ToString()
+                                }, connCts.Token);
+                            }
+                        }
+                    }
+                    catch { }
+                }, connCts.Token);
+
+                var buffer = new byte[16 * 1024];
+                while (ws.State == WebSocketState.Open && !connCts.Token.IsCancellationRequested)
+                {
+                    using var ms = new MemoryStream();
+                    WebSocketReceiveResult recv;
+                    do
+                    {
+                        recv = await ws.ReceiveAsync(buffer, connCts.Token);
+                        if (recv.MessageType == WebSocketMessageType.Close) break;
+                        if (recv.Count > 0) ms.Write(buffer, 0, recv.Count);
+                    } while (!recv.EndOfMessage && ms.Length < 1024 * 1024);
+
+                    if (recv.MessageType == WebSocketMessageType.Close) break;
+                    if (ms.Length == 0) continue;
+
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(ms.ToArray());
+                        var root = doc.RootElement;
+                        if (root.TryGetProperty("event", out var evEl) &&
+                            string.Equals(evEl.GetString(), "postgres_changes", StringComparison.OrdinalIgnoreCase) &&
+                            root.TryGetProperty("payload", out var payEl) &&
+                            payEl.TryGetProperty("data", out var dataEl) &&
+                            dataEl.TryGetProperty("table", out var tblEl))
+                        {
+                            var tbl = tblEl.GetString();
+                            if (!string.IsNullOrWhiteSpace(tbl))
+                            {
+                                try { OnRemoteTableChanged?.Invoke(tbl); } catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+
+                connCts.Cancel();
+                try { await heartbeatTask; } catch { }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch
+            {
+                // إعادة اتصال هادئة عند انقطاع الشبكة أو استيقاظ الجهاز
+            }
+            finally
+            {
+                IsRealtimeConnected = false;
+            }
+
+            if (!ct.IsCancellationRequested && !_disposed)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), ct); } catch { break; }
+                backoffSeconds = Math.Min(20, backoffSeconds * 2);
+            }
+        }
+    }
+
     private static readonly System.Text.RegularExpressions.Regex SafeStoragePathRegex =
         new(@"^(chat|deliverables)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[A-Za-z0-9._-]+$",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
@@ -754,9 +984,14 @@ public class SupabaseCloudService : IDisposable
         }
     }
 
-    private async Task<int> UpsertTableIfChangedAsync<T>(string tableName, object stablePayload, List<T> upsertRows, string conflictColumn = "id")
+    private async Task<int> UpsertTableIfChangedAsync<T>(string tableName, object stablePayload, List<T> upsertRows, string conflictColumn = "id", bool forcePush = false)
     {
-        if (upsertRows.Count == 0 || !HasTablePayloadChanged(tableName, stablePayload, out var newHash))
+        if (upsertRows.Count == 0)
+        {
+            return 0;
+        }
+        var changed = HasTablePayloadChanged(tableName, stablePayload, out var newHash);
+        if (!changed && !forcePush)
         {
             return 0;
         }
@@ -1785,21 +2020,57 @@ public class SupabaseCloudService : IDisposable
             }
             catch { /* الجدول غير مفعّل بعد على السحابة */ }
 
-            // Save pulled entities before running RepairFinancialIntegrity so EF DB queries inspect all newly inserted records
-            if (pulled > 0)
+            // Save pulled entities before running RepairFinancialIntegrity (SuppressSyncNotification prevents echo push)
+            var prevSuppress = db.SuppressSyncNotification;
+            db.SuppressSyncNotification = true;
+            try
             {
-                await db.SaveChangesAsync();
+                if (pulled > 0)
+                {
+                    await db.SaveChangesAsync();
+                }
+
+                var repairedCount = AgencyOperationsHelper.RepairFinancialIntegrity(db);
+                if (repairedCount > 0)
+                {
+                    pulled += repairedCount;
+                    await db.SaveChangesAsync();
+                }
+            }
+            finally
+            {
+                db.SuppressSyncNotification = prevSuppress;
             }
 
-            var repairedCount = AgencyOperationsHelper.RepairFinancialIntegrity(db);
-            if (repairedCount > 0)
+            // تجميع المعرفات الموجودة فعلياً في السحابة لإجبار رفع أي سجل أب مفقود ومنع أخطاء المفاتيح الخارجية (23503)
+            static HashSet<Guid> ExtractCloudIds(List<JsonElement> rows)
             {
-                pulled += repairedCount;
-                await db.SaveChangesAsync();
+                var set = new HashSet<Guid>();
+                foreach (var r in rows)
+                {
+                    if (r.TryGetProperty("id", out var idProp) && Guid.TryParse(idProp.GetString(), out var g))
+                    {
+                        set.Add(g);
+                    }
+                }
+                return set;
             }
 
-            // 2. دفع السجلات المحلية الموثوقة (تخطي أي جدول لم تتغير بياناته لمنع عواصف التحديث على البوابة)
+            var cloudClientIds = ExtractCloudIds(cloudClients);
+            var cloudMemberIds = ExtractCloudIds(cloudMembers);
+            var cloudContractIds = ExtractCloudIds(cloudContracts);
+            var cloudCheckIds = ExtractCloudIds(cloudChecks);
+            var cloudAdvanceIds = new HashSet<Guid>();
+            try
+            {
+                var cloudAdvRows = await GetTableAsync<JsonElement>("advance_requests?select=id");
+                cloudAdvanceIds = ExtractCloudIds(cloudAdvRows);
+            }
+            catch { }
+
+            // 2. دفع السجلات المحلية بترتيب المفاتيح الخارجية الصارم (الأب قبل الابن: clients -> team_members -> contracts -> bank_checks -> payment_records -> task_items -> expenses)
             var rawClients = await db.Clients.AsNoTracking().OrderBy(c => c.Id).ToListAsync();
+            var validClientIds = rawClients.Select(c => c.Id).ToHashSet();
             var stableClients = rawClients.Select(c => new
             {
                 id = c.Id,
@@ -1823,14 +2094,18 @@ public class SupabaseCloudService : IDisposable
                 created_at = c.CreatedAt.ToUniversalTime(),
                 updated_at = DateTime.UtcNow
             }).ToList();
-            pushed += await UpsertTableIfChangedAsync("clients", stableClients, clients);
+            pushed += await UpsertTableIfChangedAsync("clients", stableClients, clients, forcePush: rawClients.Any(c => !cloudClientIds.Contains(c.Id)));
 
             var rawMembers = await db.TeamMembers.AsNoTracking().OrderBy(m => m.Id).ToListAsync();
+            var validMemberIds = rawMembers.Select(m => m.Id).ToHashSet();
             var stableMembers = rawMembers.Select(ToStableCloudTeamMemberKey).ToList();
             var members = rawMembers.Select(ToSafeCloudTeamMemberDto).ToList();
-            pushed += await UpsertTableIfChangedAsync("team_members", stableMembers, members);
+            pushed += await UpsertTableIfChangedAsync("team_members", stableMembers, members, forcePush: rawMembers.Any(m => !cloudMemberIds.Contains(m.Id)));
 
-            var rawContracts = await db.Contracts.AsNoTracking().OrderBy(c => c.Id).ToListAsync();
+            var rawContracts = (await db.Contracts.AsNoTracking().OrderBy(c => c.Id).ToListAsync())
+                .Where(c => validClientIds.Contains(c.ClientId))
+                .ToList();
+            var validContractIds = rawContracts.Select(c => c.Id).ToHashSet();
             var stableContracts = rawContracts.Select(c => new
             {
                 id = c.Id,
@@ -1868,27 +2143,101 @@ public class SupabaseCloudService : IDisposable
                 created_at = c.CreatedAt.ToUniversalTime(),
                 updated_at = DateTime.UtcNow
             }).ToList();
-            pushed += await UpsertTableIfChangedAsync("contracts", stableContracts, contracts);
+            pushed += await UpsertTableIfChangedAsync("contracts", stableContracts, contracts, forcePush: rawContracts.Any(c => !cloudContractIds.Contains(c.Id)));
 
-            var items = await db.ContractItems.AsNoTracking().OrderBy(ci => ci.Id).Select(ci => new
-            {
-                id = ci.Id,
-                contract_id = ci.ContractId,
-                title = ci.Title,
-                description = ci.Description,
-                price = ci.Price,
-                target_role = (int)ci.TargetRole,
-                estimated_hours = ci.EstimatedHours
-            }).ToListAsync();
+            var items = (await db.ContractItems.AsNoTracking().OrderBy(ci => ci.Id).ToListAsync())
+                .Where(ci => validContractIds.Contains(ci.ContractId))
+                .Select(ci => new
+                {
+                    id = ci.Id,
+                    contract_id = ci.ContractId,
+                    title = ci.Title,
+                    description = ci.Description,
+                    price = ci.Price,
+                    target_role = (int)ci.TargetRole,
+                    estimated_hours = ci.EstimatedHours
+                }).ToList();
             pushed += await UpsertTableIfChangedAsync("contract_items", items, items);
 
-            var rawTasks = await db.TaskItems.AsNoTracking().OrderBy(t => t.Id).ToListAsync();
+            // رفع الشيكات (bank_checks) قبل الدفعات (payment_records) لمنع خطأ payment_records_bank_check_id_fkey (23503)
+            var rawChecks = (await db.BankChecks.AsNoTracking().OrderBy(ch => ch.Id).ToListAsync())
+                .Where(ch => validClientIds.Contains(ch.ClientId))
+                .ToList();
+            var validCheckIds = rawChecks.Select(ch => ch.Id).ToHashSet();
+            var stableChecks = rawChecks.Select(ch => new
+            {
+                id = ch.Id,
+                check_number = ch.CheckNumber,
+                bank_name = ch.BankName,
+                branch_name = ch.BranchName,
+                drawer_name = ch.DrawerName,
+                amount = ch.Amount,
+                issue_date = ch.ReceivedDate.ToUniversalTime(),
+                due_date = ch.DueDate.ToUniversalTime(),
+                status = (int)ch.Status,
+                client_id = ch.ClientId,
+                contract_id = ch.ContractId.HasValue && validContractIds.Contains(ch.ContractId.Value) ? ch.ContractId : (Guid?)null,
+                notes = ch.Notes
+            }).ToList();
+            var checks = rawChecks.Select(ch => new
+            {
+                id = ch.Id,
+                check_number = ch.CheckNumber,
+                bank_name = ch.BankName,
+                branch_name = ch.BranchName,
+                drawer_name = ch.DrawerName,
+                amount = ch.Amount,
+                issue_date = ch.ReceivedDate.ToUniversalTime(),
+                due_date = ch.DueDate.ToUniversalTime(),
+                status = (int)ch.Status,
+                client_id = ch.ClientId,
+                contract_id = ch.ContractId.HasValue && validContractIds.Contains(ch.ContractId.Value) ? ch.ContractId : (Guid?)null,
+                notes = ch.Notes,
+                updated_at = DateTime.UtcNow
+            }).ToList();
+            pushed += await UpsertTableIfChangedAsync("bank_checks", stableChecks, checks, forcePush: rawChecks.Any(ch => !cloudCheckIds.Contains(ch.Id)));
+
+            var rawPayments = (await db.PaymentRecords.AsNoTracking().OrderBy(p => p.Id).ToListAsync())
+                .Where(p => validClientIds.Contains(p.ClientId))
+                .ToList();
+            var stablePayments = rawPayments.Select(p => new
+            {
+                id = p.Id,
+                client_id = p.ClientId,
+                contract_id = p.ContractId.HasValue && validContractIds.Contains(p.ContractId.Value) ? p.ContractId : (Guid?)null,
+                bank_check_id = p.BankCheckId.HasValue && validCheckIds.Contains(p.BankCheckId.Value) ? p.BankCheckId : (Guid?)null,
+                amount = p.Amount,
+                payment_date = p.PaymentDate.ToUniversalTime(),
+                method = (int)p.Method,
+                reference_number = p.ReferenceNumber,
+                notes = p.Notes,
+                is_confirmed = p.IsConfirmed
+            }).ToList();
+            var payments = rawPayments.Select(p => new
+            {
+                id = p.Id,
+                client_id = p.ClientId,
+                contract_id = p.ContractId.HasValue && validContractIds.Contains(p.ContractId.Value) ? p.ContractId : (Guid?)null,
+                bank_check_id = p.BankCheckId.HasValue && validCheckIds.Contains(p.BankCheckId.Value) ? p.BankCheckId : (Guid?)null,
+                amount = p.Amount,
+                payment_date = p.PaymentDate.ToUniversalTime(),
+                method = (int)p.Method,
+                reference_number = p.ReferenceNumber,
+                notes = p.Notes,
+                is_confirmed = p.IsConfirmed,
+                updated_at = DateTime.UtcNow
+            }).ToList();
+            pushed += await UpsertTableIfChangedAsync("payment_records", stablePayments, payments);
+
+            var rawTasks = (await db.TaskItems.AsNoTracking().OrderBy(t => t.Id).ToListAsync())
+                .Where(t => validMemberIds.Contains(t.AssignedToUserId))
+                .ToList();
             var stableTasks = rawTasks.Select(t => new
             {
                 id = t.Id,
                 title = t.Title,
                 description = t.Description,
-                contract_id = t.ContractId,
+                contract_id = t.ContractId.HasValue && validContractIds.Contains(t.ContractId.Value) ? t.ContractId : (Guid?)null,
                 assigned_to_user_id = t.AssignedToUserId,
                 deadline = t.Deadline.ToUniversalTime(),
                 estimated_hours = t.EstimatedHours,
@@ -1909,7 +2258,7 @@ public class SupabaseCloudService : IDisposable
                 id = t.Id,
                 title = t.Title,
                 description = t.Description,
-                contract_id = t.ContractId,
+                contract_id = t.ContractId.HasValue && validContractIds.Contains(t.ContractId.Value) ? t.ContractId : (Guid?)null,
                 assigned_to_user_id = t.AssignedToUserId,
                 deadline = t.Deadline.ToUniversalTime(),
                 estimated_hours = t.EstimatedHours,
@@ -1927,70 +2276,6 @@ public class SupabaseCloudService : IDisposable
                 updated_at = DateTime.UtcNow
             }).ToList();
             pushed += await UpsertTableIfChangedAsync("task_items", stableTasks, tasks);
-
-            var rawPayments = await db.PaymentRecords.AsNoTracking().OrderBy(p => p.Id).ToListAsync();
-            var stablePayments = rawPayments.Select(p => new
-            {
-                id = p.Id,
-                client_id = p.ClientId,
-                contract_id = p.ContractId,
-                bank_check_id = p.BankCheckId,
-                amount = p.Amount,
-                payment_date = p.PaymentDate.ToUniversalTime(),
-                method = (int)p.Method,
-                reference_number = p.ReferenceNumber,
-                notes = p.Notes,
-                is_confirmed = p.IsConfirmed
-            }).ToList();
-            var payments = rawPayments.Select(p => new
-            {
-                id = p.Id,
-                client_id = p.ClientId,
-                contract_id = p.ContractId,
-                bank_check_id = p.BankCheckId,
-                amount = p.Amount,
-                payment_date = p.PaymentDate.ToUniversalTime(),
-                method = (int)p.Method,
-                reference_number = p.ReferenceNumber,
-                notes = p.Notes,
-                is_confirmed = p.IsConfirmed,
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("payment_records", stablePayments, payments);
-
-            var rawChecks = await db.BankChecks.AsNoTracking().OrderBy(ch => ch.Id).ToListAsync();
-            var stableChecks = rawChecks.Select(ch => new
-            {
-                id = ch.Id,
-                check_number = ch.CheckNumber,
-                bank_name = ch.BankName,
-                branch_name = ch.BranchName,
-                drawer_name = ch.DrawerName,
-                amount = ch.Amount,
-                issue_date = ch.ReceivedDate.ToUniversalTime(),
-                due_date = ch.DueDate.ToUniversalTime(),
-                status = (int)ch.Status,
-                client_id = ch.ClientId,
-                contract_id = ch.ContractId,
-                notes = ch.Notes
-            }).ToList();
-            var checks = rawChecks.Select(ch => new
-            {
-                id = ch.Id,
-                check_number = ch.CheckNumber,
-                bank_name = ch.BankName,
-                branch_name = ch.BranchName,
-                drawer_name = ch.DrawerName,
-                amount = ch.Amount,
-                issue_date = ch.ReceivedDate.ToUniversalTime(),
-                due_date = ch.DueDate.ToUniversalTime(),
-                status = (int)ch.Status,
-                client_id = ch.ClientId,
-                contract_id = ch.ContractId,
-                notes = ch.Notes,
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("bank_checks", stableChecks, checks);
 
             var subsToPushIds = subPlan.IdsToPush.ToHashSet();
             var subs = (await db.SubscriptionItems.AsNoTracking().ToListAsync())
@@ -2020,9 +2305,9 @@ public class SupabaseCloudService : IDisposable
                     category = (int)e.Category,
                     amount = e.Amount,
                     expense_date = e.ExpenseDate.ToUniversalTime(),
-                    team_member_id = e.TeamMemberId,
+                    team_member_id = e.TeamMemberId.HasValue && validMemberIds.Contains(e.TeamMemberId.Value) ? e.TeamMemberId : (Guid?)null,
                     notes = e.ReceiptReferenceOrNote,
-                    advance_request_id = e.AdvanceRequestId,
+                    advance_request_id = e.AdvanceRequestId.HasValue && cloudAdvanceIds.Contains(e.AdvanceRequestId.Value) ? e.AdvanceRequestId : (Guid?)null,
                     created_at = e.CreatedAt.ToUniversalTime(),
                     updated_at = DateTime.UtcNow
                 }).ToList();
@@ -2243,7 +2528,14 @@ public class SupabaseCloudService : IDisposable
 
             Config.LastSyncedAtUtc = DateTime.UtcNow;
             SaveConfig(Config);
-            return new CloudSyncResult(true, $"تمت المزامنة السحابية بنجاح (رفع {pushed} سجل، جلب {pulled} تحديث).", pushed, pulled);
+            var latestWm = await GetCloudSyncWatermarkAsync();
+            if (!string.IsNullOrWhiteSpace(latestWm))
+            {
+                _lastSyncedCloudWatermark = latestWm;
+            }
+            var syncResult = new CloudSyncResult(true, $"تمت المزامنة السحابية بنجاح (رفع {pushed} سجل، جلب {pulled} تحديث).", pushed, pulled);
+            try { OnSyncCompleted?.Invoke(syncResult); } catch { }
+            return syncResult;
         }
         catch (Exception ex)
         {

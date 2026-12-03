@@ -799,6 +799,7 @@ else
         }
         State.ActiveZaidThreadId = ActiveThreadId;
         ExtNotifier.OnExtensionsChanged += HandleDynamicExtensionsChanged;
+        CloudSvc.OnSyncCompleted += HandleCloudSyncCompleted;
 
         await LoadDataAsync();
 
@@ -819,6 +820,11 @@ else
         {
             try
             {
+                // إذا كان الفحص عند فتح الصفحة فقط ولم يحدث أي تغيير في السحابة، نتخطى المزامنة تماماً
+                if (reloadOnPull && !await CloudSvc.HasRemoteCloudChangesAsync())
+                {
+                    return;
+                }
                 using var scope = ScopeFactory.CreateScope();
                 var syncDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
                 var res = await CloudSvc.SyncWithCloudAsync(syncDb);
@@ -1398,6 +1404,17 @@ else
         });
     }
 
+    private void HandleCloudSyncCompleted(CloudSyncResult res)
+    {
+        if (_disposed || IsThinking || !res.Success || res.PulledUpdates <= 0) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed || IsThinking) return;
+            await LoadDataAsync();
+            StateHasChanged();
+        });
+    }
+
     private async Task<ArchivedDocument?> ArchiveGeneratedFileAsync(ZaidGeneratedPdf pdf)
     {
         var bytes = Convert.FromBase64String(pdf.Base64Data);
@@ -1425,6 +1442,7 @@ else
     {
         _disposed = true;
         ExtNotifier.OnExtensionsChanged -= HandleDynamicExtensionsChanged;
+        CloudSvc.OnSyncCompleted -= HandleCloudSyncCompleted;
         _streamCts?.Cancel();
         _streamCts?.Dispose();
         try { await JS.InvokeVoidAsync("zaidMagic.detachPasteImageHandler"); } catch { }

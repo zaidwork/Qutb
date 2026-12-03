@@ -1264,6 +1264,8 @@ else
         PinService.OnLockStateChanged += OnPinLockChanged;
         LockNotifier.LockRequested += OnSystemLockRequested;
         CloudSvc.OnCloudStateChanged += OnCloudStateChanged;
+        CloudSvc.OnRemoteTableChanged += OnRemoteCloudTableChanged;
+        AppDbContext.OnSyncableLocalDataChanged += OnLocalDbChanged;
         ExtNotifier.OnExtensionsChanged += OnDynamicExtensionsChanged;
         ArchiveNotifier.OnDocumentsChanged += OnArchiveDocumentsChanged;
         UpdateSvc.OnUpdateAvailable += OnGitHubUpdateDetected;
@@ -1464,6 +1466,48 @@ else
         });
     }
 
+    private readonly SemaphoreSlim _syncWakeSignal = new(0, 1);
+    private volatile bool _pendingLocalChange;
+    private volatile bool _pendingRemoteCheck;
+
+    private void SignalEventDrivenSync(bool isLocal)
+    {
+        if (_disposed || PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) return;
+        if (isLocal) _pendingLocalChange = true;
+        else _pendingRemoteCheck = true;
+
+        try
+        {
+            if (_syncWakeSignal.CurrentCount == 0)
+            {
+                _syncWakeSignal.Release();
+            }
+        }
+        catch { }
+    }
+
+    private void OnLocalDbChanged() => SignalEventDrivenSync(isLocal: true);
+
+    private void OnRemoteCloudTableChanged(string tableName)
+    {
+        if (_disposed || PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) return;
+        if (string.Equals(tableName, "chat_messages", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(tableName, "advance_requests", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(tableName, "__reconnected__", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await CloudSvc.RefreshLiveActivitySummaryAsync(); } catch { }
+            });
+        }
+
+        if (SupabaseCloudService.SyncedCloudTables.Contains(tableName) ||
+            string.Equals(tableName, "__reconnected__", StringComparison.OrdinalIgnoreCase))
+        {
+            SignalEventDrivenSync(isLocal: false);
+        }
+    }
+
     private void StartCloudMonitorLoop()
     {
         if (_disposed || PinService.IsLocked) return;
@@ -1473,6 +1517,10 @@ else
         _cloudLoopCts = new CancellationTokenSource();
         var token = _cloudLoopCts.Token;
 
+        // 1. مستمع Supabase Realtime WebSocket فوري (يعمل فقط عند وصول تغيير فعلي من الهاتف/السحابة)
+        _ = Task.Run(() => CloudSvc.RunRealtimeListenerAsync(token), token);
+
+        // 2. عامل المزامنة الفوري المبني على الأحداث (نائم بصفر استهلاك ولا يعمل إلا عند تغيير محلي أو سحابي فعلي)
         _ = Task.Run(async () =>
         {
             try
@@ -1483,30 +1531,93 @@ else
                     await CloudSvc.RefreshLiveActivitySummaryAsync();
                     using var initScope = ScopeFactory.CreateScope();
                     var initDb = initScope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    await CloudSvc.SyncWithCloudAsync(initDb);
+                    var initRes = await CloudSvc.SyncWithCloudAsync(initDb);
+                    if (initRes.Success && initRes.PulledUpdates > 0 && !_disposed)
+                    {
+                        await InvokeAsync(async () =>
+                        {
+                            if (_disposed) return;
+                            await RefreshDynamicUiAsync();
+                            await RefreshCountersAndAlerts();
+                            StateHasChanged();
+                        });
+                    }
                 }
 
+                while (!token.IsCancellationRequested && !_disposed)
+                {
+                    await _syncWakeSignal.WaitAsync(token);
+                    // تجميع التغييرات المتتالية خلال 450ms في دفعة مزامنة واحدة فورية ونظيفة
+                    await Task.Delay(450, token);
+
+                    var hadLocal = _pendingLocalChange;
+                    var hadRemote = _pendingRemoteCheck;
+                    _pendingLocalChange = false;
+                    _pendingRemoteCheck = false;
+
+                    if ((!hadLocal && !hadRemote) || PinService.IsLocked || !State.CanAccessTab("CloudAdmin"))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        if (!await CloudSvc.TryRestoreSessionAsync()) continue;
+
+                        // إذا كان المحفز حدثاً سحابياً فقط (دون تغيير محلي)، تحقّق أولاً من البصمة السريعة
+                        // لتجاهل صدى الرفع الذاتي تماماً وتجنب أي مزامنة غير لازمة
+                        if (!hadLocal && hadRemote)
+                        {
+                            var hasRealRemoteDelta = await CloudSvc.HasRemoteCloudChangesAsync(token);
+                            if (!hasRealRemoteDelta) continue;
+                        }
+
+                        using var syncScope = ScopeFactory.CreateScope();
+                        var syncDb = syncScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                        var syncRes = await CloudSvc.SyncWithCloudAsync(syncDb);
+
+                        if (syncRes.Success && syncRes.PulledUpdates > 0 && !_disposed)
+                        {
+                            await InvokeAsync(async () =>
+                            {
+                                if (_disposed) return;
+                                await RefreshDynamicUiAsync();
+                                await RefreshCountersAndAlerts();
+                                StateHasChanged();
+                            });
+                        }
+                    }
+                    catch { /* تخطي الخطأ العابر دون إيقاف عامل المزامنة الفوري */ }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch { }
+        }, token);
+
+        // 3. مسار احتياطي خفيف فقط إذا كان WebSocket مقطوعاً (بروكسي/جدار ناري) + فحص التحديثات كل 10 دقائق
+        _ = Task.Run(async () =>
+        {
+            try
+            {
                 int tick = 0;
-                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(6));
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
                 while (await timer.WaitForNextTickAsync(token))
                 {
                     if (PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) continue;
                     tick++;
                     try
                     {
-                        if (await CloudSvc.TryRestoreSessionAsync())
+                        if (!CloudSvc.IsRealtimeConnected && await CloudSvc.TryRestoreSessionAsync())
                         {
                             await CloudSvc.RefreshLiveActivitySummaryAsync();
-                            if (tick % 5 == 0)
+                            if (await CloudSvc.HasRemoteCloudChangesAsync(token))
                             {
-                                using var syncScope = ScopeFactory.CreateScope();
-                                var syncDb = syncScope.ServiceProvider.GetRequiredService<AppDbContext>();
-                                await CloudSvc.SyncWithCloudAsync(syncDb);
+                                SignalEventDrivenSync(isLocal: false);
                             }
                         }
 
                         // فحص دوري تلقائي للتحديثات كل ~10 دقائق أثناء عمل التطبيق دون الحاجة لإعادة التشغيل
-                        if (tick % 100 == 0 && State.Preferences.AutoCheckUpdatesOnStartup && State.IsAdmin && !PinService.IsLocked)
+                        if (tick % 40 == 0 && State.Preferences.AutoCheckUpdatesOnStartup && State.IsAdmin && !PinService.IsLocked)
                         {
                             var updateRepo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
                                 ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
@@ -1514,7 +1625,7 @@ else
                             await UpdateSvc.CheckForUpdatesAsync(updateRepo, ct: token);
                         }
                     }
-                    catch { /* تخطي الخطأ العابر دون قتل حلقة المراقبة */ }
+                    catch { /* تخطي الخطأ العابر */ }
                 }
             }
             catch (OperationCanceledException) { }
@@ -2256,6 +2367,8 @@ else
         PinService.OnLockStateChanged -= OnPinLockChanged;
         LockNotifier.LockRequested -= OnSystemLockRequested;
         CloudSvc.OnCloudStateChanged -= OnCloudStateChanged;
+        CloudSvc.OnRemoteTableChanged -= OnRemoteCloudTableChanged;
+        AppDbContext.OnSyncableLocalDataChanged -= OnLocalDbChanged;
         ExtNotifier.OnExtensionsChanged -= OnDynamicExtensionsChanged;
         ArchiveNotifier.OnDocumentsChanged -= OnArchiveDocumentsChanged;
         UpdateSvc.OnUpdateAvailable -= OnGitHubUpdateDetected;
@@ -2263,6 +2376,7 @@ else
         _spotlightCts?.Dispose();
         _cloudLoopCts?.Cancel();
         _cloudLoopCts?.Dispose();
+        _syncWakeSignal.Dispose();
         try
         {
             await JS.InvokeVoidAsync("agencyInterop.removeGlobalShortcuts");

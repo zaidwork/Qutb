@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vivid-pulse-pwa-v3.2.2';
+const CACHE_NAME = 'vivid-pulse-pwa-v3.2.3';
 const APP_SHELL = [
   '/',
   '/index.html',
