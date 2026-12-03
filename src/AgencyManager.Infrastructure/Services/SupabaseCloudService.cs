@@ -857,7 +857,7 @@ public class SupabaseCloudService : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/storage/v1/object/sign/portal-files/{escapedPath}");
             req.Headers.Add("apikey", Config.PublishableKey);
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
-            req.Content = new StringContent("{\"expiresIn\":180}", Encoding.UTF8, "application/json");
+            req.Content = new StringContent("{\"expiresIn\":900}", Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req);
             if (!resp.IsSuccessStatusCode) return null;
             using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());

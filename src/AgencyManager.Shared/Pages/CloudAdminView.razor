@@ -1,3 +1,4 @@
+@using System.Collections.Concurrent
 @using Microsoft.Extensions.DependencyInjection
 @inject AppDbContext Db
 @inject IServiceScopeFactory ScopeFactory
@@ -78,7 +79,7 @@
 }
 
 <!-- هيكل التحكم ثنائي الأعمدة بنمط macOS System Settings -->
-<div class="macos-settings-wrapper">
+<div class="macos-settings-wrapper @(ActiveSection == "messaging" ? "messaging-mode" : "")">
     <aside class="settings-sidebar-apple">
         <div class="admin-quick-card" @onclick="@(() => ActiveSection = "setup")">
             <div class="admin-avatar-squircle" style="background: rgba(255,255,255,0.96); border: 1px solid rgba(30,64,175,0.14); padding: 4px;">
@@ -952,7 +953,7 @@
         public string ContentType { get; set; } = "audio/webm";
     }
 
-    private readonly Dictionary<string, (string Url, DateTime ExpiresUtc)> SignedUrlCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (string Url, DateTime ExpiresUtc)> SignedUrlCache = new(StringComparer.Ordinal);
     private string LightboxImageUrl = "";
     private string LightboxImageName = "";
     private bool IsUploadingAttachment = false;
@@ -1203,7 +1204,7 @@
             var signed = await CloudSvc.GetSignedAttachmentUrlAsync(path);
             if (!string.IsNullOrWhiteSpace(signed))
             {
-                SignedUrlCache[path!] = (signed, DateTime.UtcNow.AddSeconds(150));
+                SignedUrlCache[path!] = (signed, DateTime.UtcNow.AddMinutes(12));
             }
         });
         await Task.WhenAll(tasks);
@@ -1215,7 +1216,7 @@
         var signed = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
         if (!string.IsNullOrWhiteSpace(signed))
         {
-            SignedUrlCache[storagePath] = (signed, DateTime.UtcNow.AddSeconds(150));
+            SignedUrlCache[storagePath] = (signed, DateTime.UtcNow.AddMinutes(12));
             StateHasChanged();
         }
         else
@@ -1870,18 +1871,26 @@
 
     private async Task SelectRoom(Guid roomId)
     {
-        SelectedRoomId = roomId.ToString();
+        var nextId = roomId.ToString();
+        if (!string.Equals(SelectedRoomId, nextId, StringComparison.Ordinal))
+        {
+            RoomMessages.Clear();
+        }
+        SelectedRoomId = nextId;
         await LoadSelectedRoomMessages();
     }
 
     private async Task LoadSelectedRoomMessages()
     {
-        RoomMessages.Clear();
         if (Guid.TryParse(SelectedRoomId, out var rid))
         {
             RoomMessages = await CloudSvc.GetRoomMessagesAsync(rid);
             await EnsureSignedUrlsForMessagesAsync(RoomMessages);
             await ScrollChatToBottomAsync();
+        }
+        else
+        {
+            RoomMessages.Clear();
         }
     }
 

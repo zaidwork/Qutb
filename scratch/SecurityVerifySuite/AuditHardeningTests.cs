@@ -516,10 +516,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.4" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.5" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.2.4, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.2.5, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -658,6 +658,41 @@ public static class AuditHardeningTests
                            delInactiveDup.Ok && delPrimaryAdminBlocked && exactCSharp && hasInlineChatStudio && hasTouchMig,
                         "D12 Task reassignment, safe member delete with auto task reassignment & expense preservation, PendingCloudDeletes tombstones, inactive duplicate admin cleanup, exact C# match, and Desktop inline audio/image chat studio all verified",
                         $"moved={task1Moved}, delSarah={sarahDeleted}, t2Admin={t2ReassignedToAdmin}, expKeep={expPreserved}, tomb={tombstoneQueued}, delDup={delInactiveDup.Ok}, blockPrimary={delPrimaryAdminBlocked}, exact={exactCSharp}, chat={hasInlineChatStudio}, mig={hasTouchMig}");
+                }
+
+                // D13 (v3.2.5 regression): Stacking-context fix (.apple-ambient-canvas z-index:-1, .main-wrapper position:relative, .apple-chat-split z-index:1 + backdrop-filter), balanced CSS braces, WebView2/Web cache-busting query strings, and ConcurrentDictionary SignedUrlCache
+                {
+                    var cssSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "wwwroot", "css", "agency-theme.css"));
+                    var openBraces = cssSrc.Count(c => c == '{');
+                    var closeBraces = cssSrc.Count(c => c == '}');
+                    var ambientIdx = cssSrc.IndexOf(".apple-ambient-canvas {", StringComparison.Ordinal);
+                    var ambientBlock = ambientIdx >= 0 ? cssSrc.Substring(ambientIdx, Math.Min(220, cssSrc.Length - ambientIdx)) : "";
+                    var mainIdx = cssSrc.IndexOf(".main-wrapper {", StringComparison.Ordinal);
+                    var mainBlock = mainIdx >= 0 ? cssSrc.Substring(mainIdx, Math.Min(220, cssSrc.Length - mainIdx)) : "";
+                    var chatSplitIdx = cssSrc.IndexOf(".apple-chat-split {", StringComparison.Ordinal);
+                    var chatSplitBlock = chatSplitIdx >= 0 ? cssSrc.Substring(chatSplitIdx, Math.Min(420, cssSrc.Length - chatSplitIdx)) : "";
+
+                    var stackingFixed = ambientBlock.Contains("z-index: -1;") &&
+                                        mainBlock.Contains("position: relative;") &&
+                                        !mainBlock.Contains("z-index:") &&
+                                        chatSplitBlock.Contains("position: relative;") &&
+                                        chatSplitBlock.Contains("z-index: 1;") &&
+                                        chatSplitBlock.Contains("backdrop-filter:");
+
+                    var ver = AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion;
+                    var desktopHtml = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Desktop", "wwwroot", "index.html"));
+                    var webAppRazor = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Web", "Components", "App.razor"));
+                    var cacheBusted = desktopHtml.Contains($"agency-theme.css?v={ver}") &&
+                                      desktopHtml.Contains($"agency-interop.js?v={ver}") &&
+                                      webAppRazor.Contains($"agency-theme.css?v={ver}") &&
+                                      webAppRazor.Contains($"agency-interop.js?v={ver}");
+
+                    var threadSafeCache = cloudAdminSrc.Contains("ConcurrentDictionary<string, (string Url, DateTime ExpiresUtc)> SignedUrlCache") &&
+                                          cloudAdminSrc.Contains("messaging-mode");
+
+                    assert(openBraces == closeBraces && stackingFixed && cacheBusted && threadSafeCache,
+                        "D13 Ambient canvas sits behind main content (z-index:-1), .main-wrapper is positioned without modal trapping, .apple-chat-split has explicit glass stacking context, CSS braces balanced, static assets cache-busted, and SignedUrlCache is thread-safe",
+                        $"braces={openBraces}/{closeBraces}, stacking={stackingFixed}, cacheBust={cacheBusted}, threadSafe={threadSafeCache}");
                 }
             }
         }

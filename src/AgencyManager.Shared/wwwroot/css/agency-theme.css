@@ -133,7 +133,7 @@ body, html {
     position: fixed;
     inset: 0;
     pointer-events: none;
-    z-index: 0;
+    z-index: -1;
     overflow: hidden;
     background: #E8EFF8;
 }
@@ -445,7 +445,9 @@ body, html {
    منطقة العمل والمحتوى الرئيسي (Apple Main Content Area)
 ------------------------------------------------------------- */
 .main-wrapper {
+    position: relative;
     flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -2303,8 +2305,14 @@ body.reduce-motion *::after {
     user-select: none;
 }
 
+.macos-settings-wrapper.messaging-mode {
+    grid-template-columns: 230px 1fr;
+    gap: 16px;
+}
+
 @media (max-width: 960px) {
-    .macos-settings-wrapper {
+    .macos-settings-wrapper,
+    .macos-settings-wrapper.messaging-mode {
         grid-template-columns: 1fr;
     }
 }
@@ -2467,12 +2475,14 @@ body.reduce-motion *::after {
 
 .settings-detail-pane {
     width: 100%;
+    min-width: 0;
     display: flex;
     justify-content: flex-start;
 }
 
 .settings-content-boundary {
     width: 100%;
+    min-width: 0;
     max-width: 920px;
     display: flex;
     flex-direction: column;
@@ -2862,16 +2872,20 @@ body.reduce-motion *::after {
 }
 
 .apple-chat-split {
+    position: relative;
+    z-index: 1;
     display: grid;
-    grid-template-columns: 310px 1fr;
+    grid-template-columns: 280px 1fr;
     gap: 0;
-    height: calc(100vh - 205px);
-    min-height: 540px;
+    height: calc(100vh - 175px);
+    min-height: 520px;
     border-radius: 18px;
     overflow: hidden;
-    background: rgba(255, 255, 255, 0.9);
-    border: 1px solid rgba(15, 23, 42, 0.08);
-    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
 }
 
 .apple-chat-rooms-pane {
@@ -2879,9 +2893,10 @@ body.reduce-motion *::after {
     flex-direction: column;
     gap: 10px;
     padding: 14px;
-    border-left: 1px solid rgba(226, 232, 240, 0.9);
-    background: rgba(248, 250, 252, 0.72);
+    border-left: 1px solid rgba(203, 213, 225, 0.85);
+    background: rgba(248, 250, 252, 0.95);
     min-height: 0;
+    min-width: 0;
 }
 
 .apple-chat-rooms-list {
@@ -2898,7 +2913,8 @@ body.reduce-motion *::after {
     display: flex;
     flex-direction: column;
     min-height: 0;
-    background: linear-gradient(180deg, rgba(248, 250, 252, 0.48) 0%, rgba(241, 245, 249, 0.65) 100%);
+    min-width: 0;
+    background: linear-gradient(180deg, rgba(248, 250, 252, 0.88) 0%, rgba(241, 245, 249, 0.94) 100%);
 }
 
 .apple-chat-thread-header {
@@ -2965,12 +2981,14 @@ body.reduce-motion *::after {
 }
 
 .chat-inline-audio {
-    width: 260px;
+    width: 270px;
     max-width: 100%;
-    height: 36px;
+    height: 38px;
     border-radius: 10px;
     margin-top: 6px;
     display: block;
+    background: rgba(255, 255, 255, 0.94);
+    padding: 2px;
 }
 
 .chat-inline-img-wrap {
