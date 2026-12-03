@@ -17,6 +17,7 @@ import {
   tryExtractInlineToolCalls,
   validateZaidImageAttachment,
 } from './zaidEngine.ts';
+import { parsePositiveMoney } from './portalLogic.ts';
 import type { ZaidChatMessageRow, ZaidMemoryRow } from '../types/portal.ts';
 
 describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
@@ -176,5 +177,38 @@ describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
     assert.ok(uiSrc.includes("props.profile.role !== 'admin' || !props.profile.is_active"));
     assert.equal(clientWsSrc.includes('ZaidAiWorkspace') || clientWsSrc.includes('zaidTools'), false);
     assert.equal(teamWsSrc.includes('ZaidAiWorkspace') || teamWsSrc.includes('zaidTools'), false);
+  });
+
+  it('prefers exact match over partial substring match and parses Arabic-Indic money digits (v3.2.2 regression)', () => {
+    const members = [
+      { id: 'ahmed-id', full_name: 'أحمد مصطفى', username: 'ahmed' },
+      { id: 'mustafa-id', full_name: 'مصطفى', username: 'mustafa' },
+    ];
+    const matched = fuzzyFindBestMatch('مصطفى', members, (m) => m.full_name, (m) => m.username);
+    assert.equal(matched?.id, 'mustafa-id');
+
+    const tighter = fuzzyFindBestMatch(
+      'مصطفى',
+      [
+        { id: 'long', full_name: 'أحمد محمد مصطفى السالم' },
+        { id: 'short', full_name: 'مصطفى علي' },
+      ],
+      (m) => m.full_name
+    );
+    assert.equal(tighter?.id, 'short');
+
+    assert.equal(parsePositiveMoney('٢٠٠٠'), 2000);
+    assert.equal(parsePositiveMoney('٣٬٥٠٠٫٥'), 3500.5);
+    assert.equal(parsePositiveMoney('٢٠٠٠ شيكل'), 2000);
+    assert.equal(parsePositiveMoney('2,500 ₪'), 2500);
+    assert.equal(parsePositiveMoney('abc'), null);
+    assert.equal(parsePositiveMoney('-500'), null);
+
+    const libDir = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+    const toolsSrc = fs.readFileSync(path.join(libDir, 'zaidTools.ts'), 'utf8');
+    assert.ok(toolsSrc.includes('export async function refreshToolContextFromSupabase'));
+    assert.ok(toolsSrc.includes('await refreshToolContextFromSupabase(liveCtx)'));
+    assert.ok(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, liveCtx, false)'));
+    assert.equal(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, { ...ctx, memories:'), false);
   });
 });

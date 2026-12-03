@@ -1,4 +1,6 @@
+@using Microsoft.Extensions.DependencyInjection
 @inject AppDbContext Db
+@inject IServiceScopeFactory ScopeFactory
 @inject AppState State
 @inject SupabaseCloudService CloudSvc
 @inject SecurityAuditService AuditSvc
@@ -972,8 +974,8 @@
         GeneratePassword();
         GenerateBootstrapPassword();
 
-        LocalClients = await Db.Clients.OrderBy(c => c.FullName).ToListAsync();
-        LocalMembers = await Db.TeamMembers.OrderBy(m => m.FullName).ToListAsync();
+        LocalClients = await Db.Clients.AsNoTracking().OrderBy(c => c.FullName).ToListAsync();
+        LocalMembers = await Db.TeamMembers.AsNoTracking().OrderBy(m => m.FullName).ToListAsync();
 
         ApplyPendingQuickActions();
         PortalStatus = await CloudSvc.GetCloudPortalStatusAsync();
@@ -1284,12 +1286,17 @@
         IsBusy = true;
         try
         {
-            var res = await CloudSvc.SyncWithCloudAsync(Db);
+            using var scope = ScopeFactory.CreateScope();
+            var syncDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            var res = await CloudSvc.SyncWithCloudAsync(syncDb);
             if (res.Success)
             {
                 AuditSvc.LogEvent("CloudSync", State.AdminGreetingName, State.CurrentRole, res.Message, "Info");
                 BannerSuccess = res.Message;
                 State.ShowNotification(res.Message);
+                Db.ChangeTracker.Clear();
+                LocalClients = await Db.Clients.AsNoTracking().OrderBy(c => c.FullName).ToListAsync();
+                LocalMembers = await Db.TeamMembers.AsNoTracking().OrderBy(m => m.FullName).ToListAsync();
                 await RefreshCloudData();
             }
             else
@@ -1556,11 +1563,13 @@
         IsBusy = true;
         try
         {
+            using var scope = ScopeFactory.CreateScope();
+            var reviewDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             var res = await CloudSvc.ReviewAdvanceRequestAsync(
                 req.Id,
                 approve,
                 approve ? "موافق ومصروف من الإدارة" : "مرفوض",
-                Db,
+                reviewDb,
                 req);
 
             if (res.Success)

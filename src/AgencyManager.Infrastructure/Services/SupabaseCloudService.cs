@@ -700,6 +700,8 @@ public class SupabaseCloudService : IDisposable
         full_name = m.FullName,
         username = m.Username,
         role_type = (int)m.Role,
+        custom_role_key = m.CustomRoleKey ?? string.Empty,
+        custom_role_title = m.CustomRoleTitle ?? string.Empty,
         phone = m.Phone,
         email = m.Email,
         monthly_rate_or_salary = m.MonthlyRateOrSalary,
@@ -714,6 +716,8 @@ public class SupabaseCloudService : IDisposable
         full_name = m.FullName,
         username = m.Username,
         role_type = (int)m.Role,
+        custom_role_key = m.CustomRoleKey ?? string.Empty,
+        custom_role_title = m.CustomRoleTitle ?? string.Empty,
         phone = m.Phone,
         email = m.Email,
         monthly_rate_or_salary = m.MonthlyRateOrSalary,
@@ -1078,6 +1082,14 @@ public class SupabaseCloudService : IDisposable
         return cloudUpdatedUtc > lastSyncUtc.Value;
     }
 
+    public static string NormalizeZaidMemoryCategory(string? raw)
+    {
+        var clean = (raw ?? string.Empty).Trim().ToLowerInvariant();
+        return clean is "preference" or "client_note" or "workflow" or "fact" or "correction"
+            ? clean
+            : "preference";
+    }
+
     private static int GetIntSafe(JsonElement el, string prop, int fallback = 0) =>
         el.TryGetProperty(prop, out var p) && p.ValueKind == JsonValueKind.Number && p.TryGetInt32(out var v) ? v : fallback;
 
@@ -1097,32 +1109,55 @@ public class SupabaseCloudService : IDisposable
         await _syncLock.WaitAsync();
         try
         {
+            // تفريغ أي كيانات عالقة في ChangeTracker لمنع تعارض تتبّع EF Core (Duplicate Key Tracking)
+            db.ChangeTracker.Clear();
+
             int pushed = 0;
             int pulled = 0;
             var lastSyncUtc = Config.LastSyncedAtUtc;
 
-            // 1. سحب تحديثات العملاء والعقود والمهام والمدفوعات والشيكات والمصاريف والفرص السحابية أولاً
+            // 1. سحب تحديثات العملاء وفريق العمل والعقود والمهام والمدفوعات والشيكات والمصاريف والفرص السحابية أولاً
             var cloudClients = await GetTableAsync<JsonElement>("clients?select=*");
             var localClientsMap = await db.Clients.ToDictionaryAsync(c => c.Id);
             foreach (var cc in cloudClients)
             {
                 if (!cc.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var cid)) continue;
-                if (!localClientsMap.ContainsKey(cid))
+                var cloudFullName = GetStringSafe(cc, "full_name");
+                var cloudCompany = GetStringSafe(cc, "company_name");
+                var cloudPhone = GetStringSafe(cc, "phone");
+                var cloudEmail = GetStringSafe(cc, "email");
+                var cloudAddress = GetStringSafe(cc, "address");
+                var cloudNotes = GetStringSafe(cc, "notes");
+                var cloudClientUpdatedUtc = cc.TryGetProperty("updated_at", out var cUpEl) && cUpEl.ValueKind == JsonValueKind.String && cUpEl.TryGetDateTime(out var cUpDt)
+                    ? cUpDt.ToUniversalTime() : DateTime.MinValue;
+
+                if (!localClientsMap.TryGetValue(cid, out var existingClient))
                 {
                     var addedClient = new Client
                     {
                         Id = cid,
-                        FullName = cc.TryGetProperty("full_name", out var fn) ? fn.GetString() ?? "" : "",
-                        CompanyName = cc.TryGetProperty("company_name", out var cn) ? cn.GetString() ?? "" : "",
-                        Phone = cc.TryGetProperty("phone", out var ph) ? ph.GetString() ?? "" : "",
-                        Email = cc.TryGetProperty("email", out var em) ? em.GetString() ?? "" : "",
-                        Address = cc.TryGetProperty("address", out var ad) ? ad.GetString() ?? "" : "",
-                        Notes = cc.TryGetProperty("notes", out var nt) ? nt.GetString() ?? "" : "",
-                        CreatedAt = cc.TryGetProperty("created_at", out var ca) && ca.TryGetDateTime(out var dt) ? dt.ToLocalTime() : DateTime.Now
+                        FullName = cloudFullName,
+                        CompanyName = cloudCompany,
+                        Phone = cloudPhone,
+                        Email = cloudEmail,
+                        Address = cloudAddress,
+                        Notes = cloudNotes,
+                        CreatedAt = cc.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var dt) ? dt.ToLocalTime() : DateTime.Now
                     };
                     db.Clients.Add(addedClient);
                     localClientsMap[cid] = addedClient;
                     pulled++;
+                }
+                else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudClientUpdatedUtc))
+                {
+                    bool changed = false;
+                    if (!string.IsNullOrWhiteSpace(cloudFullName) && existingClient.FullName != cloudFullName) { existingClient.FullName = cloudFullName; changed = true; }
+                    if (existingClient.CompanyName != cloudCompany) { existingClient.CompanyName = cloudCompany; changed = true; }
+                    if (existingClient.Phone != cloudPhone) { existingClient.Phone = cloudPhone; changed = true; }
+                    if (existingClient.Email != cloudEmail) { existingClient.Email = cloudEmail; changed = true; }
+                    if (existingClient.Address != cloudAddress) { existingClient.Address = cloudAddress; changed = true; }
+                    if (existingClient.Notes != cloudNotes) { existingClient.Notes = cloudNotes; changed = true; }
+                    if (changed) pulled++;
                 }
             }
 
@@ -1138,6 +1173,83 @@ public class SupabaseCloudService : IDisposable
                     if (string.IsNullOrWhiteSpace(targetClient.BrandColors) && !string.IsNullOrWhiteSpace(cols)) { targetClient.BrandColors = cols; pulled++; }
                     if (string.IsNullOrWhiteSpace(targetClient.BrandFonts) && !string.IsNullOrWhiteSpace(fnts)) { targetClient.BrandFonts = fnts; pulled++; }
                     if (string.IsNullOrWhiteSpace(targetClient.BrandLinks) && !string.IsNullOrWhiteSpace(lnks)) { targetClient.BrandLinks = lnks; pulled++; }
+                }
+            }
+
+            // 1أ. سحب أعضاء الفريق الجدد والتعديلات (الراتب/المنصب/الاسم/التفعيل) المنفّذة من بوابة الموبايل أو زيد AI
+            var cloudMembers = await GetTableAsync<JsonElement>("team_members?select=*");
+            var localMembersMap = await db.TeamMembers.ToDictionaryAsync(m => m.Id);
+            var localUsernames = localMembersMap.Values
+                .Select(m => m.Username)
+                .Where(u => !string.IsNullOrWhiteSpace(u))
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var cm in cloudMembers)
+            {
+                if (!cm.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var mid)) continue;
+                var cloudName = GetStringSafe(cm, "full_name").Trim();
+                var cloudUser = GetStringSafe(cm, "username").Trim();
+                var rawRole = GetIntSafe(cm, "role_type", (int)RoleType.Developer);
+                var safeRole = Enum.IsDefined(typeof(RoleType), rawRole) ? (RoleType)rawRole : RoleType.Developer;
+                var cloudCustomKey = GetStringSafe(cm, "custom_role_key").Trim();
+                var cloudCustomTitle = GetStringSafe(cm, "custom_role_title").Trim();
+                var cloudPhone = GetStringSafe(cm, "phone").Trim();
+                var cloudEmail = GetStringSafe(cm, "email").Trim();
+                var cloudSalary = Math.Max(0m, GetDecimalSafe(cm, "monthly_rate_or_salary", 0m));
+                var cloudActive = !cm.TryGetProperty("is_active", out var actEl) || actEl.ValueKind != JsonValueKind.False;
+                var cloudMemberUpdatedUtc = cm.TryGetProperty("updated_at", out var mUpEl) && mUpEl.ValueKind == JsonValueKind.String && mUpEl.TryGetDateTime(out var mUpDt)
+                    ? mUpDt.ToUniversalTime() : DateTime.MinValue;
+
+                if (!localMembersMap.TryGetValue(mid, out var lmem))
+                {
+                    if (string.IsNullOrWhiteSpace(cloudName)) continue;
+                    var safeUsername = string.IsNullOrWhiteSpace(cloudUser) ? $"member_{mid:N}"[..15] : cloudUser;
+                    if (localUsernames.Contains(safeUsername))
+                    {
+                        safeUsername = $"{safeUsername}_{mid.ToString("N")[..6]}";
+                    }
+
+                    var addedMember = new TeamMember
+                    {
+                        Id = mid,
+                        FullName = cloudName,
+                        Username = safeUsername,
+                        PasswordHash = string.Empty,
+                        AccessPinHash = string.Empty,
+                        Role = safeRole,
+                        CustomRoleKey = cloudCustomKey,
+                        CustomRoleTitle = cloudCustomTitle,
+                        Phone = cloudPhone,
+                        Email = cloudEmail,
+                        MonthlyRateOrSalary = cloudSalary,
+                        IsActive = cloudActive,
+                        CreatedAt = cm.TryGetProperty("created_at", out var caEl) && caEl.ValueKind == JsonValueKind.String && caEl.TryGetDateTime(out var cadt)
+                            ? cadt.ToLocalTime() : DateTime.Now
+                    };
+                    db.TeamMembers.Add(addedMember);
+                    localMembersMap[mid] = addedMember;
+                    localUsernames.Add(safeUsername);
+                    pulled++;
+                }
+                else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudMemberUpdatedUtc))
+                {
+                    bool changed = false;
+                    bool isPrimaryAdmin = string.Equals(lmem.Username, "admin", StringComparison.OrdinalIgnoreCase);
+
+                    if (!string.IsNullOrWhiteSpace(cloudName) && lmem.FullName != cloudName) { lmem.FullName = cloudName; changed = true; }
+                    if (lmem.Phone != cloudPhone) { lmem.Phone = cloudPhone; changed = true; }
+                    if (lmem.Email != cloudEmail) { lmem.Email = cloudEmail; changed = true; }
+                    if (lmem.CustomRoleKey != cloudCustomKey) { lmem.CustomRoleKey = cloudCustomKey; changed = true; }
+                    if (lmem.CustomRoleTitle != cloudCustomTitle) { lmem.CustomRoleTitle = cloudCustomTitle; changed = true; }
+                    if (lmem.MonthlyRateOrSalary != cloudSalary) { lmem.MonthlyRateOrSalary = cloudSalary; changed = true; }
+
+                    // حماية حساب المدير الأساسي المحلي من الإيقاف أو خفض الصلاحية عرضياً
+                    if (!isPrimaryAdmin)
+                    {
+                        if (lmem.Role != safeRole) { lmem.Role = safeRole; changed = true; }
+                        if (lmem.IsActive != cloudActive) { lmem.IsActive = cloudActive; changed = true; }
+                    }
+                    if (changed) pulled++;
                 }
             }
 
@@ -1184,6 +1296,19 @@ public class SupabaseCloudService : IDisposable
                         ? upDt.ToUniversalTime() : DateTime.MinValue;
                     if (ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdated))
                     {
+                        var cloudCtrTitle = GetStringSafe(cctr, "title");
+                        if (!string.IsNullOrWhiteSpace(cloudCtrTitle) && lctr.Title != cloudCtrTitle) { lctr.Title = cloudCtrTitle; pulled++; }
+                        var cloudScope = GetStringSafe(cctr, "project_scope");
+                        if (cctr.TryGetProperty("project_scope", out var scEl) && scEl.ValueKind == JsonValueKind.String && lctr.ProjectScope != cloudScope)
+                        {
+                            lctr.ProjectScope = cloudScope;
+                            pulled++;
+                        }
+                        if (cctr.TryGetProperty("delivery_deadline", out var ddUpEl) && ddUpEl.ValueKind == JsonValueKind.String && ddUpEl.TryGetDateTime(out var ddUpDt))
+                        {
+                            var localDd = ddUpDt.ToLocalTime();
+                            if (Math.Abs((lctr.DeliveryDeadline - localDd).TotalMinutes) > 1) { lctr.DeliveryDeadline = localDd; pulled++; }
+                        }
                         if (cctr.TryGetProperty("status", out var stUpEl) && stUpEl.ValueKind == JsonValueKind.Number && stUpEl.TryGetInt32(out var newStInt) && Enum.IsDefined(typeof(ContractStatus), newStInt))
                         {
                             var newSt = (ContractStatus)newStInt;
@@ -1205,7 +1330,6 @@ public class SupabaseCloudService : IDisposable
                 {
                     var cloudTasks = JsonSerializer.Deserialize<List<JsonElement>>(await taskResp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
                     var localTasks = await db.TaskItems.ToDictionaryAsync(t => t.Id);
-                    var localMembersSet = (await db.TeamMembers.Select(m => m.Id).ToListAsync()).ToHashSet();
                     foreach (var ct in cloudTasks)
                     {
                         if (!ct.TryGetProperty("id", out var tidEl) || !Guid.TryParse(tidEl.GetString(), out var tid)) continue;
@@ -1225,7 +1349,7 @@ public class SupabaseCloudService : IDisposable
 
                         if (!localTasks.TryGetValue(tid, out var lt))
                         {
-                            if (!ct.TryGetProperty("assigned_to_user_id", out var auEl) || !Guid.TryParse(auEl.GetString(), out var assignedId) || !localMembersSet.Contains(assignedId))
+                            if (!ct.TryGetProperty("assigned_to_user_id", out var auEl) || !Guid.TryParse(auEl.GetString(), out var assignedId) || !localMembersMap.ContainsKey(assignedId))
                                 continue;
                             Guid? ctrId = ct.TryGetProperty("contract_id", out var cidEl) && cidEl.ValueKind == JsonValueKind.String && Guid.TryParse(cidEl.GetString(), out var parsedCtr) && localContractsMap.ContainsKey(parsedCtr)
                                 ? parsedCtr : null;
@@ -1432,6 +1556,7 @@ public class SupabaseCloudService : IDisposable
             pulled += expPlan.PulledCount + subPlan.PulledCount;
 
             // 1ب. سحب ذاكرة زيد الموحدة والمحادثات والتطويرات الحية المنشأة من البوابة/الموبايل (اختياري وآمن)
+            var cloudMemIdByLowerKey = new Dictionary<string, Guid>(StringComparer.OrdinalIgnoreCase);
             try
             {
                 var cloudMemories = await GetTableAsync<JsonElement>("zaid_memories?select=*");
@@ -1442,14 +1567,9 @@ public class SupabaseCloudService : IDisposable
                     var memByKey = new Dictionary<string, ZaidMemoryItem>(StringComparer.OrdinalIgnoreCase);
                     foreach (var m in localMemories)
                     {
-                        if (!string.IsNullOrWhiteSpace(m.Key) && !memByKey.ContainsKey(m.Key))
-                            memByKey[m.Key] = m;
+                        if (!string.IsNullOrWhiteSpace(m.Key) && !memByKey.ContainsKey(m.Key.Trim()))
+                            memByKey[m.Key.Trim()] = m;
                     }
-
-                    var allowedCats = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        "preference", "client_note", "workflow", "fact", "correction"
-                    };
 
                     foreach (var cm in cloudMemories)
                     {
@@ -1458,8 +1578,9 @@ public class SupabaseCloudService : IDisposable
                         var content = GetStringSafe(cm, "content").Trim();
                         if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(content)) continue;
 
-                        var rawCat = GetStringSafe(cm, "category").Trim().ToLowerInvariant();
-                        var safeCat = allowedCats.Contains(rawCat) ? rawCat : "preference";
+                        cloudMemIdByLowerKey[key.ToLowerInvariant()] = mid;
+
+                        var safeCat = NormalizeZaidMemoryCategory(GetStringSafe(cm, "category"));
                         var imp = Math.Clamp(GetIntSafe(cm, "importance", 3), 1, 5);
                         var usage = Math.Max(1, GetIntSafe(cm, "usage_count", 1));
                         var createdUtc = cm.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var cadt)
@@ -2026,39 +2147,60 @@ public class SupabaseCloudService : IDisposable
                 pushed += await TryUpsertOptionalTableIfChangedAsync("entity_custom_values", stableVals, valRows);
             }
 
-            // 4. مزامنة ذاكرة زيد الدائمة وأحدث 200 رسالة محادثة ثنائياً مع نسخة الهاتف
+            // 4. مزامنة ذاكرة زيد الدائمة وأحدث 200 رسالة محادثة ثنائياً مع نسخة الهاتف (تطبيع الفئات ومنع تعارض ux_zaid_memories_lower_key)
             var rawZaidMemories = await db.ZaidMemoryItems.AsNoTracking().OrderBy(m => m.Id).ToListAsync();
-            if (rawZaidMemories.Count > 0)
+            var dedupedZaidMemories = rawZaidMemories
+                .Where(m => !string.IsNullOrWhiteSpace(m.Key) && !string.IsNullOrWhiteSpace(m.Content))
+                .GroupBy(m => m.Key.Trim().ToLowerInvariant())
+                .Select(g => g.OrderByDescending(x => x.LastUsedAtUtc).ThenByDescending(x => x.Importance).First())
+                .OrderBy(m => m.Id)
+                .ToList();
+
+            if (dedupedZaidMemories.Count > 0)
             {
-                var stableMem = rawZaidMemories.Select(m => new
+                var normalizedMemories = dedupedZaidMemories.Select(m =>
                 {
-                    id = m.Id,
-                    category = m.Category,
-                    key = m.Key,
-                    content = m.Content,
-                    importance = m.Importance,
-                    usage_count = m.UsageCount,
-                    last_used_at = m.LastUsedAtUtc.ToUniversalTime()
+                    var trimmedKey = m.Key.Trim();
+                    var targetId = cloudMemIdByLowerKey.TryGetValue(trimmedKey.ToLowerInvariant(), out var existingCloudId)
+                        ? existingCloudId
+                        : m.Id;
+                    return new
+                    {
+                        id = targetId,
+                        category = NormalizeZaidMemoryCategory(m.Category),
+                        key = trimmedKey,
+                        content = m.Content.Trim(),
+                        importance = Math.Clamp(m.Importance, 1, 5),
+                        usage_count = Math.Max(1, m.UsageCount),
+                        created_at = m.CreatedAtUtc.ToUniversalTime(),
+                        last_used_at = m.LastUsedAtUtc.ToUniversalTime(),
+                        updated_at = m.LastUsedAtUtc.ToUniversalTime()
+                    };
                 }).ToList();
-                var memRows = rawZaidMemories.Select(m => new
+
+                var stableMem = normalizedMemories.Select(m => new
                 {
-                    id = m.Id,
-                    category = m.Category,
-                    key = m.Key,
-                    content = m.Content,
-                    importance = m.Importance,
-                    usage_count = m.UsageCount,
-                    created_at = m.CreatedAtUtc.ToUniversalTime(),
-                    last_used_at = m.LastUsedAtUtc.ToUniversalTime(),
-                    updated_at = m.LastUsedAtUtc.ToUniversalTime()
+                    m.id,
+                    m.category,
+                    m.key,
+                    m.content,
+                    m.importance,
+                    m.usage_count,
+                    m.last_used_at
                 }).ToList();
-                pushed += await TryUpsertOptionalTableIfChangedAsync("zaid_memories", stableMem, memRows);
+
+                pushed += await TryUpsertOptionalTableIfChangedAsync("zaid_memories", stableMem, normalizedMemories);
             }
 
             var rawZaidMsgs = (await db.ZaidChatMessages.AsNoTracking()
                 .OrderByDescending(m => m.CreatedAtUtc)
                 .Take(200)
                 .ToListAsync())
+                .Where(m =>
+                {
+                    var r = (m.Role ?? string.Empty).Trim().ToLowerInvariant();
+                    return r is "user" or "assistant";
+                })
                 .OrderBy(m => m.Id)
                 .ToList();
             if (rawZaidMsgs.Count > 0)
@@ -2067,32 +2209,32 @@ public class SupabaseCloudService : IDisposable
                 {
                     id = m.Id,
                     thread_id = m.ThreadId,
-                    thread_title = m.ThreadTitle,
+                    thread_title = m.ThreadTitle ?? string.Empty,
                     is_pinned = m.IsPinned,
-                    role = m.Role,
-                    ack_phrase = m.AckPhrase,
-                    content = m.Content,
-                    provider_used = m.ProviderUsed,
-                    model_used = m.ModelUsed,
-                    image_previews_json = m.ImagePreviewsJson,
-                    action_logs_json = m.ActionLogsJson,
-                    pending_confirmations_json = m.PendingConfirmationsJson,
+                    role = m.Role.Trim().ToLowerInvariant(),
+                    ack_phrase = m.AckPhrase ?? string.Empty,
+                    content = m.Content ?? string.Empty,
+                    provider_used = m.ProviderUsed ?? string.Empty,
+                    model_used = m.ModelUsed ?? string.Empty,
+                    image_previews_json = string.IsNullOrWhiteSpace(m.ImagePreviewsJson) ? "[]" : m.ImagePreviewsJson,
+                    action_logs_json = string.IsNullOrWhiteSpace(m.ActionLogsJson) ? "[]" : m.ActionLogsJson,
+                    pending_confirmations_json = string.IsNullOrWhiteSpace(m.PendingConfirmationsJson) ? "[]" : m.PendingConfirmationsJson,
                     created_at = m.CreatedAtUtc.ToUniversalTime()
                 }).ToList();
                 var zaidMsgRows = rawZaidMsgs.Select(m => new
                 {
                     id = m.Id,
                     thread_id = m.ThreadId,
-                    thread_title = m.ThreadTitle,
+                    thread_title = m.ThreadTitle ?? string.Empty,
                     is_pinned = m.IsPinned,
-                    role = m.Role,
-                    ack_phrase = m.AckPhrase,
-                    content = m.Content,
-                    provider_used = m.ProviderUsed,
-                    model_used = m.ModelUsed,
-                    image_previews_json = m.ImagePreviewsJson,
-                    action_logs_json = m.ActionLogsJson,
-                    pending_confirmations_json = m.PendingConfirmationsJson,
+                    role = m.Role.Trim().ToLowerInvariant(),
+                    ack_phrase = m.AckPhrase ?? string.Empty,
+                    content = m.Content ?? string.Empty,
+                    provider_used = m.ProviderUsed ?? string.Empty,
+                    model_used = m.ModelUsed ?? string.Empty,
+                    image_previews_json = string.IsNullOrWhiteSpace(m.ImagePreviewsJson) ? "[]" : m.ImagePreviewsJson,
+                    action_logs_json = string.IsNullOrWhiteSpace(m.ActionLogsJson) ? "[]" : m.ActionLogsJson,
+                    pending_confirmations_json = string.IsNullOrWhiteSpace(m.PendingConfirmationsJson) ? "[]" : m.PendingConfirmationsJson,
                     created_at = m.CreatedAtUtc.ToUniversalTime(),
                     updated_at = DateTime.UtcNow
                 }).ToList();
@@ -2105,6 +2247,7 @@ public class SupabaseCloudService : IDisposable
         }
         catch (Exception ex)
         {
+            try { db.ChangeTracker.Clear(); } catch { }
             return new CloudSyncResult(false, $"خطأ أثناء المزامنة: {ex.Message}");
         }
         finally

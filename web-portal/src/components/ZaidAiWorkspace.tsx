@@ -24,6 +24,7 @@ import {
 } from '../lib/zaidEngine';
 import {
   executeZaidToolCall,
+  refreshToolContextFromSupabase,
   runZaidConversationTurn,
   upsertZaidMemoryRow,
   type ZaidToolContext,
@@ -461,7 +462,9 @@ function ZaidAiWorkspaceInner({
         } catch {
           parsedArgs = {};
         }
-        const execRes = await executeZaidToolCall(card.toolName, parsedArgs, buildCtx(), true);
+        const liveCtx = buildCtx();
+        await refreshToolContextFromSupabase(liveCtx);
+        const execRes = await executeZaidToolCall(card.toolName, parsedArgs, liveCtx, true);
         outcomeMsg = execRes.message;
         onNotify(execRes.message, execRes.executed ? 'success' : 'error');
         if (!execRes.executed) {

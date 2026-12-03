@@ -516,10 +516,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.1" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.2" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.2.1, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.2.2, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -533,6 +533,26 @@ public static class AuditHardeningTests
                 assert(rejectedDisallowedTable && hasZaidSync,
                     "D09 SupabaseCloudService enforces table allowlist on TryDeleteCloudRowAsync and includes bidirectional Zaid memory/thread sync",
                     $"rejected={rejectedDisallowedTable}, hasZaidSync={hasZaidSync}");
+
+                // D10 (v3.2.2 regression): Isolated sync scope, ChangeTracker.Clear, team_members pull, client update pull & memory category normalization
+                var cloudAdminSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "CloudAdminView.razor"));
+                var zaidViewSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "ZaidView.razor"));
+                var isolatedCloudAdmin = cloudAdminSrc.Contains("@inject IServiceScopeFactory ScopeFactory") &&
+                                         cloudAdminSrc.Contains("ScopeFactory.CreateScope()") &&
+                                         cloudAdminSrc.Contains("Db.Clients.AsNoTracking()") &&
+                                         !cloudAdminSrc.Contains("CloudSvc.SyncWithCloudAsync(Db)");
+                var cloudPullsMembersAndClears = cloudSrc.Contains("db.ChangeTracker.Clear();") &&
+                                                 cloudSrc.Contains("GetTableAsync<JsonElement>(\"team_members?select=*\")") &&
+                                                 cloudSrc.Contains("ShouldApplyCloudUpdate(lastSyncUtc, cloudClientUpdatedUtc)") &&
+                                                 cloudSrc.Contains("cloudMemIdByLowerKey");
+                var catNormOk = SupabaseCloudService.NormalizeZaidMemoryCategory("FACT") == "fact" &&
+                                SupabaseCloudService.NormalizeZaidMemoryCategory("unknown_custom_cat") == "preference" &&
+                                SupabaseCloudService.NormalizeZaidMemoryCategory(null) == "preference";
+                var zaidAutoSyncs = zaidViewSrc.Contains("@inject IServiceScopeFactory ScopeFactory") &&
+                                    zaidViewSrc.Contains("TriggerBackgroundCloudSync");
+                assert(isolatedCloudAdmin && cloudPullsMembersAndClears && catNormOk && zaidAutoSyncs,
+                    "D10 CloudAdminView isolates sync scope (prevents EF Client duplicate tracking), SupabaseCloudService pulls team_members/client updates & normalizes memory categories, and ZaidView triggers immediate background sync",
+                    $"isolated={isolatedCloudAdmin}, pulls={cloudPullsMembersAndClears}, catNorm={catNormOk}, zaidSync={zaidAutoSyncs}");
             }
         }
         finally

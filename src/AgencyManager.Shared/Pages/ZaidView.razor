@@ -1,5 +1,7 @@
 @using System.Text.Json
+@using Microsoft.Extensions.DependencyInjection
 @inject AppDbContext Db
+@inject IServiceScopeFactory ScopeFactory
 @inject AppState State
 @inject ZaidAiService ZaidSvc
 @inject SupabaseCloudService CloudSvc
@@ -807,6 +809,31 @@ else
         }
 
         await RefreshHealthAsync();
+        TriggerBackgroundCloudSync(reloadOnPull: true);
+    }
+
+    private void TriggerBackgroundCloudSync(bool reloadOnPull)
+    {
+        if (!CloudSvc.IsConnected || _disposed) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var scope = ScopeFactory.CreateScope();
+                var syncDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var res = await CloudSvc.SyncWithCloudAsync(syncDb);
+                if (reloadOnPull && res.Success && res.PulledUpdates > 0 && !_disposed)
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        if (_disposed) return;
+                        await LoadDataAsync();
+                        StateHasChanged();
+                    });
+                }
+            }
+            catch { }
+        });
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -1152,6 +1179,7 @@ else
             }
 
             await LoadDataAsync();
+            TriggerBackgroundCloudSync(reloadOnPull: false);
             var latestMsg = Messages.LastOrDefault(m => m.Role == "assistant");
             if (result.VisualSteps.Count > 0 && MagicCursorEnabled && latestMsg != null && result.VisualSteps.Any(s => !string.Equals(s.TabName, "ZaidAi", StringComparison.OrdinalIgnoreCase)))
             {
@@ -1241,6 +1269,7 @@ else
         {
             var res = await ZaidSvc.ExecuteConfirmedCardAsync(messageId, actionId, State.BuildDocumentInfo(), State.CurrentRole);
             await LoadDataAsync();
+            TriggerBackgroundCloudSync(reloadOnPull: false);
             if (res.Executed)
             {
                 State.ShowNotification(res.Message, "success");
@@ -1276,6 +1305,7 @@ else
         NewMemKey = "";
         NewMemContent = "";
         await LoadDataAsync();
+        TriggerBackgroundCloudSync(reloadOnPull: false);
         State.ShowNotification("تم حفظ القاعدة في ذاكرة زيد الدائمة", "success");
     }
 

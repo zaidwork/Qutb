@@ -99,6 +99,80 @@ export interface ZaidToolResult {
   payload?: Record<string, unknown>;
 }
 
+/**
+ * يجلب نسخة حيّة فورية من جداول Supabase ويحدّث كائن السياق (ctx) في مكانه،
+ * حتى لا يقرأ زيد بيانات قديمة (Stale React Snapshot) أثناء جولات التنفيذ المتعددة.
+ */
+export async function refreshToolContextFromSupabase(ctx: ZaidToolContext): Promise<void> {
+  const results = await Promise.allSettled([
+    supabase.from('clients').select('*').order('created_at', { ascending: false }),
+    supabase.from('team_members').select('*').order('full_name', { ascending: true }),
+    supabase.from('contracts').select('*').order('created_at', { ascending: false }),
+    supabase.from('task_items').select('*').order('created_at', { ascending: false }),
+    supabase.from('payment_records').select('*').order('payment_date', { ascending: false }),
+    supabase.from('bank_checks').select('*').order('due_date', { ascending: true }),
+    supabase.from('company_expenses').select('*').order('expense_date', { ascending: false }),
+    supabase.from('subscription_items').select('*').order('next_renewal_date', { ascending: true }),
+    supabase.from('advance_requests').select('*').order('created_at', { ascending: false }),
+    supabase.from('lead_proposals').select('*').order('created_at', { ascending: false }),
+    supabase.from('profiles').select('*').order('created_at', { ascending: false }),
+    supabase.from('agency_custom_extensions').select('*').order('updated_at', { ascending: false }),
+    supabase.from('entity_custom_values').select('*').order('updated_at', { ascending: false }),
+    supabase
+      .from('zaid_memories')
+      .select('*')
+      .order('importance', { ascending: false })
+      .order('last_used_at', { ascending: false }),
+  ]);
+
+  const pick = <T,>(idx: number): T[] | null => {
+    const r = results[idx];
+    if (r && r.status === 'fulfilled' && !r.value.error && Array.isArray(r.value.data)) {
+      return r.value.data as T[];
+    }
+    return null;
+  };
+
+  const nextClients = pick<ClientRow>(0);
+  if (nextClients) ctx.clients = nextClients;
+  const nextMembers = pick<TeamMemberRow>(1);
+  if (nextMembers) ctx.members = nextMembers;
+  const nextContracts = pick<ContractRow>(2);
+  if (nextContracts) ctx.contracts = nextContracts;
+  const nextTasks = pick<TaskItemRow>(3);
+  if (nextTasks) ctx.tasks = nextTasks;
+  const nextPayments = pick<PaymentRecordRow>(4);
+  if (nextPayments) ctx.payments = nextPayments;
+  const nextChecks = pick<BankCheckRow>(5);
+  if (nextChecks) ctx.checks = nextChecks;
+  const nextExpenses = pick<CompanyExpenseRow>(6);
+  if (nextExpenses) ctx.expenses = nextExpenses;
+  const nextSubs = pick<SubscriptionItemRow>(7);
+  if (nextSubs) ctx.subscriptions = nextSubs;
+  const nextAdvances = pick<AdvanceRequestRow>(8);
+  if (nextAdvances) ctx.advances = nextAdvances;
+  const nextLeads = pick<LeadProposalRow>(9);
+  if (nextLeads) ctx.leads = nextLeads;
+  const nextProfiles = pick<Profile>(10);
+  if (nextProfiles) ctx.profiles = nextProfiles;
+  const nextExts = pick<AgencyCustomExtensionRow>(11);
+  if (nextExts) ctx.extensions = nextExts;
+  const nextCustomVals = pick<EntityCustomValueRow>(12);
+  if (nextCustomVals) ctx.customValues = nextCustomVals;
+  const nextMemories = pick<ZaidMemoryRow>(13);
+  if (nextMemories) ctx.memories = nextMemories;
+}
+
+async function syncAfterMutation(ctx: ZaidToolContext, zaidOnly = false): Promise<void> {
+  try {
+    await refreshToolContextFromSupabase(ctx);
+  } catch { /* ignore transient refresh errors */ }
+  try {
+    const reloadFn = zaidOnly ? ctx.onReloadZaidState : ctx.onReloadAll;
+    await reloadFn();
+  } catch { /* ignore UI reload callback errors after committed DB mutation */ }
+}
+
 function getStr(args: Record<string, unknown>, ...keys: string[]): string {
   for (const k of keys) {
     const val = args[k];
@@ -638,7 +712,7 @@ export async function executeZaidToolCall(
       const imp = getInt(args, 3, 'importance');
       const res = await upsertZaidMemoryRow(cat, key, content, imp, ctx.memories);
       if (!res.ok) return { executed: false, message: res.error ?? 'تعذر حفظ الذاكرة.', error: res.error };
-      await ctx.onReloadZaidState();
+      await syncAfterMutation(ctx, true);
       return { executed: true, message: `تم حفظ القاعدة في الذاكرة الموحدة: ${key}`, payload: { memory: res.row } };
     }
 
@@ -683,21 +757,29 @@ export async function executeZaidToolCall(
       const fullName = getStr(args, 'full_name');
       if (!fullName) return { executed: false, message: 'اسم العميل مطلوب.', error: 'Missing full_name' };
       const id = crypto.randomUUID();
+      const companyName = getStr(args, 'company_name');
+      const phone = getStr(args, 'phone');
       const email = getStr(args, 'email') || suggestPortalEmail(fullName, 'client');
+      const address = getStr(args, 'address');
+      const notes = getStr(args, 'notes');
       const { error } = await supabase.from('clients').insert({
         id,
         full_name: fullName,
-        company_name: getStr(args, 'company_name'),
-        phone: getStr(args, 'phone'),
+        company_name: companyName,
+        phone,
         email,
-        address: getStr(args, 'address'),
-        notes: getStr(args, 'notes'),
+        address,
+        notes,
         created_at: nowIso,
         updated_at: nowIso,
       });
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
-      return { executed: true, message: `تمت إضافة العميل (${fullName}) بنجاح.`, payload: { client_id: id } };
+      await syncAfterMutation(ctx);
+      return {
+        executed: true,
+        message: `تمت إضافة العميل (${fullName}) بنجاح.`,
+        payload: { client_id: id, full_name: fullName, company_name: companyName, phone, email },
+      };
     }
 
     case 'update_client': {
@@ -714,8 +796,12 @@ export async function executeZaidToolCall(
       };
       const { error } = await supabase.from('clients').update(patch).eq('id', client.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
-      return { executed: true, message: `تم تحديث بيانات العميل (${patch.full_name}).`, payload: { client_id: client.id } };
+      await syncAfterMutation(ctx);
+      return {
+        executed: true,
+        message: `تم تحديث بيانات العميل (${patch.full_name}).`,
+        payload: { client_id: client.id, full_name: patch.full_name, company_name: patch.company_name, phone: patch.phone, email: patch.email },
+      };
     }
 
     case 'manage_team_member': {
@@ -724,8 +810,8 @@ export async function executeZaidToolCall(
         if (!m) return { executed: false, message: 'عضو الفريق غير موجود.', error: 'Member not found' };
         const { error } = await supabase.from('team_members').delete().eq('id', m.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
-        return { executed: true, message: `تم حذف العضو (${m.full_name}).` };
+        await syncAfterMutation(ctx);
+        return { executed: true, message: `تم حذف العضو (${m.full_name}).`, payload: { deleted_member_id: m.id, full_name: m.full_name } };
       }
 
       if (action === 'add') {
@@ -734,10 +820,12 @@ export async function executeZaidToolCall(
         const id = crypto.randomUUID();
         const roleRaw = getStr(args, 'role') || 'Developer';
         const roleNum = parseRoleTypeNum(roleRaw);
-        const salary = Math.max(0, getNum(args, 5000, 'monthly_salary'));
+        const salary = Math.max(0, getNum(args, 0, 'monthly_salary', 'salary'));
         const username = getStr(args, 'username') || fullName.replace(/\s+/g, '.').toLowerCase().slice(0, 24);
+        const phone = getStr(args, 'phone');
         const email = getStr(args, 'email') || suggestPortalEmail(username, 'team_member');
         const customTitle = getStr(args, 'custom_role_title');
+        const isActive = getBool(args, true, 'is_active');
         const { error } = await supabase.from('team_members').insert({
           id,
           full_name: fullName,
@@ -745,16 +833,29 @@ export async function executeZaidToolCall(
           role_type: roleNum,
           custom_role_key: customTitle ? sanitizeExtensionKey(customTitle, 'role') : '',
           custom_role_title: customTitle,
-          phone: getStr(args, 'phone'),
+          phone,
           email,
           monthly_rate_or_salary: salary,
-          is_active: getBool(args, true, 'is_active'),
+          is_active: isActive,
           created_at: nowIso,
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
-        return { executed: true, message: `تمت إضافة عضو الفريق (${fullName}) بنجاح.`, payload: { member_id: id } };
+        await syncAfterMutation(ctx);
+        return {
+          executed: true,
+          message: `تمت إضافة عضو الفريق (${fullName}) براتب ${formatIls(salary)} بنجاح.`,
+          payload: {
+            member_id: id,
+            full_name: fullName,
+            role_type: roleNum,
+            custom_role_title: customTitle,
+            monthly_rate_or_salary: salary,
+            phone,
+            email,
+            is_active: isActive,
+          },
+        };
       }
 
       const member = resolveMember(args, ctx);
@@ -762,20 +863,37 @@ export async function executeZaidToolCall(
       const nextActive = action === 'toggle_active' ? !member.is_active : getBool(args, member.is_active, 'is_active');
       const roleStr = getStr(args, 'role');
       const customTitle = getStr(args, 'custom_role_title');
+      const hasSalaryArg = args.monthly_salary !== undefined || args.salary !== undefined;
+      const nextSalary = hasSalaryArg
+        ? Math.max(0, getNum(args, member.monthly_rate_or_salary, 'monthly_salary', 'salary'))
+        : member.monthly_rate_or_salary;
       const patch = {
         full_name: getStr(args, 'full_name') || member.full_name,
         phone: args.phone !== undefined ? getStr(args, 'phone') : member.phone,
         email: args.email !== undefined ? getStr(args, 'email') : member.email,
         role_type: roleStr ? parseRoleTypeNum(roleStr) : member.role_type,
         custom_role_title: customTitle || member.custom_role_title || '',
-        monthly_rate_or_salary: args.monthly_salary !== undefined ? Math.max(0, getNum(args, member.monthly_rate_or_salary, 'monthly_salary')) : member.monthly_rate_or_salary,
+        monthly_rate_or_salary: nextSalary,
         is_active: nextActive,
         updated_at: nowIso,
       };
       const { error } = await supabase.from('team_members').update(patch).eq('id', member.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
-      return { executed: true, message: `تم تحديث بيانات العضو (${patch.full_name}).`, payload: { member_id: member.id } };
+      await syncAfterMutation(ctx);
+      return {
+        executed: true,
+        message: `تم تحديث بيانات العضو (${patch.full_name}) — الراتب: ${formatIls(patch.monthly_rate_or_salary)}.`,
+        payload: {
+          member_id: member.id,
+          full_name: patch.full_name,
+          role_type: patch.role_type,
+          custom_role_title: patch.custom_role_title,
+          monthly_rate_or_salary: patch.monthly_rate_or_salary,
+          phone: patch.phone,
+          email: patch.email,
+          is_active: patch.is_active,
+        },
+      };
     }
 
     case 'manage_contract':
@@ -785,7 +903,7 @@ export async function executeZaidToolCall(
         if (!ctr) return { executed: false, message: 'العقد غير موجود.', error: 'Contract not found' };
         const { error } = await supabase.from('contracts').delete().eq('id', ctr.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف العقد (${ctr.contract_number}).` };
       }
 
@@ -802,6 +920,7 @@ export async function executeZaidToolCall(
         const days = Math.max(1, getInt(args, 30, 'delivery_days'));
         const deadlineIso = new Date(Date.now() + days * 86400000).toISOString();
         const isRetainer = getBool(args, false, 'is_retainer');
+        const statusNum = parseContractStatusNum(getStr(args, 'status')) ?? 2;
         const { error } = await supabase.from('contracts').insert({
           id,
           contract_number: contractNum,
@@ -810,7 +929,7 @@ export async function executeZaidToolCall(
           total_amount: total,
           start_date: nowIso,
           delivery_deadline: deadlineIso,
-          status: parseContractStatusNum(getStr(args, 'status')) ?? 2,
+          status: statusNum,
           project_scope: getStr(args, 'project_scope'),
           tracking_token: token,
           is_retainer: isRetainer,
@@ -843,11 +962,11 @@ export async function executeZaidToolCall(
           });
           if (!tErr) createdTasks = 1;
         }
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return {
           executed: true,
           message: `تم إنشاء العقد (${contractNum}: ${title}) للعميل ${client.full_name} بمبلغ ${formatIls(total)}${createdTasks ? ' وتوليد المهمة الأساسية.' : '.'}`,
-          payload: { contract_id: id, contract_number: contractNum },
+          payload: { contract_id: id, contract_number: contractNum, title, client_id: client.id, total_amount: total, status: statusNum },
         };
       }
 
@@ -877,16 +996,17 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (tErr) return { executed: false, message: tErr.message, error: tErr.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم توليد مهمة تنفيذ للعقد (${ctr.title}) وتعيينها لـ ${activeMem.full_name}.` };
       }
 
       const nextStatus = parseContractStatusNum(getStr(args, 'status')) ?? ctr.status;
       const nextAmt = args.total_amount !== undefined ? parsePositiveMoney(String(args.total_amount)) ?? ctr.total_amount : ctr.total_amount;
+      const nextTitle = getStr(args, 'title') || ctr.title;
       const { error } = await supabase
         .from('contracts')
         .update({
-          title: getStr(args, 'title') || ctr.title,
+          title: nextTitle,
           total_amount: nextAmt,
           status: nextStatus,
           project_scope: args.project_scope !== undefined ? getStr(args, 'project_scope') : ctr.project_scope,
@@ -894,8 +1014,12 @@ export async function executeZaidToolCall(
         })
         .eq('id', ctr.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
-      return { executed: true, message: `تم تحديث العقد (${ctr.contract_number}) إلى حالة (${contractStatusLabel(nextStatus)}).`, payload: { contract_id: ctr.id } };
+      await syncAfterMutation(ctx);
+      return {
+        executed: true,
+        message: `تم تحديث العقد (${ctr.contract_number}) إلى حالة (${contractStatusLabel(nextStatus)}) بمبلغ ${formatIls(nextAmt)}.`,
+        payload: { contract_id: ctr.id, contract_number: ctr.contract_number, title: nextTitle, total_amount: nextAmt, status: nextStatus },
+      };
     }
 
     case 'manage_lead': {
@@ -907,7 +1031,7 @@ export async function executeZaidToolCall(
         if (!lead) return { executed: false, message: 'الفرصة غير موجودة.', error: 'Lead not found' };
         const { error } = await supabase.from('lead_proposals').delete().eq('id', lead.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف الفرصة (${lead.project_title}).` };
       }
 
@@ -931,7 +1055,7 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تمت إضافة عرض السعر (${projectTitle}) للعميل ${fullName}.`, payload: { lead_id: lid } };
       }
 
@@ -972,7 +1096,7 @@ export async function executeZaidToolCall(
         });
         if (cErr) return { executed: false, message: cErr.message, error: cErr.message };
         await supabase.from('lead_proposals').update({ status: 'converted', updated_at: nowIso }).eq('id', lead.id);
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم تحويل عرض (${lead.project_title}) إلى عقد رسمي (${ctrNum}).`, payload: { client_id: cid, contract_id: ctrId } };
       }
 
@@ -981,7 +1105,7 @@ export async function executeZaidToolCall(
         .update({ status: getStr(args, 'status') || lead.status, updated_at: nowIso })
         .eq('id', lead.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
+      await syncAfterMutation(ctx);
       return { executed: true, message: `تم تحديث عرض السعر (${lead.project_title}).` };
     }
 
@@ -991,7 +1115,7 @@ export async function executeZaidToolCall(
         if (!t) return { executed: false, message: 'المهمة غير موجودة.', error: 'Task not found' };
         const { error } = await supabase.from('task_items').delete().eq('id', t.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف المهمة (${t.title}).` };
       }
 
@@ -1022,7 +1146,7 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تمت إضافة المهمة (${title}) وتعيينها لـ ${assignee.full_name}.`, payload: { task_id: id } };
       }
 
@@ -1032,7 +1156,7 @@ export async function executeZaidToolCall(
       if (action === 'start_timer' || action === 'stop_timer') {
         const { data, error } = await supabase.rpc('toggle_task_stopwatch_atomic', { p_task_id: task.id });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         const running = Boolean((data as { running?: boolean })?.running);
         return { executed: true, message: running ? `تم تشغيل مؤقت المهمة (${task.title}).` : `تم إيقاف مؤقت المهمة (${task.title}) وحفظ الساعات ذرّياً.` };
       }
@@ -1056,7 +1180,7 @@ export async function executeZaidToolCall(
         })
         .eq('id', task.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
+      await syncAfterMutation(ctx);
       return { executed: true, message: `تم تحديث المهمة (${task.title}) إلى (${taskStatusLabel(nextStatus)}).`, payload: { task_id: task.id } };
     }
 
@@ -1090,7 +1214,7 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم قيد الشيك #${num} بمبلغ ${formatIls(amt)} للعميل ${client.full_name}.`, payload: { check_id: id } };
       }
 
@@ -1104,19 +1228,19 @@ export async function executeZaidToolCall(
         }
         const { error } = await supabase.from('bank_checks').delete().eq('id', chk.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف الشيك #${chk.check_number}.` };
       }
 
       if (action === 'clear') {
         const res = await settleCheckToPaymentSupabase(chk, ctx.payments, ctx.contracts);
-        if (res.ok) await ctx.onReloadAll();
+        if (res.ok) await syncAfterMutation(ctx);
         return { executed: res.ok, message: res.msg, error: res.ok ? undefined : res.msg };
       }
 
       if (action === 'deposit') {
         const res = await revertCheckStatusSupabase(chk, 2, ctx.payments);
-        if (res.ok) await ctx.onReloadAll();
+        if (res.ok) await syncAfterMutation(ctx);
         return { executed: res.ok, message: res.msg, error: res.ok ? undefined : res.msg };
       }
 
@@ -1129,11 +1253,11 @@ export async function executeZaidToolCall(
               : parseCheckStatusNum(getStr(args, 'status')) ?? 1;
         if (targetStatus === 3) {
           const res = await settleCheckToPaymentSupabase(chk, ctx.payments, ctx.contracts);
-          if (res.ok) await ctx.onReloadAll();
+          if (res.ok) await syncAfterMutation(ctx);
           return { executed: res.ok, message: res.msg, error: res.ok ? undefined : res.msg };
         }
         const res = await revertCheckStatusSupabase(chk, targetStatus as 1 | 2 | 4, ctx.payments, getStr(args, 'notes'));
-        if (res.ok) await ctx.onReloadAll();
+        if (res.ok) await syncAfterMutation(ctx);
         return { executed: res.ok, message: res.msg, error: res.ok ? undefined : res.msg };
       }
 
@@ -1155,7 +1279,7 @@ export async function executeZaidToolCall(
         ctx.payments,
         ctx.contracts
       );
-      if (res.ok) await ctx.onReloadAll();
+      if (res.ok) await syncAfterMutation(ctx);
       return { executed: res.ok, message: res.msg, error: res.ok ? undefined : res.msg };
     }
 
@@ -1166,7 +1290,7 @@ export async function executeZaidToolCall(
         if (!pay) return { executed: false, message: 'الدفعة غير موجودة.', error: 'Payment not found' };
         const { error } = await supabase.from('payment_records').delete().eq('id', pay.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف الدفعة (${formatIls(pay.amount)}).` };
       }
       if (action === 'add') {
@@ -1189,7 +1313,7 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم تسجيل سند قبض بمبلغ ${formatIls(amt)} للعميل ${client.full_name}.`, payload: { payment_id: pid } };
       }
       const pay = (id && ctx.payments.find((p) => p.id === id)) || fuzzyFindBestMatch(getStr(args, 'query'), ctx.payments, (p) => p.reference_number);
@@ -1200,7 +1324,7 @@ export async function executeZaidToolCall(
         .update({ amount: amt, notes: getStr(args, 'notes') || pay.notes, updated_at: nowIso })
         .eq('id', pay.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
+      await syncAfterMutation(ctx);
       return { executed: true, message: `تم تحديث سند القبض (${formatIls(amt)}).` };
     }
 
@@ -1211,7 +1335,7 @@ export async function executeZaidToolCall(
         if (!exp) return { executed: false, message: 'المصروف غير موجود.', error: 'Expense not found' };
         const { error } = await supabase.from('company_expenses').delete().eq('id', exp.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف المصروف (${exp.title}).` };
       }
       if (action === 'add') {
@@ -1232,7 +1356,7 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم قيد المصروف (${title}) بمبلغ ${formatIls(amt)}.`, payload: { expense_id: eid } };
       }
       if (!exp) return { executed: false, message: 'المصروف غير موجود.', error: 'Expense not found' };
@@ -1242,7 +1366,7 @@ export async function executeZaidToolCall(
         .update({ title: getStr(args, 'title') || exp.title, amount: amt, notes: getStr(args, 'notes') || exp.notes, updated_at: nowIso })
         .eq('id', exp.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
+      await syncAfterMutation(ctx);
       return { executed: true, message: `تم تحديث المصروف (${exp.title}).` };
     }
 
@@ -1253,7 +1377,7 @@ export async function executeZaidToolCall(
         if (!sub) return { executed: false, message: 'الاشتراك غير موجود.', error: 'Subscription not found' };
         const { error } = await supabase.from('subscription_items').delete().eq('id', sub.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف الاشتراك (${sub.service_name}).` };
       }
       if (action === 'add') {
@@ -1277,7 +1401,7 @@ export async function executeZaidToolCall(
           updated_at: nowIso,
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تمت إضافة اشتراك (${name}) بتكلفة ${formatIls(cost)} (${billingCycleLabel(cycle)}).`, payload: { subscription_id: sid } };
       }
       if (!sub) return { executed: false, message: 'الاشتراك غير موجود.', error: 'Subscription not found' };
@@ -1288,13 +1412,13 @@ export async function executeZaidToolCall(
           .update({ next_renewal_date: new Date(Date.now() + nextMs).toISOString(), updated_at: nowIso })
           .eq('id', sub.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم تجديد اشتراك (${sub.service_name}).` };
       }
       const nextActive = action === 'toggle_active' ? !sub.is_active : getBool(args, sub.is_active, 'is_active');
       const { error } = await supabase.from('subscription_items').update({ is_active: nextActive, updated_at: nowIso }).eq('id', sub.id);
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
+      await syncAfterMutation(ctx);
       return { executed: true, message: `تم تحديث اشتراك (${sub.service_name}).` };
     }
 
@@ -1320,7 +1444,7 @@ export async function executeZaidToolCall(
           p_admin_note: getStr(args, 'admin_note') || (approve ? 'تمت الموافقة عبر زيد AI' : 'تم الاعتذار حالياً'),
         });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: (data as { message?: string })?.message || (approve ? 'تم اعتماد السلفة وقيدها كمصروف.' : 'تم رفض طلب السلفة.') };
       }
       if (action === 'provision_account') {
@@ -1341,7 +1465,7 @@ export async function executeZaidToolCall(
           linked_entity_id: matchedClient?.id ?? matchedMember?.id ?? null,
           must_change_password: false,
         });
-        if (res.ok) await ctx.onReloadAll();
+        if (res.ok) await syncAfterMutation(ctx);
         return { executed: res.ok, message: res.ok ? `تم إنشاء حساب البوابة (${email}).` : res.message ?? 'فشل إنشاء الحساب.', error: res.ok ? undefined : res.message };
       }
       if (action === 'toggle_account' || action === 'reset_password' || action === 'update_profile') {
@@ -1354,7 +1478,7 @@ export async function executeZaidToolCall(
             target_user_id: prof.id,
             is_active: args.is_active !== undefined ? getBool(args, !prof.is_active, 'is_active') : !prof.is_active,
           });
-          if (res.ok) await ctx.onReloadAll();
+          if (res.ok) await syncAfterMutation(ctx);
           return { executed: res.ok, message: res.message ?? 'تم تحديث حالة الحساب.' };
         }
         if (action === 'reset_password') {
@@ -1369,7 +1493,7 @@ export async function executeZaidToolCall(
           full_name: getStr(args, 'full_name') || prof.full_name,
           role: getStr(args, 'role') || prof.role,
         });
-        if (res.ok) await ctx.onReloadAll();
+        if (res.ok) await syncAfterMutation(ctx);
         return { executed: res.ok, message: res.message ?? 'تم تحديث الحساب.' };
       }
       if (action === 'send_chat_message') {
@@ -1413,7 +1537,7 @@ export async function executeZaidToolCall(
         const nextEnabled = args.is_enabled !== undefined ? getBool(args, !ext.is_enabled, 'is_enabled') : !ext.is_enabled;
         const { error } = await supabase.from('agency_custom_extensions').update({ is_enabled: nextEnabled, updated_at: nowIso }).eq('id', ext.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم ${nextEnabled ? 'تفعيل' : 'إيقاف'} التطوير (${ext.display_title}).` };
       }
       if (action === 'delete_extension') {
@@ -1422,7 +1546,7 @@ export async function executeZaidToolCall(
         if (!ext) return { executed: false, message: 'الإضافة غير موجودة.', error: 'Extension not found' };
         const { error } = await supabase.from('agency_custom_extensions').delete().eq('id', ext.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف الإضافة (${ext.display_title}).` };
       }
       if (action === 'upsert_role') {
@@ -1451,7 +1575,7 @@ export async function executeZaidToolCall(
           { onConflict: 'extension_type,key' }
         );
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم تطوير منصب وظيفي حي جديد: ${title}.` };
       }
       if (action === 'upsert_field') {
@@ -1480,7 +1604,7 @@ export async function executeZaidToolCall(
           { onConflict: 'extension_type,key' }
         );
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم إنشاء حقل مخصص (${title}) لـ (${ent}).` };
       }
       if (action === 'set_custom_values') {
@@ -1503,7 +1627,7 @@ export async function executeZaidToolCall(
         }));
         const { error } = await supabase.from('entity_custom_values').upsert(rows, { onConflict: 'entity_type,entity_id,field_key' });
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حفظ ${rows.length} قيمة حقل مخصص بنجاح.` };
       }
       return { executed: false, message: `إجراء evolve_system غير معروف: ${action}`, error: 'Unknown action' };
@@ -1518,7 +1642,7 @@ export async function executeZaidToolCall(
         if (!r) return { executed: false, message: 'القاعدة غير موجودة.', error: 'Not found' };
         const { error } = await supabase.from('agency_custom_extensions').delete().eq('id', r.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف قاعدة الأتمتة (${r.display_title}).` };
       }
       const title = getStr(args, 'title') || key;
@@ -1539,7 +1663,7 @@ export async function executeZaidToolCall(
         { onConflict: 'extension_type,key' }
       );
       if (error) return { executed: false, message: error.message, error: error.message };
-      await ctx.onReloadAll();
+      await syncAfterMutation(ctx);
       return { executed: true, message: `تم حفظ قاعدة الأتمتة (${title}).` };
     }
 
@@ -1585,7 +1709,7 @@ export async function executeZaidToolCall(
         if (!mem) return { executed: false, message: 'الذكرى غير موجودة.', error: 'Memory not found' };
         const { error } = await supabase.from('zaid_memories').delete().eq('id', mem.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadZaidState();
+        await syncAfterMutation(ctx, true);
         return { executed: true, message: `تم حذف الذكرى (${mem.key}) من الذاكرة الموحدة.` };
       }
       if (ent === 'client') {
@@ -1593,7 +1717,7 @@ export async function executeZaidToolCall(
         if (!cl) return { executed: false, message: 'العميل غير موجود.', error: 'Client not found' };
         const { error } = await supabase.from('clients').delete().eq('id', cl.id);
         if (error) return { executed: false, message: error.message, error: error.message };
-        await ctx.onReloadAll();
+        await syncAfterMutation(ctx);
         return { executed: true, message: `تم حذف العميل (${cl.full_name}).` };
       }
       const routeMap: Record<string, string> = {
@@ -1726,24 +1850,28 @@ export async function runZaidConversationTurn(params: {
 
   await supabase.from('zaid_chat_messages').insert(userRow);
 
+  // Create a mutable live context hydrated fresh from Supabase so every round
+  // sees the exact up-to-date DB & memories (never a stale React render snapshot)
+  const liveCtx: ZaidToolContext = { ...ctx };
+  await refreshToolContextFromSupabase(liveCtx);
+
   // Auto-learning rules/corrections/preferences immediately saved to unified cloud memory
   const actionLogs: string[] = [];
   const learnedFacts = extractLearnableFacts(cleanPrompt);
-  const workingMemories = [...ctx.memories];
   for (const fact of learnedFacts) {
-    const saved = await upsertZaidMemoryRow(fact.category, fact.key, fact.content, fact.importance, workingMemories);
+    const saved = await upsertZaidMemoryRow(fact.category, fact.key, fact.content, fact.importance, liveCtx.memories);
     if (saved.ok && saved.row) {
-      workingMemories.unshift(saved.row);
+      liveCtx.memories = [saved.row, ...liveCtx.memories.filter((m) => m.id !== saved.row!.id)];
       const chip = `🧠 تعلّمت وحفظت تلقائياً [${fact.category}]: ${fact.content}`;
       actionLogs.push(chip);
       params.onToolActivity?.(chip);
     }
   }
 
-  const relevantMemories = rankRelevantMemories(workingMemories, cleanPrompt, 25);
-  const liveSnapshot = buildZaidLiveSnapshot(ctx);
+  const relevantMemories = rankRelevantMemories(liveCtx.memories, cleanPrompt, 25);
+  const liveSnapshot = buildZaidLiveSnapshot(liveCtx);
   const systemPrompt = buildZaidSystemPrompt({
-    adminName: ctx.profile.full_name,
+    adminName: liveCtx.profile.full_name,
     memories: relevantMemories,
     liveSnapshot,
     verbosity,
@@ -1895,7 +2023,7 @@ export async function runZaidConversationTurn(params: {
         parsedArgs = {};
       }
 
-      const execRes = await executeZaidToolCall(inv.name, parsedArgs, { ...ctx, memories: workingMemories }, false);
+      const execRes = await executeZaidToolCall(inv.name, parsedArgs, liveCtx, false);
       if (execRes.executed) {
         actionLogs.push(execRes.message);
         params.onToolActivity?.(execRes.message);
@@ -1952,7 +2080,10 @@ export async function runZaidConversationTurn(params: {
   };
 
   await supabase.from('zaid_chat_messages').insert(assistantRow);
-  await ctx.onReloadZaidState();
+  await Promise.allSettled([
+    liveCtx.onReloadZaidState(),
+    actionLogs.length > 0 ? liveCtx.onReloadAll() : Promise.resolve(),
+  ]);
 
   return {
     ok: true,

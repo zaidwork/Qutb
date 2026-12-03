@@ -147,7 +147,14 @@ function damerauLevenshtein(aRaw: string, bRaw: string): number {
 
 function scoreTextSimilarity(qNorm: string, qTokens: string[], targetNorm: string): number {
   if (!qNorm || !targetNorm) return 0;
-  if (targetNorm.includes(qNorm)) return 0.96;
+  if (targetNorm === qNorm) return 1.0;
+
+  if (targetNorm.startsWith(qNorm)) {
+    return 0.96 + 0.03 * (qNorm.length / Math.max(qNorm.length, targetNorm.length));
+  }
+  if (targetNorm.includes(qNorm)) {
+    return 0.91 + 0.04 * (qNorm.length / Math.max(qNorm.length, targetNorm.length));
+  }
 
   const fullSim = 1 - damerauLevenshtein(qNorm, targetNorm) / Math.max(qNorm.length, targetNorm.length);
   const tTokens = targetNorm.split(' ').filter(Boolean);
@@ -158,16 +165,18 @@ function scoreTextSimilarity(qNorm: string, qTokens: string[], targetNorm: strin
       let bestTok = 0;
       for (const tt of tTokens) {
         const s =
-          tt.includes(qt) || qt.includes(tt)
-            ? 0.92
-            : 1 - damerauLevenshtein(qt, tt) / Math.max(qt.length, tt.length);
+          tt === qt
+            ? 0.98
+            : tt.includes(qt) || qt.includes(tt)
+              ? 0.9
+              : 1 - damerauLevenshtein(qt, tt) / Math.max(qt.length, tt.length);
         if (s > bestTok) bestTok = s;
       }
       if (bestTok >= 0.68) hits++;
     }
     tokenScore = hits / qTokens.length;
   }
-  return Math.max(fullSim, tokenScore * 0.94);
+  return Math.max(fullSim, tokenScore * 0.93);
 }
 
 export function fuzzyFindBestMatch<T>(
@@ -179,16 +188,25 @@ export function fuzzyFindBestMatch<T>(
 ): T | undefined {
   if (!query || !query.trim() || candidates.length === 0) return undefined;
 
+  const qNorm = normalizeArabic(query);
+  if (!qNorm) return undefined;
+
+  // Pass 1: exact normalized match on primary name MUST beat any partial/substring match
+  // (e.g., searching "مصطفى" must match exact "مصطفى", NOT "أحمد مصطفى")
   for (const item of candidates) {
-    if (
-      containsNormalized(primarySelector(item), query) ||
-      (secondarySelector && containsNormalized(secondarySelector(item), query))
-    ) {
+    if (normalizeArabic(primarySelector(item)) === qNorm) {
       return item;
     }
   }
+  if (secondarySelector) {
+    for (const item of candidates) {
+      if (normalizeArabic(secondarySelector(item)) === qNorm) {
+        return item;
+      }
+    }
+  }
 
-  const qNorm = normalizeArabic(query);
+  // Pass 2: score all candidates and choose the highest / tightest match
   const qTokens = qNorm.split(' ').filter(Boolean);
   let bestItem: T | undefined;
   let bestScore = 0;
@@ -196,7 +214,8 @@ export function fuzzyFindBestMatch<T>(
   for (const item of candidates) {
     const s1 = scoreTextSimilarity(qNorm, qTokens, normalizeArabic(primarySelector(item)));
     const s2 = secondarySelector ? scoreTextSimilarity(qNorm, qTokens, normalizeArabic(secondarySelector(item))) : 0;
-    const score = Math.max(s1, s2);
+    // Slight preference (0.005) for primary field on equal scores
+    const score = Math.max(s1, s2 > 0 ? Math.max(0, s2 - 0.005) : 0);
     if (score > bestScore) {
       bestScore = score;
       bestItem = item;

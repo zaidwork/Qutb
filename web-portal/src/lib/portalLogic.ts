@@ -577,7 +577,19 @@ export function calculateExpenseSummary(
 }
 
 export function parsePositiveMoney(raw: string | number): number | null {
-  const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    return roundMoney(raw);
+  }
+  const normalized = String(raw ?? '')
+    .trim()
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/٫/g, '.')
+    .replace(/[,٬₪$€\s\u00A0]/g, '')
+    .replace(/(?:شيكل|شاقل|شواكل|دولار|ils|nis|usd)$/i, '');
+  if (!normalized) return null;
+  const n = Number(normalized);
   if (!Number.isFinite(n) || n <= 0) return null;
   return roundMoney(n);
 }
