@@ -516,10 +516,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.3" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.4" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.2.3, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.2.4, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -599,6 +599,65 @@ public static class AuditHardeningTests
                 finally
                 {
                     AppDbContext.OnSyncableLocalDataChanged -= syncHandler;
+                }
+
+                // D12 (v3.2.4 regression): Task reassignment, safe member delete with auto task reassignment & expense preservation, PendingCloudDeletes tombstones, exact C# fuzzy match, and Desktop inline audio/image chat studio
+                {
+                    using var vDb = new AppDbContext(opts);
+                    var primaryAdmin = new TeamMember { FullName = "المدير العام", Username = "admin", Role = RoleType.Admin, IsActive = true };
+                    var inactiveDupAdmin = new TeamMember { FullName = "أدمن قديم معطل", Username = "old_admin", Role = RoleType.Admin, IsActive = false };
+                    var sarah = new TeamMember { FullName = "سارة التميمي", Username = "sara", Role = RoleType.Designer, IsActive = true };
+                    var zaidDev = new TeamMember { FullName = "زيد المصمم", Username = "zaid_d", Role = RoleType.Designer, IsActive = true };
+                    vDb.TeamMembers.AddRange(primaryAdmin, inactiveDupAdmin, sarah, zaidDev);
+
+                    var t1 = new TaskItem { Title = "مهمة نقل مباشر", AssignedToUserId = sarah.Id, Status = TaskItemStatus.InProgress };
+                    var t2 = new TaskItem { Title = "مهمة تُنقل تلقائياً عند الحذف", AssignedToUserId = sarah.Id, Status = TaskItemStatus.Pending };
+                    var exp = new CompanyExpense { Title = "سلفة قديمة لسارة", Amount = 500m, Category = ExpenseCategory.TeamSalaryOrAdvance, TeamMemberId = sarah.Id };
+                    vDb.TaskItems.AddRange(t1, t2);
+                    vDb.CompanyExpenses.Add(exp);
+                    vDb.SaveChanges();
+
+                    var zExec = new ZaidToolExecutor(vDb, new PdfReportService(), new AgencyDocumentInfo { AgencyName = "Vivid Pulse" });
+                    var reassignRes = zExec.ExecuteToolCallAsync(
+                        "manage_task",
+                        JsonSerializer.SerializeToElement(new { action = "update", task_id = t1.Id, assigned_to = "زيد المصمم" }),
+                        RoleType.Admin).GetAwaiter().GetResult();
+                    var task1Moved = reassignRes.Executed && vDb.TaskItems.AsNoTracking().First(x => x.Id == t1.Id).AssignedToUserId == zaidDev.Id;
+
+                    // Confirmed delete of Sarah reassigns remaining task t2 to primaryAdmin, preserves expense with TeamMemberId=null, and queues cloud tombstone
+                    var delSarahCard = zExec.ExecuteToolCallAsync(
+                        "manage_team_member",
+                        JsonSerializer.SerializeToElement(new { action = "delete", member_id = sarah.Id }),
+                        RoleType.Admin).GetAwaiter().GetResult();
+                    var delSarahRes = zExec.ConfirmPendingActionAsync(delSarahCard.PendingAction!, RoleType.Admin).GetAwaiter().GetResult();
+                    var sarahDeleted = delSarahRes.Executed && !vDb.TeamMembers.AsNoTracking().Any(m => m.Id == sarah.Id);
+                    var t2AssigneeId = vDb.TaskItems.AsNoTracking().First(x => x.Id == t2.Id).AssignedToUserId;
+                    var t2Assignee = vDb.TeamMembers.AsNoTracking().FirstOrDefault(m => m.Id == t2AssigneeId);
+                    var t2ReassignedToAdmin = t2Assignee != null && t2Assignee.Id != sarah.Id && t2Assignee.Role == RoleType.Admin && t2Assignee.IsActive;
+                    var expPreserved = vDb.CompanyExpenses.AsNoTracking().First(e => e.Id == exp.Id).TeamMemberId == null;
+                    var tombstoneQueued = cloudSvc.Config.PendingCloudDeletes.Any(p => p.TableName == "team_members" && p.RowId == sarah.Id);
+
+                    // Inactive duplicate admin can be deleted safely while primary 'admin' stays protected
+                    var delInactiveDup = AgencyOperationsHelper.DeleteTeamMemberSafely(vDb, inactiveDupAdmin);
+                    var delPrimaryAdminBlocked = !AgencyOperationsHelper.DeleteTeamMemberSafely(vDb, primaryAdmin).Ok;
+
+                    // Exact C# fuzzy match prefers 'مصطفى' over 'أحمد مصطفى'
+                    var exactCSharp = ZaidPersonaHelper.FuzzyFindBestMatch(
+                        "مصطفى",
+                        new[] { "أحمد مصطفى", "مصطفى" },
+                        x => x) == "مصطفى";
+
+                    var hasInlineChatStudio = cloudAdminSrc.Contains("chat-fullwidth") &&
+                                              cloudAdminSrc.Contains("<audio controls") &&
+                                              cloudAdminSrc.Contains("chat-inline-img-wrap") &&
+                                              cloudAdminSrc.Contains("chat-lightbox-overlay") &&
+                                              cloudAdminSrc.Contains("agencyChatMedia.startVoiceRecording");
+                    var hasTouchMig = File.Exists(Path.Combine(rootDir, "supabase", "migrations", "20261203_touch_updated_at_all_synced_tables.sql"));
+
+                    assert(task1Moved && sarahDeleted && t2ReassignedToAdmin && expPreserved && tombstoneQueued &&
+                           delInactiveDup.Ok && delPrimaryAdminBlocked && exactCSharp && hasInlineChatStudio && hasTouchMig,
+                        "D12 Task reassignment, safe member delete with auto task reassignment & expense preservation, PendingCloudDeletes tombstones, inactive duplicate admin cleanup, exact C# match, and Desktop inline audio/image chat studio all verified",
+                        $"moved={task1Moved}, delSarah={sarahDeleted}, t2Admin={t2ReassignedToAdmin}, expKeep={expPreserved}, tomb={tombstoneQueued}, delDup={delInactiveDup.Ok}, blockPrimary={delPrimaryAdminBlocked}, exact={exactCSharp}, chat={hasInlineChatStudio}, mig={hasTouchMig}");
                 }
             }
         }

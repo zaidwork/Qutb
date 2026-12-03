@@ -201,18 +201,23 @@ public static class ZaidPersonaHelper
         var list = candidates as IList<T> ?? candidates.ToList();
         if (string.IsNullOrWhiteSpace(query) || list.Count == 0) return default;
 
-        // 1) تطابق مطبع مباشر أولاً
+        var qNorm = NormalizeArabic(query);
+        if (string.IsNullOrWhiteSpace(qNorm)) return default;
+
+        // 1) تطابق تام مطبع أولاً (لمنع مطابقة "أحمد مصطفى" قبل "مصطفى")
         foreach (var item in list)
         {
-            if (ContainsNormalized(primarySelector(item), query) ||
-                (secondarySelector != null && ContainsNormalized(secondarySelector(item), query)))
+            if (NormalizeArabic(primarySelector(item)) == qNorm) return item;
+        }
+        if (secondarySelector != null)
+        {
+            foreach (var item in list)
             {
-                return item;
+                if (NormalizeArabic(secondarySelector(item)) == qNorm) return item;
             }
         }
 
-        // 2) تطابق ضبابي متقدم عبر التقطيع والتشابه الهجائي
-        var qNorm = NormalizeArabic(query);
+        // 2) تطابق ضبابي متقدم عبر التقطيع والتشابه الهجائي مع ترجيح الأقرب طولاً
         var qTokens = qNorm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         T? bestItem = default;
         double bestScore = 0;

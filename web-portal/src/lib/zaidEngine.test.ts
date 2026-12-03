@@ -210,5 +210,8 @@ describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
     assert.ok(toolsSrc.includes('await refreshToolContextFromSupabase(liveCtx)'));
     assert.ok(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, liveCtx, false)'));
     assert.equal(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, { ...ctx, memories:'), false);
+    assert.ok(toolsSrc.includes('assigned_to_user_id: nextAssigneeId'));
+    assert.ok(toolsSrc.includes("eq('assigned_to_user_id', m.id)"));
+    assert.ok(toolsSrc.includes('Client has financial history'));
   });
 });

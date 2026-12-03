@@ -808,10 +808,54 @@ export async function executeZaidToolCall(
       if (action === 'delete') {
         const m = resolveMember(args, ctx);
         if (!m) return { executed: false, message: 'عضو الفريق غير موجود.', error: 'Member not found' };
+        if (m.username.toLowerCase() === 'admin') {
+          return { executed: false, message: 'لا يمكن حذف حساب المدير العام الأساسي (admin) لحماية صلاحيات المنظومة.', error: 'Protected primary admin' };
+        }
+        const activeOtherAdmins = ctx.members.filter((x) => x.id !== m.id && x.role_type === 1 && x.is_active).length;
+        if (m.role_type === 1 && (m.is_active || activeOtherAdmins === 0)) {
+          return {
+            executed: false,
+            message: activeOtherAdmins === 0
+              ? 'لا يمكن حذف حساب المدير العام الوحيد النشط في المنظومة.'
+              : 'لا يمكن حذف حساب مدير عام نشط مباشرة؛ عطّله أو عدّل منصبه أولاً.',
+            error: 'Protected active admin',
+          };
+        }
+
+        const linkedTasks = ctx.tasks.filter((t) => t.assigned_to_user_id === m.id);
+        let reassignedCount = 0;
+        let reassignedToName = '';
+        if (linkedTasks.length > 0) {
+          const reassignId = getStr(args, 'reassign_to_id', 'reassign_to_user_id');
+          const reassignName = getStr(args, 'reassign_to', 'reassign_to_name');
+          const others = ctx.members.filter((x) => x.id !== m.id);
+          const recipient =
+            (reassignId && others.find((x) => x.id === reassignId)) ||
+            (reassignName && fuzzyFindBestMatch(reassignName, others, (x) => x.full_name, (x) => x.username)) ||
+            others.find((x) => x.is_active && x.username.toLowerCase() === 'admin') ||
+            others.find((x) => x.is_active && x.role_type === 1) ||
+            others.find((x) => x.is_active);
+          if (!recipient) {
+            return { executed: false, message: `لا يوجد عضو نشط آخر لنقل مهام (${m.full_name}) إليه قبل الحذف.`, error: 'No reassign target' };
+          }
+          const { error: moveErr } = await supabase
+            .from('task_items')
+            .update({ assigned_to_user_id: recipient.id, updated_at: nowIso })
+            .eq('assigned_to_user_id', m.id);
+          if (moveErr) return { executed: false, message: moveErr.message, error: moveErr.message };
+          reassignedCount = linkedTasks.length;
+          reassignedToName = recipient.full_name;
+        }
+
         const { error } = await supabase.from('team_members').delete().eq('id', m.id);
         if (error) return { executed: false, message: error.message, error: error.message };
         await syncAfterMutation(ctx);
-        return { executed: true, message: `تم حذف العضو (${m.full_name}).`, payload: { deleted_member_id: m.id, full_name: m.full_name } };
+        const moveNote = reassignedCount > 0 ? ` (تم نقل ${reassignedCount} مهمة تلقائياً إلى ${reassignedToName})` : '';
+        return {
+          executed: true,
+          message: `تم حذف العضو (${m.full_name}) نهائياً${moveNote}.`,
+          payload: { deleted_member_id: m.id, full_name: m.full_name, reassigned_tasks: reassignedCount, reassigned_to: reassignedToName },
+        };
       }
 
       if (action === 'add') {
@@ -1168,10 +1212,35 @@ export async function executeZaidToolCall(
           : nextStatus === 4
             ? 100
             : task.progress_percentage;
+      const nextPriority = getStr(args, 'priority') ? parseTaskPriorityNum(getStr(args, 'priority')) : task.priority;
+
+      let nextAssigneeId = task.assigned_to_user_id;
+      let reassignNote = '';
+      const assigneeHint = getStr(args, 'assigned_to_user_id', 'assigned_to', 'assignee', 'member_name', 'member_id');
+      if (assigneeHint) {
+        const newAssignee = resolveMember(
+          {
+            member_id: getStr(args, 'assigned_to_user_id', 'member_id'),
+            assigned_to: getStr(args, 'assigned_to', 'assignee', 'member_name'),
+          },
+          ctx
+        );
+        if (!newAssignee) {
+          return { executed: false, message: `لم أجد عضو الفريق (${assigneeHint}) لنقل المهمة إليه.`, error: 'Assignee not found' };
+        }
+        nextAssigneeId = newAssignee.id;
+        reassignNote = ` • تم إسنادها إلى ${newAssignee.full_name}`;
+      }
+
+      const nextTitle = getStr(args, 'title') || task.title;
+      const nextDesc = args.description !== undefined ? getStr(args, 'description') : task.description;
       const { error } = await supabase
         .from('task_items')
         .update({
-          title: getStr(args, 'title') || task.title,
+          title: nextTitle,
+          description: nextDesc,
+          assigned_to_user_id: nextAssigneeId,
+          priority: nextPriority,
           status: nextStatus,
           progress_percentage: nextPct,
           deliverable_link_or_notes: getStr(args, 'deliverable_link') || task.deliverable_link_or_notes,
@@ -1181,7 +1250,11 @@ export async function executeZaidToolCall(
         .eq('id', task.id);
       if (error) return { executed: false, message: error.message, error: error.message };
       await syncAfterMutation(ctx);
-      return { executed: true, message: `تم تحديث المهمة (${task.title}) إلى (${taskStatusLabel(nextStatus)}).`, payload: { task_id: task.id } };
+      return {
+        executed: true,
+        message: `تم تحديث المهمة (${nextTitle}) إلى (${taskStatusLabel(nextStatus)})${reassignNote}.`,
+        payload: { task_id: task.id, title: nextTitle, assigned_to_user_id: nextAssigneeId, status: nextStatus, progress_percentage: nextPct },
+      };
     }
 
     case 'manage_check': {
@@ -1715,10 +1788,20 @@ export async function executeZaidToolCall(
       if (ent === 'client') {
         const cl = resolveClient(args, ctx);
         if (!cl) return { executed: false, message: 'العميل غير موجود.', error: 'Client not found' };
+        const hasActiveContracts = ctx.contracts.some((c) => c.client_id === cl.id && c.status !== 4);
+        const hasPayments = ctx.payments.some((p) => p.client_id === cl.id);
+        const hasChecks = ctx.checks.some((ch) => ch.client_id === cl.id);
+        if (hasActiveContracts || hasPayments || hasChecks) {
+          return { executed: false, message: `لا يمكن حذف العميل (${cl.full_name}) لوجود عقود نشطة أو دفعات أو شيكات مرتبطة به.`, error: 'Client has financial history' };
+        }
+        const cancelledIds = ctx.contracts.filter((c) => c.client_id === cl.id && c.status === 4).map((c) => c.id);
+        if (cancelledIds.length > 0) {
+          await supabase.from('contracts').delete().in('id', cancelledIds);
+        }
         const { error } = await supabase.from('clients').delete().eq('id', cl.id);
         if (error) return { executed: false, message: error.message, error: error.message };
         await syncAfterMutation(ctx);
-        return { executed: true, message: `تم حذف العميل (${cl.full_name}).` };
+        return { executed: true, message: `تم حذف العميل (${cl.full_name}) بنجاح.` };
       }
       const routeMap: Record<string, string> = {
         contract: 'manage_contract',

@@ -5,23 +5,23 @@ namespace AgencyManager.Infrastructure.Data;
 
 public class AppDbContext : DbContext
 {
-    private static readonly HashSet<Type> SyncableEntityTypes =
-    [
-        typeof(Client),
-        typeof(TeamMember),
-        typeof(Contract),
-        typeof(ContractItem),
-        typeof(TaskItem),
-        typeof(PaymentRecord),
-        typeof(BankCheck),
-        typeof(SubscriptionItem),
-        typeof(CompanyExpense),
-        typeof(LeadProposal),
-        typeof(ZaidMemoryItem),
-        typeof(ZaidChatMessage),
-        typeof(AgencyCustomExtension),
-        typeof(EntityCustomValue)
-    ];
+    private static readonly Dictionary<Type, string> SyncableEntityTableMap = new()
+    {
+        [typeof(Client)] = "clients",
+        [typeof(TeamMember)] = "team_members",
+        [typeof(Contract)] = "contracts",
+        [typeof(ContractItem)] = "contract_items",
+        [typeof(TaskItem)] = "task_items",
+        [typeof(PaymentRecord)] = "payment_records",
+        [typeof(BankCheck)] = "bank_checks",
+        [typeof(SubscriptionItem)] = "subscription_items",
+        [typeof(CompanyExpense)] = "company_expenses",
+        [typeof(LeadProposal)] = "lead_proposals",
+        [typeof(ZaidMemoryItem)] = "zaid_memories",
+        [typeof(ZaidChatMessage)] = "zaid_chat_messages",
+        [typeof(AgencyCustomExtension)] = "agency_custom_extensions",
+        [typeof(EntityCustomValue)] = "entity_custom_values"
+    };
 
     /// <summary>
     /// يُفعّل أثناء حفظ البيانات المسحوبة من السحابة حتى لا تُطلق عملية مزامنة ارتدادية (Echo Loop).
@@ -33,46 +33,73 @@ public class AppDbContext : DbContext
     /// </summary>
     public static event Action? OnSyncableLocalDataChanged;
 
+    /// <summary>
+    /// حدث يُسجّل السجلات المحذوفة محلياً (جدول + معرّف) لإرسال أوامر DELETE للسحابة قبل السحب ومنع عودتها.
+    /// </summary>
+    public static event Action<IReadOnlyList<(string TableName, Guid Id)>>? OnSyncableLocalEntitiesDeleted;
+
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
     {
     }
 
-    private bool HasPendingSyncableChanges()
+    private (bool HasSyncable, List<(string TableName, Guid Id)> DeletedItems) CapturePendingSyncChanges()
     {
+        bool hasSyncable = false;
+        List<(string TableName, Guid Id)>? deleted = null;
         foreach (var entry in ChangeTracker.Entries())
         {
-            if (entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted &&
-                SyncableEntityTypes.Contains(entry.Entity.GetType()))
+            if (entry.State is not (EntityState.Added or EntityState.Modified or EntityState.Deleted)) continue;
+            if (!SyncableEntityTableMap.TryGetValue(entry.Entity.GetType(), out var tableName)) continue;
+
+            hasSyncable = true;
+            if (entry.State == EntityState.Deleted)
             {
-                return true;
+                var idProp = entry.Metadata.FindProperty("Id");
+                if (idProp != null)
+                {
+                    var rawVal = entry.Property("Id").OriginalValue ?? entry.Property("Id").CurrentValue;
+                    if (rawVal is Guid gid && gid != Guid.Empty)
+                    {
+                        deleted ??= new List<(string, Guid)>();
+                        deleted.Add((tableName, gid));
+                    }
+                }
             }
         }
-        return false;
+        return (hasSyncable, deleted ?? []);
     }
 
-    private static void RaiseSyncableLocalDataChanged()
+    private static void RaiseSyncNotifications(List<(string TableName, Guid Id)> deletedItems)
     {
+        if (deletedItems.Count > 0)
+        {
+            try { OnSyncableLocalEntitiesDeleted?.Invoke(deletedItems); } catch { }
+        }
         try { OnSyncableLocalDataChanged?.Invoke(); } catch { }
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess)
     {
-        var shouldNotify = !SuppressSyncNotification && HasPendingSyncableChanges();
+        var (shouldNotify, deletedItems) = SuppressSyncNotification
+            ? (false, [])
+            : CapturePendingSyncChanges();
         var written = base.SaveChanges(acceptAllChangesOnSuccess);
         if (written > 0 && shouldNotify)
         {
-            RaiseSyncableLocalDataChanged();
+            RaiseSyncNotifications(deletedItems);
         }
         return written;
     }
 
     public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
     {
-        var shouldNotify = !SuppressSyncNotification && HasPendingSyncableChanges();
+        var (shouldNotify, deletedItems) = SuppressSyncNotification
+            ? (false, [])
+            : CapturePendingSyncChanges();
         var written = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
         if (written > 0 && shouldNotify)
         {
-            RaiseSyncableLocalDataChanged();
+            RaiseSyncNotifications(deletedItems);
         }
         return written;
     }

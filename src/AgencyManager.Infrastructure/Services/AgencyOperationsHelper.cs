@@ -63,13 +63,17 @@ public static class AgencyOperationsHelper
                 {
                     return new TeamMemberMutationDecision(false, "لا يمكنك حذف حسابك النشط حالياً.");
                 }
-                if (target.Role == RoleType.Admin)
+                if (string.Equals(target.Username, "admin", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new TeamMemberMutationDecision(false, "لا يمكن حذف حساب المدير العام الأساسي (admin) لحماية صلاحيات المنظومة.");
+                }
+                if (target.Role == RoleType.Admin && (target.IsActive || activeOtherAdmins == 0))
                 {
                     return new TeamMemberMutationDecision(
                         false,
-                        totalOtherAdmins == 0
-                            ? "لا يمكن حذف حساب المدير العام الوحيد في المنظومة."
-                            : "لا يمكن حذف حساب المدير العام لحماية صلاحيات المنظومة.");
+                        totalOtherAdmins == 0 || activeOtherAdmins == 0
+                            ? "لا يمكن حذف حساب المدير العام الوحيد النشط في المنظومة."
+                            : "لا يمكن حذف حساب مدير عام نشط مباشرة؛ عطّله أو عدّل منصبه أولاً لحماية صلاحيات المنظومة.");
                 }
                 return new TeamMemberMutationDecision(true, string.Empty);
 
@@ -371,6 +375,68 @@ public static class AgencyOperationsHelper
         }
         db.Clients.Remove(client);
         return (true, $"تم حذف العميل «{client.FullName}» بنجاح.");
+    }
+
+    /// <summary>
+    /// حذف عضو فريق بأمان تام: يتحقق من حماية الأدمن، وينقل أي مهام مرتبطة بالعضو تلقائياً
+    /// إلى العضو المستلم المحدد أو المدير العام النشط، ويفصل ربط المصروفات التاريخية (SET NULL) مع حفظها محاسبياً.
+    /// </summary>
+    public static (bool Ok, string Message, int ReassignedTasks, string ReassignedToName) DeleteTeamMemberSafely(
+        AppDbContext db,
+        TeamMember member,
+        Guid? reassignToMemberId = null,
+        Guid? currentUserId = null)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(member);
+
+        var roster = db.TeamMembers.AsNoTracking().ToList();
+        var guard = EvaluateTeamMemberProtection(roster, member, TeamMemberMutationKind.Delete, currentUserId);
+        if (!guard.Allowed)
+        {
+            return (false, guard.Reason, 0, string.Empty);
+        }
+
+        var assignedTasks = db.TaskItems.Where(t => t.AssignedToUserId == member.Id).ToList();
+        int reassignedCount = 0;
+        string reassignedName = string.Empty;
+
+        if (assignedTasks.Count > 0)
+        {
+            TeamMember? recipient = null;
+            if (reassignToMemberId.HasValue && reassignToMemberId.Value != member.Id)
+            {
+                recipient = roster.FirstOrDefault(m => m.Id == reassignToMemberId.Value && m.IsActive)
+                            ?? roster.FirstOrDefault(m => m.Id == reassignToMemberId.Value);
+            }
+            recipient ??= roster.FirstOrDefault(m => m.Id != member.Id && m.IsActive && string.Equals(m.Username, "admin", StringComparison.OrdinalIgnoreCase))
+                          ?? roster.FirstOrDefault(m => m.Id != member.Id && m.IsActive && m.Role == RoleType.Admin)
+                          ?? roster.FirstOrDefault(m => m.Id != member.Id && m.IsActive);
+
+            if (recipient == null)
+            {
+                return (false, $"لا يوجد عضو نشط آخر لنقل مهام «{member.FullName}» ({assignedTasks.Count}) إليه قبل الحذف.", 0, string.Empty);
+            }
+
+            foreach (var task in assignedTasks)
+            {
+                task.AssignedToUserId = recipient.Id;
+            }
+            reassignedCount = assignedTasks.Count;
+            reassignedName = recipient.FullName;
+        }
+
+        var linkedExpenses = db.CompanyExpenses.Where(e => e.TeamMemberId == member.Id).ToList();
+        foreach (var exp in linkedExpenses)
+        {
+            exp.TeamMemberId = null;
+        }
+
+        db.TeamMembers.Remove(member);
+        var suffix = reassignedCount > 0
+            ? $" (تم نقل {reassignedCount} مهمة تلقائياً إلى «{reassignedName}»)."
+            : ".";
+        return (true, $"تم حذف العضو «{member.FullName}» نهائياً{suffix}", reassignedCount, reassignedName);
     }
 
     public static void DeletePaymentWithCheckReversal(AppDbContext db, PaymentRecord pay)

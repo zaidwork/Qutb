@@ -856,7 +856,12 @@ public class ZaidToolExecutor
                 return ld == null ? ("", "لم أجد الفرصة المطلوبة.") : ($"حذف الفرصة: {ld.ProjectTitle}", ld.FullName);
             case "team_member":
                 var tm = await ResolveTeamMemberAsync(args);
-                return tm == null ? ("", "لم أجد عضو الفريق المطلوب.") : ($"حذف عضو الفريق: {tm.FullName}", tm.Role.ToArabic());
+                if (tm == null) return ("", "لم أجد عضو الفريق المطلوب.");
+                var linkedTasksCount = await _db.TaskItems.CountAsync(t => t.AssignedToUserId == tm.Id);
+                var tmSummary = linkedTasksCount > 0
+                    ? $"{tm.Role.ToArabic()} • سيتم نقل {linkedTasksCount} مهمة تلقائياً للمدير العام قبل الحذف النهائي"
+                    : tm.Role.ToArabic();
+                return ($"حذف عضو الفريق: {tm.FullName}", tmSummary);
             case "memory":
                 var mem = await ResolveMemoryAsync(args);
                 return mem == null ? ("", "لم أجد المعلومة المطلوبة.") : ($"مسح الذكرى: {mem.Key}", mem.Content);
@@ -1814,11 +1819,38 @@ public class ZaidToolExecutor
                     existing.CompletedAt = null;
                 }
             }
+            if (Enum.TryParse<TaskPriority>(ZaidJsonHelper.GetStr(args, "priority"), true, out var nextPrio))
+            {
+                existing.Priority = nextPrio;
+            }
             var prog = ZaidJsonHelper.GetInt(args, -1, "progress_percentage");
             if (prog >= 0) existing.ProgressPercentage = Math.Clamp(prog, 0, 100);
             ApplyIfNotEmpty(ZaidJsonHelper.GetStr(args, "title"), v => existing.Title = v);
             ApplyIfNotEmpty(ZaidJsonHelper.GetStr(args, "description"), v => existing.Description = v);
             ApplyIfNotEmpty(ZaidJsonHelper.GetStr(args, "deliverable_link"), v => existing.DeliverableLinkOrNotes = v);
+
+            var reassignNote = "";
+            var assignedToId = ZaidJsonHelper.GetGuid(args, "assigned_to_user_id", "assignee_id", "member_id");
+            var assignedToQuery = ZaidJsonHelper.GetStr(args, "assigned_to", "assignee", "member_name");
+            if (assignedToId.HasValue || !string.IsNullOrWhiteSpace(assignedToQuery))
+            {
+                TeamMember? newAssignee = assignedToId.HasValue
+                    ? await _db.TeamMembers.FirstOrDefaultAsync(m => m.Id == assignedToId.Value)
+                    : ZaidPersonaHelper.FuzzyFindBestMatch(assignedToQuery, await _db.TeamMembers.ToListAsync(), m => m.FullName, m => m.Username);
+                if (newAssignee == null)
+                {
+                    return Fail($"لم أجد عضو الفريق «{assignedToQuery}» لنقل المهمة إليه.");
+                }
+                existing.AssignedToUserId = newAssignee.Id;
+                reassignNote = $" • تم إسنادها إلى {newAssignee.FullName}";
+            }
+
+            if (ZaidJsonHelper.GetGuid(args, "contract_id").HasValue || !string.IsNullOrWhiteSpace(ZaidJsonHelper.GetStr(args, "contract_title")))
+            {
+                var nextCtr = await ResolveContractAsync(args);
+                if (nextCtr != null) existing.ContractId = nextCtr.Id;
+            }
+
             await _db.SaveChangesAsync();
             await SaveOptionalCustomFieldsAsync("task", existing.Id, args);
             var autoSuffix = "";
@@ -1828,8 +1860,9 @@ public class ZaidToolExecutor
                     "task_completed", Title: existing.Title, ContractId: existing.ContractId));
                 if (autoRep.Logs.Count > 0) autoSuffix = $" | {string.Join(" • ", autoRep.Logs)}";
             }
-            return Ok($"تم تحديث المهمة «{existing.Title}» ({existing.Status.ToArabic()} - {existing.ProgressPercentage}%).{autoSuffix}",
-                new ZaidVisualStep("Tasks", null, null, [], "تحديث مهمة ✅", existing.Title, SearchSelector: "[data-zaid-search='tasks']", SearchText: existing.Title));
+            return Ok($"تم تحديث المهمة «{existing.Title}» ({existing.Status.ToArabic()} - {existing.ProgressPercentage}%){reassignNote}.{autoSuffix}",
+                new ZaidVisualStep("Tasks", null, null, [], "تحديث مهمة ✅", existing.Title, SearchSelector: "[data-zaid-search='tasks']", SearchText: existing.Title),
+                new { task_id = existing.Id, assigned_to_user_id = existing.AssignedToUserId, status = existing.Status.ToString() });
         }
 
         return Fail($"إجراء مهمة غير معروف: {action}");
@@ -2533,11 +2566,10 @@ public class ZaidToolExecutor
     {
         var cl = await ResolveClientAsync(args);
         if (cl == null) return Fail("لم أجد العميل.");
-        if (await _db.Contracts.AnyAsync(c => c.ClientId == cl.Id) || await _db.BankChecks.AnyAsync(c => c.ClientId == cl.Id) || await _db.PaymentRecords.AnyAsync(p => p.ClientId == cl.Id))
-            return Fail($"لا يمكن حذف العميل «{cl.FullName}» لوجود عقود أو شيكات أو دفعات مرتبطة.");
-        _db.Clients.Remove(cl);
+        var res = AgencyOperationsHelper.DeleteClientSafely(_db, cl);
+        if (!res.Ok) return Fail(res.Message);
         await _db.SaveChangesAsync();
-        return Ok($"تم حذف العميل «{cl.FullName}» نهائياً.");
+        return Ok(res.Message);
     }
 
     private async Task<ZaidToolExecutionResult> DeleteContractAsync(JsonElement args)
@@ -2607,14 +2639,26 @@ public class ZaidToolExecutor
     {
         var tm = await ResolveTeamMemberAsync(args);
         if (tm == null) return Fail("لم أجد العضو.");
-        var roster = await _db.TeamMembers.AsNoTracking().ToListAsync();
-        var guard = AgencyOperationsHelper.EvaluateTeamMemberProtection(roster, tm, TeamMemberMutationKind.Delete);
-        if (!guard.Allowed) return Fail(guard.Reason);
-        if (await _db.TaskItems.AnyAsync(t => t.AssignedToUserId == tm.Id))
-            return Fail($"العضو «{tm.FullName}» مرتبط بمهام مسجلة؛ استخدم تعطيله (toggle_active) بدل الحذف.");
-        _db.TeamMembers.Remove(tm);
+
+        Guid? reassignId = ZaidJsonHelper.GetGuid(args, "reassign_to_id", "reassign_to_user_id");
+        if (!reassignId.HasValue)
+        {
+            var reassignName = ZaidJsonHelper.GetStr(args, "reassign_to", "reassign_to_name");
+            if (!string.IsNullOrWhiteSpace(reassignName))
+            {
+                var foundTarget = ZaidPersonaHelper.FuzzyFindBestMatch(
+                    reassignName,
+                    await _db.TeamMembers.AsNoTracking().Where(m => m.Id != tm.Id).ToListAsync(),
+                    m => m.FullName,
+                    m => m.Username);
+                reassignId = foundTarget?.Id;
+            }
+        }
+
+        var delRes = AgencyOperationsHelper.DeleteTeamMemberSafely(_db, tm, reassignId);
+        if (!delRes.Ok) return Fail(delRes.Message);
         await _db.SaveChangesAsync();
-        return Ok($"تم حذف العضو «{tm.FullName}» نهائياً.");
+        return Ok(delRes.Message, payload: new { deleted_member_id = tm.Id, reassigned_tasks = delRes.ReassignedTasks, reassigned_to = delRes.ReassignedToName });
     }
 
     private async Task<ZaidToolExecutionResult> DeleteMemoryToolAsync(JsonElement args)

@@ -7,6 +7,8 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
+@if (ActiveSection != "messaging")
+{
 <!-- الشريط العلوي التنفيذي بنظام أبل (Apple Hero Header Card) -->
 <div class="apple-hero-card" style="margin-bottom: 18px; padding: 20px 24px;">
     <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px;">
@@ -73,6 +75,7 @@
         </div>
     </div>
 </div>
+}
 
 <!-- هيكل التحكم ثنائي الأعمدة بنمط macOS System Settings -->
 <div class="macos-settings-wrapper">
@@ -134,7 +137,7 @@
     </aside>
 
     <main class="settings-detail-pane">
-        <div class="settings-content-boundary">
+        <div class="settings-content-boundary @(ActiveSection == "messaging" ? "chat-fullwidth" : "")">
             @if (!string.IsNullOrEmpty(BannerSuccess))
             {
                 <div class="apple-alert-success">
@@ -549,15 +552,15 @@
                     break;
 
                 case "messaging":
-                    <header class="section-header">
+                    <header class="section-header" style="margin-bottom: 12px;">
                         <div class="section-title-row" style="justify-content: space-between; width: 100%; flex-wrap: wrap;">
-                            <div style="display:flex; align-items:center; gap:14px;">
+                            <div style="display:flex; align-items:center; gap:12px;">
                                 <div class="apple-icon-squircle icon-purple large">
                                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
                                 </div>
                                 <div>
-                                    <h2>المراسلة الفورية وجروبات الفريق</h2>
-                                    <p>نظام مراسلة بنمط واتساب مع العملاء والفريق وإنشاء وتعديل الجروبات من الأدمن حصراً</p>
+                                    <h2 style="margin:0;">المراسلة الفورية وجروبات الفريق</h2>
+                                    <p style="margin:2px 0 0 0;">تشغيل الصوتيات ومعاينة الصور وإرسال الملفات والتسجيلات الصوتية مباشرة داخل النظام</p>
                                 </div>
                             </div>
                             <div style="display:flex; gap:8px;">
@@ -575,96 +578,151 @@
                         </div>
                     }
 
-                    <div class="apple-inset-group" style="padding: 14px;">
-                        <div class="apple-chat-split">
-                            <div style="display:flex; flex-direction:column; gap:8px; border-left: 1px solid rgba(226,232,240,0.7); padding-left: 10px;">
-                                <input class="apple-text-input" placeholder="بحث في المحادثات..." @bind="RoomSearch" @bind:event="oninput" />
-                                <div style="display:flex; flex-direction:column; gap:6px; max-height: 400px; overflow-y: auto;">
-                                    @if (FilteredCloudRooms.Count == 0)
-                                    {
-                                        <div style="padding: 20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
-                                            @(CloudSvc.IsConnected ? "لا توجد محادثات مطابقة — عند إنشاء حساب عميل أو فريق تُفتح قناته تلقائياً." : "ستظهر القنوات والجروبات فور الاتصال.")
-                                        </div>
-                                    }
-                                    @foreach (var r in FilteredCloudRooms)
-                                    {
-                                        var room = r;
-                                        var isSel = SelectedRoomId == room.Id.ToString();
-                                        <button type="button" class="apple-room-item @(isSel ? "active" : "")" @onclick="@(() => SelectRoom(room.Id))">
-                                            <div style="display:flex; justify-content:space-between; align-items:center; width:100%;">
-                                                <strong style="font-size: 13px; color:var(--text-primary);">@room.Title</strong>
-                                                <span class="badge @(room.RoomType == "team_group" ? "badge-blue" : room.RoomType == "client_admin" ? "badge-green" : "badge-yellow")" style="font-size:10px;">
-                                                    @(room.RoomType == "team_group" ? "جروب" : room.RoomType == "client_admin" ? "عميل" : "مباشر")
-                                                </span>
-                                            </div>
-                                            <span class="font-mono dir-ltr" style="font-size:10.5px; color:var(--text-muted);">@room.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm")</span>
-                                        </button>
-                                    }
-                                </div>
-                            </div>
-
-                            <div style="display:flex; flex-direction:column; justify-content:space-between; gap:10px;">
-                                @if (ActiveRoom == null)
+                    <div class="apple-chat-split">
+                        <div class="apple-chat-rooms-pane">
+                            <input class="apple-text-input" placeholder="بحث في المحادثات..." @bind="RoomSearch" @bind:event="oninput" />
+                            <div class="apple-chat-rooms-list">
+                                @if (FilteredCloudRooms.Count == 0)
                                 {
-                                    <div style="margin:auto; text-align:center; color:var(--text-muted); padding:40px;">
-                                        اختر محادثة أو جروب فريق من القائمة لعرض الرسائل والرد المباشر، أو أنشئ جروب فريق جديد.
+                                    <div style="padding: 20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
+                                        @(CloudSvc.IsConnected ? "لا توجد محادثات مطابقة — عند إنشاء حساب عميل أو فريق تُفتح قناته تلقائياً." : "ستظهر القنوات والجروبات فور الاتصال.")
                                     </div>
                                 }
-                                else
+                                @foreach (var r in FilteredCloudRooms)
                                 {
-                                    <div style="display:flex; justify-content:space-between; align-items:center; padding-bottom:8px; border-bottom:1px solid rgba(226,232,240,0.8);">
-                                        <div>
-                                            <strong style="font-size: 14.5px;">@ActiveRoom.Title</strong>
-                                            <div style="font-size: 11px; color: var(--text-muted);">
-                                                @(ActiveRoom.RoomType == "team_group" ? "جروب عمل داخلي" : ActiveRoom.RoomType == "client_admin" ? "محادثة مع العميل" : "رسالة مباشرة مع عضو فريق")
-                                            </div>
+                                    var room = r;
+                                    var isSel = SelectedRoomId == room.Id.ToString();
+                                    <button type="button" @key="room.Id" class="apple-room-item @(isSel ? "active" : "")" @onclick="@(() => SelectRoom(room.Id))">
+                                        <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:8px;">
+                                            <strong style="font-size: 13.5px; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@room.Title</strong>
+                                            <span class="badge @(room.RoomType == "team_group" ? "badge-blue" : room.RoomType == "client_admin" ? "badge-green" : "badge-yellow")" style="font-size:10px; flex-shrink:0;">
+                                                @(room.RoomType == "team_group" ? "جروب" : room.RoomType == "client_admin" ? "عميل" : "مباشر")
+                                            </span>
                                         </div>
+                                        <span class="font-mono dir-ltr" style="font-size:10.5px; color:var(--text-muted);">@room.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm")</span>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+
+                        <div class="apple-chat-thread-pane">
+                            @if (ActiveRoom == null)
+                            {
+                                <div style="margin:auto; text-align:center; color:var(--text-muted); padding:48px;">
+                                    اختر محادثة أو جروب فريق من القائمة لعرض الرسائل والرد المباشر، أو أنشئ جروب فريق جديد.
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="apple-chat-thread-header">
+                                    <div>
+                                        <strong style="font-size: 15.5px; color: var(--text-primary);">@ActiveRoom.Title</strong>
+                                        <div style="font-size: 11.5px; color: var(--text-muted);">
+                                            @(ActiveRoom.RoomType == "team_group" ? "جروب عمل داخلي" : ActiveRoom.RoomType == "client_admin" ? "محادثة مباشرة مع العميل" : "رسالة مباشرة مع عضو فريق")
+                                            • @RoomMessages.Count رسالة
+                                        </div>
+                                    </div>
+                                    <div style="display:flex; gap:8px; align-items:center;">
                                         @if (ActiveRoom.RoomType == "team_group")
                                         {
-                                            <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => OpenEditGroupModal(ActiveRoom))">إدارة أعضاء الجروب</button>
+                                            <button type="button" class="btn-apple-secondary btn-xs" @onclick="@(() => OpenEditGroupModal(ActiveRoom))">إدارة الأعضاء</button>
                                         }
                                     </div>
+                                </div>
 
-                                    <div id="cloud-admin-chat-scroll" style="flex:1; min-height:280px; max-height:340px; overflow-y:auto; display:flex; flex-direction:column; gap:8px; padding:10px; background:rgba(15,23,42,0.03); border-radius:14px;">
-                                        @if (RoomMessages.Count == 0)
-                                        {
-                                            <div style="margin:auto; color:var(--text-muted); font-size:12.5px;">ابدأ المحادثة بأول رسالة الآن...</div>
-                                        }
-                                        @foreach (var msg in RoomMessages)
-                                        {
-                                            var isMine = msg.SenderId == CloudSvc.AuthenticatedUserId;
-                                            <div class="apple-chat-bubble @(isMine ? "mine" : "theirs")">
-                                                <div style="font-size:11px; font-weight:700; opacity:0.85; margin-bottom:2px;">
-                                                    @msg.SenderName • @msg.SenderRole
-                                                </div>
-                                                <div>@msg.Body</div>
-                                                @if (!string.IsNullOrWhiteSpace(msg.AttachmentUrl))
+                                <div id="cloud-admin-chat-scroll" class="apple-chat-scroll-area">
+                                    @if (RoomMessages.Count == 0)
+                                    {
+                                        <div style="margin:auto; color:var(--text-muted); font-size:13px;">ابدأ المحادثة بأول رسالة أو صورة أو تسجيل صوتي الآن...</div>
+                                    }
+                                    @foreach (var msg in RoomMessages)
+                                    {
+                                        var m = msg;
+                                        var isMine = m.SenderId == CloudSvc.AuthenticatedUserId;
+                                        var hasAtt = !string.IsNullOrWhiteSpace(m.AttachmentUrl);
+                                        var signedAttUrl = hasAtt ? GetCachedSignedUrl(m.AttachmentUrl) : null;
+                                        var isAudio = hasAtt && IsAudioAttachment(m.AttachmentName, m.AttachmentUrl);
+                                        var isImg = hasAtt && !isAudio && IsImageAttachment(m.AttachmentName, m.AttachmentUrl);
+
+                                        <div @key="m.Id" class="apple-chat-bubble @(isMine ? "mine" : "theirs")" style="max-width: 72%;">
+                                            <div style="font-size:11px; font-weight:700; opacity:0.85; margin-bottom:3px;">
+                                                @m.SenderName • @(m.SenderRole == "admin" ? "الإدارة" : m.SenderRole == "client" ? "عميل" : "فريق")
+                                            </div>
+                                            @if (!string.IsNullOrWhiteSpace(m.Body))
+                                            {
+                                                <div style="white-space: pre-wrap; word-break: break-word;">@m.Body</div>
+                                            }
+                                            @if (hasAtt)
+                                            {
+                                                @if (isAudio)
+                                                {
+                                                    @if (!string.IsNullOrWhiteSpace(signedAttUrl))
+                                                    {
+                                                        <audio controls preload="metadata" src="@signedAttUrl" class="chat-inline-audio"></audio>
+                                                    }
+                                                    else
+                                                    {
+                                                        <button type="button" class="btn-apple-secondary btn-xs" style="margin-top:6px;" @onclick="@(() => RefreshSingleAttachmentUrlAsync(m.AttachmentUrl))">
+                                                            🎙️ تحميل التسجيل الصوتي للتشغيل هنا
+                                                        </button>
+                                                    }
+                                                }
+                                                else if (isImg)
+                                                {
+                                                    @if (!string.IsNullOrWhiteSpace(signedAttUrl))
+                                                    {
+                                                        <div class="chat-inline-img-wrap" @onclick="@(() => OpenImageLightbox(signedAttUrl, m.AttachmentName))">
+                                                            <img src="@signedAttUrl" alt="@m.AttachmentName" class="chat-inline-img" loading="lazy" />
+                                                        </div>
+                                                    }
+                                                    else
+                                                    {
+                                                        <button type="button" class="btn-apple-secondary btn-xs" style="margin-top:6px;" @onclick="@(() => RefreshSingleAttachmentUrlAsync(m.AttachmentUrl))">
+                                                            🖼️ تحميل معاينة الصورة هنا
+                                                        </button>
+                                                    }
+                                                }
+                                                else
                                                 {
                                                     <div style="margin-top:6px;">
                                                         <button type="button"
                                                                 class="btn-apple-secondary btn-xs"
                                                                 style="background: @(isMine ? "rgba(255,255,255,0.22)" : "rgba(0,113,227,0.08)"); color: @(isMine ? "#FFFFFF" : "var(--primary-blue)"); border-color: @(isMine ? "rgba(255,255,255,0.35)" : "var(--primary-blue-border)");"
-                                                                @onclick="@(() => OpenMessageAttachment(msg.AttachmentUrl))">
-                                                            📎 @(string.IsNullOrWhiteSpace(msg.AttachmentName) ? "فتح المرفق" : msg.AttachmentName)
+                                                                @onclick="@(() => OpenMessageAttachment(m.AttachmentUrl))">
+                                                            📎 @(string.IsNullOrWhiteSpace(m.AttachmentName) ? "فتح المرفق" : m.AttachmentName)
                                                         </button>
                                                     </div>
                                                 }
-                                                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:4px;">
-                                                    <span class="font-mono dir-ltr" style="font-size:10px; opacity:0.7;">@msg.CreatedAt.ToLocalTime().ToString("HH:mm")</span>
-                                                    <button type="button" class="btn-apple-secondary btn-xs" style="padding:2px 7px; font-size:10px;" @onclick="@(() => TogglePinChatMsg(msg))">
-                                                        @(msg.IsPinned ? "📌 مثبتة" : "تثبيت")
-                                                    </button>
-                                                </div>
+                                            }
+                                            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
+                                                <span class="font-mono dir-ltr" style="font-size:10px; opacity:0.75;">@m.CreatedAt.ToLocalTime().ToString("HH:mm")</span>
+                                                <button type="button" class="btn-apple-secondary btn-xs" style="padding:2px 8px; font-size:10px; background: @(isMine ? "rgba(255,255,255,0.2)" : ""); color: @(isMine ? "#FFFFFF" : ""); border-color: @(isMine ? "rgba(255,255,255,0.3)" : "");" @onclick="@(() => TogglePinChatMsg(m))">
+                                                    @(m.IsPinned ? "📌 مثبتة" : "تثبيت")
+                                                </button>
                                             </div>
-                                        }
-                                    </div>
+                                        </div>
+                                    }
+                                </div>
 
-                                    <div style="display:flex; gap:8px;">
-                                        <input class="apple-text-input" style="flex:1;" @bind="ChatReplyDraft" @bind:event="oninput" @onkeydown="HandleChatKeyDown" placeholder="اكتب رسالتك الفورية واضغط Enter..." />
-                                        <button type="button" class="btn-apple-primary" disabled="@(IsBusy || string.IsNullOrWhiteSpace(ChatReplyDraft))" @onclick="SendQuickReply">إرسال</button>
-                                    </div>
-                                }
-                            </div>
+                                <div class="apple-chat-composer-bar">
+                                    <label class="chat-tool-btn" title="إرفاق صورة أو ملف (حتى 15 ميجابايت)">
+                                        <InputFile OnChange="HandleChatFileUpload" style="display:none;" disabled="@(IsBusy || IsUploadingAttachment)" />
+                                        <span>@(IsUploadingAttachment ? "⏳" : "📎")</span>
+                                    </label>
+                                    @if (IsRecordingVoice)
+                                    {
+                                        <button type="button" class="chat-tool-btn recording" title="إيقاف وإرسال التسجيل الصوتي" @onclick="StopAndSendVoiceNote">⏹</button>
+                                        <button type="button" class="chat-tool-btn" title="إلغاء التسجيل" @onclick="CancelVoiceNote">✕</button>
+                                        <span style="font-size:12px; font-weight:700; color:#DC2626; flex:1;">🎙️ جاري تسجيل رسالة صوتية... اضغط ⏹ للإرسال الفوري</span>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="chat-tool-btn" title="تسجيل رسالة صوتية فورية" disabled="@(IsBusy || IsUploadingAttachment)" @onclick="StartVoiceNote">🎙️</button>
+                                        <input class="apple-text-input" style="flex:1; min-height: 38px;" @bind="ChatReplyDraft" @bind:event="oninput" @onkeydown="HandleChatKeyDown" placeholder="اكتب رسالتك الفورية واضغط Enter..." />
+                                        <button type="button" class="btn-apple-primary" style="min-height: 38px; padding: 0 18px;" disabled="@(IsBusy || IsUploadingAttachment || string.IsNullOrWhiteSpace(ChatReplyDraft))" @onclick="SendQuickReply">إرسال</button>
+                                    }
+                                </div>
+                            }
                         </div>
                     </div>
                     break;
@@ -875,7 +933,31 @@
     </div>
 }
 
+@if (!string.IsNullOrWhiteSpace(LightboxImageUrl))
+{
+    <div class="chat-lightbox-overlay" @onclick="CloseImageLightbox">
+        <img src="@LightboxImageUrl" alt="@LightboxImageName" class="chat-lightbox-img" @onclick:stopPropagation="true" />
+        <div style="display:flex; align-items:center; gap:10px;" @onclick:stopPropagation="true">
+            <span style="color:#E2E8F0; font-size:12.5px; font-weight:600;">@LightboxImageName</span>
+            <a href="@LightboxImageUrl" target="_blank" rel="noopener noreferrer" download="@LightboxImageName" class="btn btn-secondary btn-sm">تحميل الصورة</a>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="CloseImageLightbox">إغلاق ✕</button>
+        </div>
+    </div>
+}
+
 @code {
+    private sealed class ChatVoiceResult
+    {
+        public string Base64 { get; set; } = string.Empty;
+        public string ContentType { get; set; } = "audio/webm";
+    }
+
+    private readonly Dictionary<string, (string Url, DateTime ExpiresUtc)> SignedUrlCache = new(StringComparer.Ordinal);
+    private string LightboxImageUrl = "";
+    private string LightboxImageName = "";
+    private bool IsUploadingAttachment = false;
+    private bool IsRecordingVoice = false;
+
     private string ActiveSection = "setup";
     private string PortalUrlInput = "";
     private string AdminEmailInput = "";
@@ -1070,12 +1152,208 @@
         if (Guid.TryParse(SelectedRoomId, out var rid))
         {
             RoomMessages = await CloudSvc.GetRoomMessagesAsync(rid);
+            await EnsureSignedUrlsForMessagesAsync(RoomMessages);
         }
         else if (CloudRooms.Count > 0)
         {
             SelectedRoomId = CloudRooms[0].Id.ToString();
             RoomMessages = await CloudSvc.GetRoomMessagesAsync(CloudRooms[0].Id);
+            await EnsureSignedUrlsForMessagesAsync(RoomMessages);
         }
+    }
+
+    private static bool IsAudioAttachment(string? name, string? path)
+    {
+        var check = $"{name} {path}".ToLowerInvariant();
+        return check.Contains(".webm") || check.Contains(".ogg") || check.Contains(".mp3") ||
+               check.Contains(".m4a") || check.Contains(".wav") || check.Contains(".aac") ||
+               check.Contains(".opus") || check.Contains("voice_");
+    }
+
+    private static bool IsImageAttachment(string? name, string? path)
+    {
+        var check = $"{name} {path}".ToLowerInvariant();
+        return check.Contains(".png") || check.Contains(".jpg") || check.Contains(".jpeg") ||
+               check.Contains(".webp") || check.Contains(".gif") || check.Contains(".bmp");
+    }
+
+    private string? GetCachedSignedUrl(string? storagePath)
+    {
+        if (string.IsNullOrWhiteSpace(storagePath)) return null;
+        if (SignedUrlCache.TryGetValue(storagePath, out var entry) && entry.ExpiresUtc > DateTime.UtcNow.AddSeconds(15))
+        {
+            return entry.Url;
+        }
+        return null;
+    }
+
+    private async Task EnsureSignedUrlsForMessagesAsync(List<CloudChatMessageDto> messages)
+    {
+        var needed = messages
+            .Select(m => m.AttachmentUrl)
+            .Where(u => !string.IsNullOrWhiteSpace(u) && GetCachedSignedUrl(u) == null)
+            .Distinct(StringComparer.Ordinal)
+            .Take(25)
+            .ToList();
+
+        if (needed.Count == 0) return;
+
+        var tasks = needed.Select(async path =>
+        {
+            var signed = await CloudSvc.GetSignedAttachmentUrlAsync(path);
+            if (!string.IsNullOrWhiteSpace(signed))
+            {
+                SignedUrlCache[path!] = (signed, DateTime.UtcNow.AddSeconds(150));
+            }
+        });
+        await Task.WhenAll(tasks);
+    }
+
+    private async Task RefreshSingleAttachmentUrlAsync(string? storagePath)
+    {
+        if (string.IsNullOrWhiteSpace(storagePath)) return;
+        var signed = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
+        if (!string.IsNullOrWhiteSpace(signed))
+        {
+            SignedUrlCache[storagePath] = (signed, DateTime.UtcNow.AddSeconds(150));
+            StateHasChanged();
+        }
+        else
+        {
+            State.ShowNotification("تعذر تحميل المرفق حالياً.", "warning");
+        }
+    }
+
+    private void OpenImageLightbox(string url, string? name)
+    {
+        LightboxImageUrl = url;
+        LightboxImageName = string.IsNullOrWhiteSpace(name) ? "صورة مرفقة" : name;
+    }
+
+    private void CloseImageLightbox()
+    {
+        LightboxImageUrl = "";
+        LightboxImageName = "";
+    }
+
+    private async Task HandleChatFileUpload(InputFileChangeEventArgs e)
+    {
+        if (IsUploadingAttachment || !Guid.TryParse(SelectedRoomId, out var rid)) return;
+        var file = e.File;
+        if (file == null) return;
+        if (file.Size > 15 * 1024 * 1024)
+        {
+            State.ShowNotification("الحد الأقصى لحجم الملف هو 15 ميجابايت.", "warning");
+            return;
+        }
+
+        IsUploadingAttachment = true;
+        StateHasChanged();
+        try
+        {
+            using var stream = file.OpenReadStream(15 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var up = await CloudSvc.UploadChatAttachmentAsync(rid, file.Name, ms.ToArray(), file.ContentType);
+            if (!up.Ok)
+            {
+                State.ShowNotification(up.Error, "warning");
+                return;
+            }
+            var body = string.IsNullOrWhiteSpace(ChatReplyDraft)
+                ? (IsImageAttachment(file.Name, up.StoragePath) ? "📷 صورة مرفقة" : $"📎 {file.Name}")
+                : ChatReplyDraft.Trim();
+            var sendRes = await CloudSvc.SendAdminMessageAsync(rid, body, State.AdminGreetingName, file.Name, up.StoragePath);
+            if (sendRes.Success)
+            {
+                ChatReplyDraft = "";
+                await LoadSelectedRoomMessages();
+            }
+            else
+            {
+                State.ShowNotification(sendRes.Message, "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            State.ShowNotification($"تعذر إرسال الملف: {ex.Message}", "warning");
+        }
+        finally
+        {
+            IsUploadingAttachment = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task StartVoiceNote()
+    {
+        if (IsRecordingVoice || IsUploadingAttachment || !Guid.TryParse(SelectedRoomId, out _)) return;
+        try
+        {
+            var started = await JS.InvokeAsync<bool>("agencyChatMedia.startVoiceRecording");
+            if (!started)
+            {
+                State.ShowNotification("تعذر الوصول للميكروفون — تأكد من تفعيل إذن الميكروفون في النظام.", "warning");
+                return;
+            }
+            IsRecordingVoice = true;
+            StateHasChanged();
+        }
+        catch
+        {
+            State.ShowNotification("تعذر بدء التسجيل الصوتي.", "warning");
+        }
+    }
+
+    private async Task StopAndSendVoiceNote()
+    {
+        if (!IsRecordingVoice || !Guid.TryParse(SelectedRoomId, out var rid)) return;
+        IsRecordingVoice = false;
+        IsUploadingAttachment = true;
+        StateHasChanged();
+        try
+        {
+            var audio = await JS.InvokeAsync<ChatVoiceResult?>("agencyChatMedia.stopVoiceRecording");
+            if (audio == null || string.IsNullOrWhiteSpace(audio.Base64))
+            {
+                State.ShowNotification("التسجيل الصوتي فارغ.", "warning");
+                return;
+            }
+            var bytes = Convert.FromBase64String(audio.Base64);
+            var ext = audio.ContentType.Contains("ogg") ? "ogg" : audio.ContentType.Contains("mp4") ? "m4a" : "webm";
+            var fname = $"voice_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.{ext}";
+            var up = await CloudSvc.UploadChatAttachmentAsync(rid, fname, bytes, audio.ContentType);
+            if (!up.Ok)
+            {
+                State.ShowNotification(up.Error, "warning");
+                return;
+            }
+            var sendRes = await CloudSvc.SendAdminMessageAsync(rid, "🎙️ رسالة صوتية", State.AdminGreetingName, fname, up.StoragePath);
+            if (sendRes.Success)
+            {
+                await LoadSelectedRoomMessages();
+            }
+            else
+            {
+                State.ShowNotification(sendRes.Message, "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            State.ShowNotification($"تعذر إرسال التسجيل الصوتي: {ex.Message}", "warning");
+        }
+        finally
+        {
+            IsUploadingAttachment = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CancelVoiceNote()
+    {
+        IsRecordingVoice = false;
+        try { await JS.InvokeVoidAsync("agencyChatMedia.cancelVoiceRecording"); } catch { }
+        StateHasChanged();
     }
 
     private async Task OpenMessagingSection()
@@ -1125,6 +1403,11 @@
     public void Dispose()
     {
         _disposed = true;
+        if (IsRecordingVoice)
+        {
+            IsRecordingVoice = false;
+            _ = JS.InvokeVoidAsync("agencyChatMedia.cancelVoiceRecording");
+        }
         CloudSvc.OnCloudStateChanged -= HandleCloudStateChanged;
         _livePollCts?.Cancel();
         _livePollCts?.Dispose();
@@ -1597,6 +1880,7 @@
         if (Guid.TryParse(SelectedRoomId, out var rid))
         {
             RoomMessages = await CloudSvc.GetRoomMessagesAsync(rid);
+            await EnsureSignedUrlsForMessagesAsync(RoomMessages);
             await ScrollChatToBottomAsync();
         }
     }

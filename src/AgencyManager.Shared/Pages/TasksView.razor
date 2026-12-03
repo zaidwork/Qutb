@@ -1861,29 +1861,15 @@
         IsBusy = true;
         try
         {
-            var freshRoster = await Db.TeamMembers.AsNoTracking().ToListAsync();
-            var guard = AgencyOperationsHelper.EvaluateTeamMemberProtection(
-                freshRoster,
-                member,
-                TeamMemberMutationKind.Delete,
-                State.CurrentUser?.Id);
-            if (!guard.Allowed)
+            var res = AgencyOperationsHelper.DeleteTeamMemberSafely(Db, member, currentUserId: State.CurrentUser?.Id);
+            if (!res.Ok)
             {
-                State.ShowNotification(guard.Reason, "warning");
+                State.ShowNotification(res.Message, "warning");
                 return;
             }
-
-            var hasTasks = await Db.TaskItems.AnyAsync(t => t.AssignedToUserId == member.Id);
-            var hasExpenses = await Db.CompanyExpenses.AnyAsync(e => e.TeamMemberId == member.Id);
-            if (hasTasks || hasExpenses)
-            {
-                State.ShowNotification("لا يمكن حذف عضو لديه مهام أو سلف مالية مسجلة؛ استخدم زر التعطيل للحفاظ على السجل التاريخي.", "warning");
-                return;
-            }
-            Db.TeamMembers.Remove(member);
             await Db.SaveChangesAsync();
             await LoadTasksAsync();
-            State.ShowNotification($"تم حذف سجل الكادر {member.FullName}");
+            State.ShowNotification(res.Message);
         }
         finally { IsBusy = false; }
     }

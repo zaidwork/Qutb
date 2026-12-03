@@ -15,6 +15,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgencyManager.Infrastructure.Services;
 
+public sealed class PendingCloudDelete
+{
+    public string TableName { get; set; } = string.Empty;
+    public Guid RowId { get; set; }
+    public DateTime DeletedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class CloudPortalConfig
 {
     public string SupabaseUrl { get; set; } = "https://biosuurgfweocfqzrecg.supabase.co";
@@ -29,6 +36,7 @@ public sealed class CloudPortalConfig
     public DateTime? LastSyncedAtUtc { get; set; }
     public DateTime? LastChatReadUtc { get; set; }
     public Dictionary<string, string> TablePayloadHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<PendingCloudDelete> PendingCloudDeletes { get; set; } = new();
 }
 
 public sealed record CloudAuthResult(bool Success, string Message, string? UserId = null, string? Email = null);
@@ -189,12 +197,14 @@ public class SupabaseCloudService : IDisposable
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
         Config = LoadConfig();
         RestoreInMemoryFromConfig();
+        AppDbContext.OnSyncableLocalEntitiesDeleted += EnqueuePendingCloudDeletes;
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
+        AppDbContext.OnSyncableLocalEntitiesDeleted -= EnqueuePendingCloudDeletes;
         if (_ownsHttp) _http.Dispose();
         _authLock.Dispose();
         _syncLock.Dispose();
@@ -1002,11 +1012,127 @@ public class SupabaseCloudService : IDisposable
 
     private static readonly HashSet<string> DeletableCloudTables = new(StringComparer.OrdinalIgnoreCase)
     {
+        "clients",
+        "team_members",
+        "contracts",
+        "contract_items",
+        "task_items",
+        "payment_records",
+        "bank_checks",
+        "company_expenses",
+        "subscription_items",
+        "lead_proposals",
         "zaid_memories",
         "zaid_chat_messages",
         "agency_custom_extensions",
         "entity_custom_values"
     };
+
+    private static readonly Dictionary<string, int> CloudDeleteOrderPriority = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["payment_records"] = 1,
+        ["bank_checks"] = 2,
+        ["task_items"] = 3,
+        ["contract_items"] = 4,
+        ["contracts"] = 5,
+        ["company_expenses"] = 6,
+        ["subscription_items"] = 7,
+        ["lead_proposals"] = 8,
+        ["entity_custom_values"] = 9,
+        ["agency_custom_extensions"] = 10,
+        ["zaid_chat_messages"] = 11,
+        ["zaid_memories"] = 12,
+        ["team_members"] = 20,
+        ["clients"] = 21
+    };
+
+    public void EnqueuePendingCloudDeletes(IReadOnlyList<(string TableName, Guid Id)> items)
+    {
+        if (items == null || items.Count == 0 || _disposed) return;
+        lock (_configFileLock)
+        {
+            Config.PendingCloudDeletes ??= new List<PendingCloudDelete>();
+            bool added = false;
+            foreach (var (tbl, id) in items)
+            {
+                if (id == Guid.Empty || !DeletableCloudTables.Contains(tbl)) continue;
+                if (!Config.PendingCloudDeletes.Any(p => p.RowId == id && string.Equals(p.TableName, tbl, StringComparison.OrdinalIgnoreCase)))
+                {
+                    Config.PendingCloudDeletes.Add(new PendingCloudDelete
+                    {
+                        TableName = tbl,
+                        RowId = id,
+                        DeletedAtUtc = DateTime.UtcNow
+                    });
+                    added = true;
+                }
+            }
+            if (added)
+            {
+                SaveConfig(Config);
+            }
+        }
+    }
+
+    private HashSet<string> GetPendingDeleteKeySet()
+    {
+        lock (_configFileLock)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (Config.PendingCloudDeletes != null)
+            {
+                foreach (var p in Config.PendingCloudDeletes)
+                {
+                    set.Add($"{p.TableName}:{p.RowId:D}");
+                }
+            }
+            return set;
+        }
+    }
+
+    private async Task<int> FlushPendingCloudDeletesAsync(bool includeParentEntities)
+    {
+        List<PendingCloudDelete> snapshot;
+        lock (_configFileLock)
+        {
+            if (Config.PendingCloudDeletes == null || Config.PendingCloudDeletes.Count == 0) return 0;
+            snapshot = Config.PendingCloudDeletes
+                .Where(p => includeParentEntities || (!string.Equals(p.TableName, "team_members", StringComparison.OrdinalIgnoreCase) &&
+                                                      !string.Equals(p.TableName, "clients", StringComparison.OrdinalIgnoreCase)))
+                .OrderBy(p => CloudDeleteOrderPriority.TryGetValue(p.TableName, out var prio) ? prio : 15)
+                .ToList();
+        }
+
+        if (snapshot.Count == 0) return 0;
+        int deletedCount = 0;
+        var succeeded = new List<PendingCloudDelete>();
+        foreach (var item in snapshot)
+        {
+            if (await TryDeleteCloudRowAsync(item.TableName, item.RowId))
+            {
+                succeeded.Add(item);
+                deletedCount++;
+            }
+        }
+
+        if (succeeded.Count > 0)
+        {
+            lock (_configFileLock)
+            {
+                if (Config.PendingCloudDeletes != null)
+                {
+                    foreach (var done in succeeded)
+                    {
+                        Config.PendingCloudDeletes.RemoveAll(p =>
+                            p.RowId == done.RowId &&
+                            string.Equals(p.TableName, done.TableName, StringComparison.OrdinalIgnoreCase));
+                    }
+                    SaveConfig(Config);
+                }
+            }
+        }
+        return deletedCount;
+    }
 
     public async Task<bool> TryDeleteCloudRowAsync(string tableName, Guid id)
     {
@@ -1351,12 +1477,18 @@ public class SupabaseCloudService : IDisposable
             int pulled = 0;
             var lastSyncUtc = Config.LastSyncedAtUtc;
 
+            // 0. تنفيذ عمليات الحذف المحلية المعلقة على السحابة أولاً (الجداول الأبناء قبل السحب) لمنع عودة السجلات المحذوفة
+            pushed += await FlushPendingCloudDeletesAsync(includeParentEntities: false);
+            var pendingDeletes = GetPendingDeleteKeySet();
+            bool IsQueuedForDelete(string table, Guid rowId) => pendingDeletes.Contains($"{table}:{rowId:D}");
+
             // 1. سحب تحديثات العملاء وفريق العمل والعقود والمهام والمدفوعات والشيكات والمصاريف والفرص السحابية أولاً
             var cloudClients = await GetTableAsync<JsonElement>("clients?select=*");
             var localClientsMap = await db.Clients.ToDictionaryAsync(c => c.Id);
             foreach (var cc in cloudClients)
             {
                 if (!cc.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var cid)) continue;
+                if (IsQueuedForDelete("clients", cid)) continue;
                 var cloudFullName = GetStringSafe(cc, "full_name");
                 var cloudCompany = GetStringSafe(cc, "company_name");
                 var cloudPhone = GetStringSafe(cc, "phone");
@@ -1422,6 +1554,7 @@ public class SupabaseCloudService : IDisposable
             foreach (var cm in cloudMembers)
             {
                 if (!cm.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var mid)) continue;
+                if (IsQueuedForDelete("team_members", mid)) continue;
                 var cloudName = GetStringSafe(cm, "full_name").Trim();
                 var cloudUser = GetStringSafe(cm, "username").Trim();
                 var rawRole = GetIntSafe(cm, "role_type", (int)RoleType.Developer);
@@ -1493,6 +1626,7 @@ public class SupabaseCloudService : IDisposable
             foreach (var cctr in cloudContracts)
             {
                 if (!cctr.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var ctrId)) continue;
+                if (IsQueuedForDelete("contracts", ctrId)) continue;
                 if (!localContractsMap.TryGetValue(ctrId, out var lctr))
                 {
                     if (!cctr.TryGetProperty("client_id", out var clEl) || !Guid.TryParse(clEl.GetString(), out var clId) || !localClientsMap.ContainsKey(clId))
@@ -1568,9 +1702,12 @@ public class SupabaseCloudService : IDisposable
                     foreach (var ct in cloudTasks)
                     {
                         if (!ct.TryGetProperty("id", out var tidEl) || !Guid.TryParse(tidEl.GetString(), out var tid)) continue;
+                        if (IsQueuedForDelete("task_items", tid)) continue;
                         var rawTaskStatus = GetIntSafe(ct, "status", (int)TaskItemStatus.Pending);
                         var cloudStatus = Enum.IsDefined(typeof(TaskItemStatus), rawTaskStatus) ? (TaskItemStatus)rawTaskStatus : TaskItemStatus.Pending;
                         var cloudPct = Math.Clamp(GetIntSafe(ct, "progress_percentage", 0), 0, 100);
+                        var cloudTitle = GetStringSafe(ct, "title");
+                        var cloudDesc = GetStringSafe(ct, "description");
                         var cloudNotes = GetStringSafe(ct, "deliverable_link_or_notes");
                         var cloudRevs = Math.Max(0, GetIntSafe(ct, "current_revisions_count", 0));
                         var cloudActualHours = Math.Max(0m, GetDecimalSafe(ct, "actual_hours_spent", 0m));
@@ -1581,28 +1718,30 @@ public class SupabaseCloudService : IDisposable
                             ? cmpDt.ToLocalTime() : null;
                         var cloudTaskUpdatedUtc = ct.TryGetProperty("updated_at", out var tUpEl) && tUpEl.ValueKind == JsonValueKind.String && tUpEl.TryGetDateTime(out var tUpDt)
                             ? tUpDt.ToUniversalTime() : DateTime.MinValue;
+                        Guid? cloudAssignedId = ct.TryGetProperty("assigned_to_user_id", out var auUpEl) && Guid.TryParse(auUpEl.GetString(), out var parsedAssigned) && localMembersMap.ContainsKey(parsedAssigned)
+                            ? parsedAssigned : null;
+                        var rawPriorityVal = GetIntSafe(ct, "priority", (int)TaskPriority.Medium);
+                        var cloudPriority = Enum.IsDefined(typeof(TaskPriority), rawPriorityVal) ? (TaskPriority)rawPriorityVal : TaskPriority.Medium;
 
                         if (!localTasks.TryGetValue(tid, out var lt))
                         {
-                            if (!ct.TryGetProperty("assigned_to_user_id", out var auEl) || !Guid.TryParse(auEl.GetString(), out var assignedId) || !localMembersMap.ContainsKey(assignedId))
+                            if (!cloudAssignedId.HasValue)
                                 continue;
                             Guid? ctrId = ct.TryGetProperty("contract_id", out var cidEl) && cidEl.ValueKind == JsonValueKind.String && Guid.TryParse(cidEl.GetString(), out var parsedCtr) && localContractsMap.ContainsKey(parsedCtr)
                                 ? parsedCtr : null;
-                            var rawPriority = GetIntSafe(ct, "priority", (int)TaskPriority.Medium);
-                            var safePriority = Enum.IsDefined(typeof(TaskPriority), rawPriority) ? (TaskPriority)rawPriority : TaskPriority.Medium;
                             var addedTask = new TaskItem
                             {
                                 Id = tid,
-                                Title = GetStringSafe(ct, "title"),
-                                Description = GetStringSafe(ct, "description"),
+                                Title = cloudTitle,
+                                Description = cloudDesc,
                                 ContractId = ctrId,
-                                AssignedToUserId = assignedId,
+                                AssignedToUserId = cloudAssignedId.Value,
                                 Deadline = ct.TryGetProperty("deadline", out var dl) && dl.ValueKind == JsonValueKind.String && dl.TryGetDateTime(out var dldt) ? dldt.ToLocalTime() : DateTime.Now.AddDays(7),
                                 EstimatedHours = Math.Max(0m, GetDecimalSafe(ct, "estimated_hours", 4m)),
                                 ActualHoursSpent = cloudActualHours,
                                 ProgressPercentage = cloudPct,
                                 Status = cloudStatus,
-                                Priority = safePriority,
+                                Priority = cloudPriority,
                                 DeliverableLinkOrNotes = cloudNotes,
                                 IsTimerRunning = cloudTimerRunning,
                                 TimerStartedAt = cloudTimerStart,
@@ -1617,21 +1756,25 @@ public class SupabaseCloudService : IDisposable
                             continue;
                         }
 
-                        if (ShouldApplyCloudUpdate(lastSyncUtc, cloudTaskUpdatedUtc) &&
-                            (lt.Status != cloudStatus || lt.ProgressPercentage != cloudPct ||
-                             lt.DeliverableLinkOrNotes != cloudNotes || lt.CurrentRevisionsCount != cloudRevs ||
-                             lt.ActualHoursSpent != cloudActualHours || lt.IsTimerRunning != cloudTimerRunning ||
-                             lt.TimerStartedAt != cloudTimerStart))
+                        if (ShouldApplyCloudUpdate(lastSyncUtc, cloudTaskUpdatedUtc))
                         {
-                            lt.Status = cloudStatus;
-                            lt.ProgressPercentage = cloudPct;
-                            lt.DeliverableLinkOrNotes = cloudNotes;
-                            lt.CurrentRevisionsCount = cloudRevs;
-                            lt.ActualHoursSpent = cloudActualHours;
-                            lt.IsTimerRunning = cloudTimerRunning;
-                            lt.TimerStartedAt = cloudTimerStart;
-                            lt.CompletedAt = cloudStatus == TaskItemStatus.Completed ? (cloudCompletedAt ?? lt.CompletedAt ?? DateTime.Now) : null;
-                            pulled++;
+                            bool changed = false;
+                            if (!string.IsNullOrWhiteSpace(cloudTitle) && lt.Title != cloudTitle) { lt.Title = cloudTitle; changed = true; }
+                            if (lt.Description != cloudDesc) { lt.Description = cloudDesc; changed = true; }
+                            if (cloudAssignedId.HasValue && lt.AssignedToUserId != cloudAssignedId.Value) { lt.AssignedToUserId = cloudAssignedId.Value; changed = true; }
+                            if (lt.Priority != cloudPriority) { lt.Priority = cloudPriority; changed = true; }
+                            if (lt.Status != cloudStatus) { lt.Status = cloudStatus; changed = true; }
+                            if (lt.ProgressPercentage != cloudPct) { lt.ProgressPercentage = cloudPct; changed = true; }
+                            if (lt.DeliverableLinkOrNotes != cloudNotes) { lt.DeliverableLinkOrNotes = cloudNotes; changed = true; }
+                            if (lt.CurrentRevisionsCount != cloudRevs) { lt.CurrentRevisionsCount = cloudRevs; changed = true; }
+                            if (lt.ActualHoursSpent != cloudActualHours) { lt.ActualHoursSpent = cloudActualHours; changed = true; }
+                            if (lt.IsTimerRunning != cloudTimerRunning) { lt.IsTimerRunning = cloudTimerRunning; changed = true; }
+                            if (lt.TimerStartedAt != cloudTimerStart) { lt.TimerStartedAt = cloudTimerStart; changed = true; }
+                            if (changed)
+                            {
+                                lt.CompletedAt = cloudStatus == TaskItemStatus.Completed ? (cloudCompletedAt ?? lt.CompletedAt ?? DateTime.Now) : null;
+                                pulled++;
+                            }
                         }
                     }
                 }
@@ -1642,6 +1785,7 @@ public class SupabaseCloudService : IDisposable
             foreach (var cch in cloudChecks)
             {
                 if (!cch.TryGetProperty("id", out var chIdEl) || !Guid.TryParse(chIdEl.GetString(), out var chId)) continue;
+                if (IsQueuedForDelete("bank_checks", chId)) continue;
                 var rawChStatus = GetIntSafe(cch, "status", (int)CheckStatus.InVault);
                 var cStatus = Enum.IsDefined(typeof(CheckStatus), rawChStatus) ? (CheckStatus)rawChStatus : CheckStatus.InVault;
                 var cloudCheckUpdatedUtc = cch.TryGetProperty("updated_at", out var chUpEl) && chUpEl.ValueKind == JsonValueKind.String && chUpEl.TryGetDateTime(out var chUpDt)
@@ -1707,6 +1851,7 @@ public class SupabaseCloudService : IDisposable
             {
                 if (!cp.TryGetProperty("id", out var pidEl) || !Guid.TryParse(pidEl.GetString(), out var pid))
                     continue;
+                if (IsQueuedForDelete("payment_records", pid)) continue;
                 var cloudConfirmed = !cp.TryGetProperty("is_confirmed", out var ic) || ic.ValueKind != JsonValueKind.False;
                 var cloudPayUpdatedUtc = cp.TryGetProperty("updated_at", out var pUpEl) && pUpEl.ValueKind == JsonValueKind.String && pUpEl.TryGetDateTime(out var pUpDt)
                     ? pUpDt.ToUniversalTime() : DateTime.MinValue;
@@ -1757,6 +1902,7 @@ public class SupabaseCloudService : IDisposable
             foreach (var cld in cloudLeads)
             {
                 if (!cld.TryGetProperty("id", out var lidEl) || !Guid.TryParse(lidEl.GetString(), out var lid)) continue;
+                if (IsQueuedForDelete("lead_proposals", lid)) continue;
                 var cloudSt = cld.TryGetProperty("status", out var lsEl) ? lsEl.GetString() ?? "new" : "new";
                 if (!localLeadsMap.TryGetValue(lid, out var ll))
                 {
@@ -2526,6 +2672,9 @@ public class SupabaseCloudService : IDisposable
                 pushed += await TryUpsertOptionalTableIfChangedAsync("zaid_chat_messages", stableZaidMsgs, zaidMsgRows);
             }
 
+            // 5. تمرير المرحلة الثانية من الحذف السحابي (حذف team_members وclients بعد دفع المهام/العقود المنقولة بأمان)
+            pushed += await FlushPendingCloudDeletesAsync(includeParentEntities: true);
+
             Config.LastSyncedAtUtc = DateTime.UtcNow;
             SaveConfig(Config);
             var latestWm = await GetCloudSyncWatermarkAsync();
@@ -2722,9 +2871,56 @@ public class SupabaseCloudService : IDisposable
         return JsonSerializer.Deserialize<List<CloudChatMessageDto>>(await resp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
     }
 
-    public async Task<CloudActionResult> SendAdminMessageAsync(Guid roomId, string bodyText, string senderName)
+    private static readonly System.Text.RegularExpressions.Regex BlockedChatExtRegex =
+        new(@"\.(svg|svgz|html?|xhtml|mhtml|js|mjs|cjs|jsx|ts|tsx|php|phtml|asp|aspx|jsp|exe|msi|bat|cmd|ps1|vbs|vbe|scr|com|pif|hta|jar|dll|sh)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public async Task<(bool Ok, string StoragePath, string Error)> UploadChatAttachmentAsync(Guid roomId, string fileName, byte[] bytes, string contentType)
     {
-        if (!IsConnected || !AuthenticatedUserId.HasValue || string.IsNullOrWhiteSpace(_accessToken))
+        if (!await TryRestoreSessionAsync() || !IsConnected || string.IsNullOrWhiteSpace(_accessToken))
+            return (false, string.Empty, "سجل الدخول السحابي أولاً.");
+        if (bytes == null || bytes.Length == 0)
+            return (false, string.Empty, "الملف فارغ.");
+        if (bytes.Length > 15 * 1024 * 1024)
+            return (false, string.Empty, "الحد الأقصى لحجم المرفق هو 15 ميجابايت.");
+
+        var cleanBase = Path.GetFileName(fileName ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(cleanBase) || BlockedChatExtRegex.IsMatch(cleanBase))
+            return (false, string.Empty, "نوع الملف غير مسموح به لأسباب أمنية.");
+
+        var safeName = System.Text.RegularExpressions.Regex.Replace(cleanBase, @"[^a-zA-Z0-9._-]", "_").TrimStart('.');
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = $"file_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.bin";
+
+        var storagePath = $"chat/{roomId:D}/{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{safeName}";
+        if (!IsSafeStoragePath(storagePath))
+            return (false, string.Empty, "مسار الملف غير صالح.");
+
+        try
+        {
+            var escapedPath = string.Join('/', storagePath.Split('/').Select(Uri.EscapeDataString));
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/storage/v1/object/portal-files/{escapedPath}");
+            req.Headers.Add("apikey", Config.PublishableKey);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
+            req.Headers.Add("x-upsert", "true");
+            var content = new ByteArrayContent(bytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue(string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType);
+            req.Content = content;
+            using var resp = await _http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, string.Empty, $"تعذر رفع المرفق: {(int)resp.StatusCode}");
+            }
+            return (true, storagePath, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            return (false, string.Empty, $"تعذر رفع المرفق: {ex.Message}");
+        }
+    }
+
+    public async Task<CloudActionResult> SendAdminMessageAsync(Guid roomId, string bodyText, string senderName, string? attachmentName = null, string? attachmentUrl = null)
+    {
+        if (!await TryRestoreSessionAsync() || !IsConnected || !AuthenticatedUserId.HasValue || string.IsNullOrWhiteSpace(_accessToken))
             return new CloudActionResult(false, "سجل الدخول السحابي أولاً.");
 
         using var req = CreateRestRequest(HttpMethod.Post, "chat_messages", _accessToken);
@@ -2734,7 +2930,9 @@ public class SupabaseCloudService : IDisposable
             sender_id = AuthenticatedUserId.Value,
             sender_name = senderName,
             sender_role = "admin",
-            body = bodyText.Trim()
+            body = (bodyText ?? string.Empty).Trim(),
+            attachment_name = attachmentName ?? string.Empty,
+            attachment_url = attachmentUrl ?? string.Empty
         }), Encoding.UTF8, "application/json");
         using var resp = await _http.SendAsync(req);
         return resp.IsSuccessStatusCode

@@ -868,3 +868,92 @@ window.zaidMagic = {
         }
     }
 };
+
+window.agencyChatMedia = {
+    _recorder: null,
+    _stream: null,
+    _chunks: [],
+
+    startVoiceRecording: async function () {
+        try {
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+                return false;
+            }
+            this.cancelVoiceRecording();
+            var stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            var mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+                ? 'audio/webm;codecs=opus'
+                : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '');
+            var rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+            this._stream = stream;
+            this._recorder = rec;
+            this._chunks = [];
+            var self = this;
+            rec.ondataavailable = function (e) {
+                if (e.data && e.data.size > 0) self._chunks.push(e.data);
+            };
+            rec.start();
+            return true;
+        } catch (e) {
+            this.cancelVoiceRecording();
+            return false;
+        }
+    },
+
+    stopVoiceRecording: function () {
+        var self = this;
+        return new Promise(function (resolve) {
+            if (!self._recorder) {
+                resolve(null);
+                return;
+            }
+            var rec = self._recorder;
+            var stream = self._stream;
+            rec.onstop = function () {
+                try {
+                    if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+                    var mime = rec.mimeType || 'audio/webm';
+                    var blob = new Blob(self._chunks, { type: mime });
+                    self._recorder = null;
+                    self._stream = null;
+                    self._chunks = [];
+                    if (!blob || blob.size === 0) {
+                        resolve(null);
+                        return;
+                    }
+                    var reader = new FileReader();
+                    reader.onloadend = function () {
+                        var dataUrl = String(reader.result || '');
+                        var comma = dataUrl.indexOf(',');
+                        resolve({
+                            base64: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl,
+                            contentType: mime.split(';')[0] || 'audio/webm'
+                        });
+                    };
+                    reader.onerror = function () { resolve(null); };
+                    reader.readAsDataURL(blob);
+                } catch (e) {
+                    resolve(null);
+                }
+            };
+            try { rec.stop(); } catch (e) { resolve(null); }
+        });
+    },
+
+    cancelVoiceRecording: function () {
+        try {
+            if (this._recorder && this._recorder.state !== 'inactive') {
+                this._recorder.onstop = null;
+                this._recorder.stop();
+            }
+        } catch (e) { }
+        try {
+            if (this._stream) {
+                this._stream.getTracks().forEach(function (t) { t.stop(); });
+            }
+        } catch (e) { }
+        this._recorder = null;
+        this._stream = null;
+        this._chunks = [];
+    }
+};
