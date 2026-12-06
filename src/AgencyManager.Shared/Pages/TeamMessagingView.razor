@@ -1,0 +1,572 @@
+@using System.Collections.Concurrent
+@inject AppState State
+@inject SupabaseCloudService CloudSvc
+@inject IJSRuntime JS
+@implements IDisposable
+
+<div class="team-chat-page">
+    <header class="section-header" style="margin-bottom: 12px;">
+        <div class="section-title-row" style="justify-content: space-between; width: 100%; flex-wrap: wrap;">
+            <div style="display:flex; align-items:center; gap:12px;">
+                <div class="apple-icon-squircle icon-purple large">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
+                </div>
+                <div>
+                    <h2 style="margin:0;">المراسلة الفورية والتواصل مع الإدارة والفريق</h2>
+                    <p style="margin:2px 0 0 0;">محادثاتك المباشرة وجروبات الفريق الموحّدة — صور، ملفات، وتسجيلات صوتية مباشرة</p>
+                </div>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+                @if (CloudSvc.IsConnected)
+                {
+                    <span class="badge badge-green">
+                        <span class="live-dot-green" style="width:6px; height:6px; box-shadow:none;"></span>
+                        <span>متصل: @CloudSvc.AuthenticatedEmail</span>
+                    </span>
+                }
+                <button type="button" class="btn-apple-secondary" disabled="@(!CloudSvc.IsConnected || IsLoading)" @onclick="RefreshRoomsAndMessagesAsync">تحديث</button>
+            </div>
+        </div>
+    </header>
+
+    @if (!CloudSvc.IsConnected)
+    {
+        <div class="apple-alert-info">
+            <div>
+                <strong>الاتصال السحابي غير نشط:</strong>
+                @(State.IsAdmin
+                    ? "افتح «إدارة البوابة والحسابات» للاتصال بحساب الأدمن السحابي."
+                    : "اقفل النظام وسجّل الدخول بحسابك السحابي الموحّد لتفعيل المراسلة الفورية مع الإدارة والفريق.")
+            </div>
+            @if (State.IsAdmin)
+            {
+                <button type="button" class="btn-apple-primary" style="padding: 6px 14px; font-size: 12px;" @onclick="@(() => State.SetTab("CloudAdmin"))">إدارة البوابة</button>
+            }
+        </div>
+    }
+
+    <div class="apple-chat-split" style="height: calc(100vh - 185px);">
+        <div class="apple-chat-rooms-pane">
+            <input class="apple-text-input" placeholder="بحث في المحادثات..." @bind="RoomSearch" @bind:event="oninput" />
+            <div class="apple-chat-rooms-list">
+                @if (FilteredRooms.Count == 0)
+                {
+                    <div style="padding: 20px; text-align:center; color:var(--text-muted); font-size:12.5px;">
+                        @(CloudSvc.IsConnected ? "لا توجد محادثات مطابقة بعد." : "ستظهر قنوات التواصل فور الاتصال السحابي.")
+                    </div>
+                }
+                @foreach (var r in FilteredRooms)
+                {
+                    var room = r;
+                    var isSel = SelectedRoomId == room.Id.ToString();
+                    <button type="button" @key="room.Id" class="apple-room-item @(isSel ? "active" : "")" @onclick="@(() => SelectRoomAsync(room.Id))">
+                        <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:8px;">
+                            <strong style="font-size: 13.5px; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">@room.Title</strong>
+                            <span class="badge @(room.RoomType == "team_group" ? "badge-blue" : room.RoomType == "client_admin" ? "badge-green" : "badge-yellow")" style="font-size:10px; flex-shrink:0;">
+                                @(room.RoomType == "team_group" ? "جروب" : room.RoomType == "client_admin" ? "عميل" : "مباشر")
+                            </span>
+                        </div>
+                        <span class="font-mono dir-ltr" style="font-size:10.5px; color:var(--text-muted);">@room.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm")</span>
+                    </button>
+                }
+            </div>
+        </div>
+
+        <div class="apple-chat-thread-pane">
+            @if (ActiveRoom == null)
+            {
+                <div style="margin:auto; text-align:center; color:var(--text-muted); padding:48px;">
+                    اختر محادثة أو جروب فريق من القائمة لعرض الرسائل والرد المباشر.
+                </div>
+            }
+            else
+            {
+                <div class="apple-chat-thread-header">
+                    <div>
+                        <strong style="font-size: 15.5px; color: var(--text-primary);">@ActiveRoom.Title</strong>
+                        <div style="font-size: 11.5px; color: var(--text-muted);">
+                            @(ActiveRoom.RoomType == "team_group" ? "جروب عمل داخلي" : ActiveRoom.RoomType == "client_admin" ? "محادثة العميل" : "رسالة مباشرة مع الإدارة")
+                            • @Messages.Count رسالة
+                        </div>
+                    </div>
+                </div>
+
+                <div id="team-desktop-chat-scroll" class="apple-chat-scroll-area">
+                    @if (Messages.Count == 0)
+                    {
+                        <div style="margin:auto; color:var(--text-muted); font-size:13px;">ابدأ المحادثة برسالة أو صورة أو تسجيل صوتي الآن...</div>
+                    }
+                    @foreach (var msg in Messages)
+                    {
+                        var m = msg;
+                        var isMine = m.SenderId == CloudSvc.AuthenticatedUserId;
+                        var hasAtt = !string.IsNullOrWhiteSpace(m.AttachmentUrl);
+                        var signedAttUrl = hasAtt ? GetCachedSignedUrl(m.AttachmentUrl) : null;
+                        var isAudio = hasAtt && IsAudioAttachment(m.AttachmentName, m.AttachmentUrl);
+                        var isImg = hasAtt && !isAudio && IsImageAttachment(m.AttachmentName, m.AttachmentUrl);
+
+                        <div @key="m.Id" class="apple-chat-bubble @(isMine ? "mine" : "theirs")" style="max-width: 72%;">
+                            <div style="font-size:11px; font-weight:700; opacity:0.85; margin-bottom:3px;">
+                                @m.SenderName • @(m.SenderRole == "admin" ? "الإدارة" : m.SenderRole == "client" ? "عميل" : "فريق")
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(m.Body))
+                            {
+                                <div style="white-space: pre-wrap; word-break: break-word;">@m.Body</div>
+                            }
+                            @if (hasAtt)
+                            {
+                                @if (isAudio)
+                                {
+                                    @if (!string.IsNullOrWhiteSpace(signedAttUrl))
+                                    {
+                                        <audio controls preload="metadata" src="@signedAttUrl" class="chat-inline-audio"></audio>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn-apple-secondary btn-xs" style="margin-top:6px;" @onclick="@(() => RefreshSingleAttachmentUrlAsync(m.AttachmentUrl))">
+                                            🎙️ تحميل التسجيل الصوتي هنا
+                                        </button>
+                                    }
+                                }
+                                else if (isImg)
+                                {
+                                    @if (!string.IsNullOrWhiteSpace(signedAttUrl))
+                                    {
+                                        <div class="chat-inline-img-wrap" @onclick="@(() => OpenImageLightbox(signedAttUrl, m.AttachmentName))">
+                                            <img src="@signedAttUrl" alt="@m.AttachmentName" class="chat-inline-img" loading="lazy" />
+                                        </div>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="btn-apple-secondary btn-xs" style="margin-top:6px;" @onclick="@(() => RefreshSingleAttachmentUrlAsync(m.AttachmentUrl))">
+                                            🖼️ تحميل معاينة الصورة هنا
+                                        </button>
+                                    }
+                                }
+                                else
+                                {
+                                    <div style="margin-top:6px;">
+                                        <button type="button"
+                                                class="btn-apple-secondary btn-xs"
+                                                style="background: @(isMine ? "rgba(255,255,255,0.22)" : "rgba(0,113,227,0.08)"); color: @(isMine ? "#FFFFFF" : "var(--primary-blue)"); border-color: @(isMine ? "rgba(255,255,255,0.35)" : "var(--primary-blue-border)");"
+                                                @onclick="@(() => OpenMessageAttachmentAsync(m.AttachmentUrl))">
+                                            📎 @(string.IsNullOrWhiteSpace(m.AttachmentName) ? "فتح المرفق" : m.AttachmentName)
+                                        </button>
+                                    </div>
+                                }
+                            }
+                            <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:6px;">
+                                <span class="font-mono dir-ltr" style="font-size:10px; opacity:0.75;">@m.CreatedAt.ToLocalTime().ToString("HH:mm")</span>
+                                @if (m.IsPinned)
+                                {
+                                    <span style="font-size:10px; opacity:0.85;">📌 مثبتة</span>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+
+                <div class="apple-chat-composer-bar">
+                    <label class="chat-tool-btn" title="إرفاق صورة أو ملف (حتى 15 ميجابايت)">
+                        <InputFile OnChange="HandleFileUploadAsync" style="display:none;" disabled="@(IsBusy || IsUploading)" />
+                        <span>@(IsUploading ? "⏳" : "📎")</span>
+                    </label>
+                    @if (IsRecordingVoice)
+                    {
+                        <button type="button" class="chat-tool-btn recording" title="إيقاف وإرسال التسجيل الصوتي" @onclick="StopAndSendVoiceNoteAsync">⏹</button>
+                        <button type="button" class="chat-tool-btn" title="إلغاء التسجيل" @onclick="CancelVoiceNoteAsync">✕</button>
+                        <span style="font-size:12px; font-weight:700; color:#DC2626; flex:1;">🎙️ جاري تسجيل رسالة صوتية... اضغط ⏹ للإرسال الفوري</span>
+                    }
+                    else
+                    {
+                        <button type="button" class="chat-tool-btn" title="تسجيل رسالة صوتية فورية" disabled="@(IsBusy || IsUploading)" @onclick="StartVoiceNoteAsync">🎙️</button>
+                        <input class="apple-text-input" style="flex:1; min-height: 38px;" @bind="DraftText" @bind:event="oninput" @onkeydown="HandleKeyDownAsync" placeholder="اكتب رسالتك الفورية واضغط Enter..." />
+                        <button type="button" class="btn-apple-primary" style="min-height: 38px; padding: 0 18px;" disabled="@(IsBusy || IsUploading || string.IsNullOrWhiteSpace(DraftText))" @onclick="SendReplyAsync">إرسال</button>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(LightboxImageUrl))
+{
+    <div class="chat-lightbox-overlay" @onclick="CloseImageLightbox">
+        <img src="@LightboxImageUrl" alt="@LightboxImageName" class="chat-lightbox-img" @onclick:stopPropagation="true" />
+        <div style="display:flex; align-items:center; gap:10px;" @onclick:stopPropagation="true">
+            <span style="color:#E2E8F0; font-size:12.5px; font-weight:600;">@LightboxImageName</span>
+            <a href="@LightboxImageUrl" target="_blank" rel="noopener noreferrer" download="@LightboxImageName" class="btn btn-secondary btn-sm">تحميل الصورة</a>
+            <button type="button" class="btn btn-primary btn-sm" @onclick="CloseImageLightbox">إغلاق ✕</button>
+        </div>
+    </div>
+}
+
+@code {
+    private sealed class ChatVoiceResult
+    {
+        public string Base64 { get; set; } = string.Empty;
+        public string ContentType { get; set; } = "audio/webm";
+    }
+
+    private readonly ConcurrentDictionary<string, (string Url, DateTime ExpiresUtc)> SignedUrlCache = new(StringComparer.Ordinal);
+    private List<CloudChatRoomDto> Rooms = new();
+    private List<CloudChatMessageDto> Messages = new();
+    private string RoomSearch = string.Empty;
+    private string SelectedRoomId = string.Empty;
+    private string DraftText = string.Empty;
+    private string LightboxImageUrl = string.Empty;
+    private string LightboxImageName = string.Empty;
+    private bool IsLoading = false;
+    private bool IsBusy = false;
+    private bool IsUploading = false;
+    private bool IsRecordingVoice = false;
+    private bool _disposed = false;
+
+    private string CurrentSenderName =>
+        State.CurrentUser?.FullName ?? (!string.IsNullOrWhiteSpace(CloudSvc.AuthenticatedFullName) ? CloudSvc.AuthenticatedFullName : State.AdminGreetingName);
+
+    private List<CloudChatRoomDto> FilteredRooms => string.IsNullOrWhiteSpace(RoomSearch)
+        ? Rooms
+        : Rooms.Where(r => r.Title.Contains(RoomSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    private CloudChatRoomDto? ActiveRoom => Rooms.FirstOrDefault(r => r.Id.ToString() == SelectedRoomId);
+
+    protected override async Task OnInitializedAsync()
+    {
+        CloudSvc.OnRemoteTableChanged += HandleRemoteChange;
+        CloudSvc.OnCloudStateChanged += HandleCloudStateChanged;
+
+        if (!CloudSvc.IsConnected && CloudSvc.HasSavedSession)
+        {
+            await CloudSvc.TryRestoreSessionAsync();
+        }
+        if (CloudSvc.IsConnected)
+        {
+            CloudSvc.MarkChatReadNow();
+            await RefreshRoomsAndMessagesAsync();
+        }
+    }
+
+    private void HandleCloudStateChanged()
+    {
+        if (_disposed) return;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void HandleRemoteChange(string tableName)
+    {
+        if (_disposed || !CloudSvc.IsConnected) return;
+        if (tableName is not ("chat_messages" or "chat_rooms" or "chat_room_members" or "__reconnected__")) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            await RefreshRoomsAndMessagesAsync(scrollToBottom: false);
+            CloudSvc.MarkChatReadNow();
+            StateHasChanged();
+        });
+    }
+
+    private async Task RefreshRoomsAndMessagesAsync() => await RefreshRoomsAndMessagesAsync(scrollToBottom: true);
+
+    private async Task RefreshRoomsAndMessagesAsync(bool scrollToBottom)
+    {
+        if (!CloudSvc.IsConnected || IsLoading) return;
+        IsLoading = true;
+        try
+        {
+            Rooms = await CloudSvc.GetChatRoomsAsync();
+            if (string.IsNullOrWhiteSpace(SelectedRoomId) && Rooms.Count > 0)
+            {
+                SelectedRoomId = Rooms[0].Id.ToString();
+            }
+            if (Guid.TryParse(SelectedRoomId, out var rid))
+            {
+                Messages = await CloudSvc.GetRoomMessagesAsync(rid);
+                await EnsureSignedUrlsAsync(Messages);
+                if (scrollToBottom) await ScrollToBottomAsync();
+            }
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private async Task SelectRoomAsync(Guid roomId)
+    {
+        var next = roomId.ToString();
+        if (!string.Equals(SelectedRoomId, next, StringComparison.Ordinal))
+        {
+            Messages.Clear();
+        }
+        SelectedRoomId = next;
+        if (Guid.TryParse(SelectedRoomId, out var rid))
+        {
+            Messages = await CloudSvc.GetRoomMessagesAsync(rid);
+            await EnsureSignedUrlsAsync(Messages);
+            await ScrollToBottomAsync();
+        }
+    }
+
+    private async Task HandleKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !e.ShiftKey && !IsBusy)
+        {
+            await SendReplyAsync();
+        }
+    }
+
+    private async Task SendReplyAsync()
+    {
+        if (IsBusy || !Guid.TryParse(SelectedRoomId, out var rid) || string.IsNullOrWhiteSpace(DraftText)) return;
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.SendChatMessageAsync(rid, DraftText, CurrentSenderName);
+            if (res.Success)
+            {
+                DraftText = string.Empty;
+                Messages = await CloudSvc.GetRoomMessagesAsync(rid);
+                await EnsureSignedUrlsAsync(Messages);
+                await ScrollToBottomAsync();
+            }
+            else
+            {
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task HandleFileUploadAsync(InputFileChangeEventArgs e)
+    {
+        if (IsUploading || !Guid.TryParse(SelectedRoomId, out var rid)) return;
+        var file = e.File;
+        if (file == null) return;
+        if (file.Size > 15 * 1024 * 1024)
+        {
+            State.ShowNotification("الحد الأقصى لحجم المرفق هو 15 ميجابايت.", "warning");
+            return;
+        }
+
+        IsUploading = true;
+        StateHasChanged();
+        try
+        {
+            using var stream = file.OpenReadStream(15 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var up = await CloudSvc.UploadChatAttachmentAsync(rid, file.Name, ms.ToArray(), file.ContentType);
+            if (!up.Ok)
+            {
+                State.ShowNotification(up.Error, "warning");
+                return;
+            }
+            var body = string.IsNullOrWhiteSpace(DraftText)
+                ? (IsImageAttachment(file.Name, up.StoragePath) ? "📷 صورة مرفقة" : $"📎 {file.Name}")
+                : DraftText.Trim();
+            var sendRes = await CloudSvc.SendChatMessageAsync(rid, body, CurrentSenderName, file.Name, up.StoragePath);
+            if (sendRes.Success)
+            {
+                DraftText = string.Empty;
+                Messages = await CloudSvc.GetRoomMessagesAsync(rid);
+                await EnsureSignedUrlsAsync(Messages);
+                await ScrollToBottomAsync();
+            }
+            else
+            {
+                State.ShowNotification(sendRes.Message, "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            State.ShowNotification($"تعذر إرسال الملف: {ex.Message}", "warning");
+        }
+        finally
+        {
+            IsUploading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task StartVoiceNoteAsync()
+    {
+        if (IsRecordingVoice || IsUploading || !Guid.TryParse(SelectedRoomId, out _)) return;
+        try
+        {
+            var started = await JS.InvokeAsync<bool>("agencyChatMedia.startVoiceRecording");
+            if (!started)
+            {
+                State.ShowNotification("تعذر الوصول للميكروفون — تأكد من إذن الميكروفون في النظام.", "warning");
+                return;
+            }
+            IsRecordingVoice = true;
+            StateHasChanged();
+        }
+        catch
+        {
+            State.ShowNotification("تعذر بدء التسجيل الصوتي.", "warning");
+        }
+    }
+
+    private async Task StopAndSendVoiceNoteAsync()
+    {
+        if (!IsRecordingVoice || !Guid.TryParse(SelectedRoomId, out var rid)) return;
+        IsRecordingVoice = false;
+        IsUploading = true;
+        StateHasChanged();
+        try
+        {
+            var audio = await JS.InvokeAsync<ChatVoiceResult?>("agencyChatMedia.stopVoiceRecording");
+            if (audio == null || string.IsNullOrWhiteSpace(audio.Base64))
+            {
+                State.ShowNotification("التسجيل الصوتي فارغ.", "warning");
+                return;
+            }
+            var bytes = Convert.FromBase64String(audio.Base64);
+            var ext = audio.ContentType.Contains("ogg") ? "ogg" : audio.ContentType.Contains("mp4") ? "m4a" : "webm";
+            var fname = $"voice_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.{ext}";
+            var up = await CloudSvc.UploadChatAttachmentAsync(rid, fname, bytes, audio.ContentType);
+            if (!up.Ok)
+            {
+                State.ShowNotification(up.Error, "warning");
+                return;
+            }
+            var sendRes = await CloudSvc.SendChatMessageAsync(rid, "🎙️ رسالة صوتية", CurrentSenderName, fname, up.StoragePath);
+            if (sendRes.Success)
+            {
+                Messages = await CloudSvc.GetRoomMessagesAsync(rid);
+                await EnsureSignedUrlsAsync(Messages);
+                await ScrollToBottomAsync();
+            }
+            else
+            {
+                State.ShowNotification(sendRes.Message, "warning");
+            }
+        }
+        catch (Exception ex)
+        {
+            State.ShowNotification($"تعذر إرسال التسجيل الصوتي: {ex.Message}", "warning");
+        }
+        finally
+        {
+            IsUploading = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task CancelVoiceNoteAsync()
+    {
+        IsRecordingVoice = false;
+        try { await JS.InvokeVoidAsync("agencyChatMedia.cancelVoiceRecording"); } catch { }
+        StateHasChanged();
+    }
+
+    private static bool IsAudioAttachment(string? name, string? path)
+    {
+        var check = $"{name} {path}".ToLowerInvariant();
+        return check.Contains(".webm") || check.Contains(".ogg") || check.Contains(".mp3") ||
+               check.Contains(".m4a") || check.Contains(".wav") || check.Contains(".aac") ||
+               check.Contains(".opus") || check.Contains("voice_");
+    }
+
+    private static bool IsImageAttachment(string? name, string? path)
+    {
+        var check = $"{name} {path}".ToLowerInvariant();
+        return check.Contains(".png") || check.Contains(".jpg") || check.Contains(".jpeg") ||
+               check.Contains(".webp") || check.Contains(".gif") || check.Contains(".bmp");
+    }
+
+    private string? GetCachedSignedUrl(string? storagePath)
+    {
+        if (string.IsNullOrWhiteSpace(storagePath)) return null;
+        if (SignedUrlCache.TryGetValue(storagePath, out var entry) && entry.ExpiresUtc > DateTime.UtcNow.AddSeconds(15))
+        {
+            return entry.Url;
+        }
+        return null;
+    }
+
+    private async Task EnsureSignedUrlsAsync(List<CloudChatMessageDto> msgs)
+    {
+        var needed = msgs
+            .Select(m => m.AttachmentUrl)
+            .Where(u => !string.IsNullOrWhiteSpace(u) && GetCachedSignedUrl(u) == null)
+            .Distinct(StringComparer.Ordinal)
+            .Take(25)
+            .ToList();
+        if (needed.Count == 0) return;
+
+        var tasks = needed.Select(async path =>
+        {
+            var signed = await CloudSvc.GetSignedAttachmentUrlAsync(path);
+            if (!string.IsNullOrWhiteSpace(signed))
+            {
+                SignedUrlCache[path!] = (signed, DateTime.UtcNow.AddMinutes(12));
+            }
+        });
+        await Task.WhenAll(tasks);
+    }
+
+    private async Task RefreshSingleAttachmentUrlAsync(string? storagePath)
+    {
+        if (string.IsNullOrWhiteSpace(storagePath)) return;
+        var signed = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
+        if (!string.IsNullOrWhiteSpace(signed))
+        {
+            SignedUrlCache[storagePath] = (signed, DateTime.UtcNow.AddMinutes(12));
+            StateHasChanged();
+        }
+        else
+        {
+            State.ShowNotification("تعذر تحميل المرفق حالياً.", "warning");
+        }
+    }
+
+    private void OpenImageLightbox(string url, string? name)
+    {
+        LightboxImageUrl = url;
+        LightboxImageName = string.IsNullOrWhiteSpace(name) ? "صورة مرفقة" : name;
+    }
+
+    private void CloseImageLightbox()
+    {
+        LightboxImageUrl = string.Empty;
+        LightboxImageName = string.Empty;
+    }
+
+    private async Task OpenMessageAttachmentAsync(string? storagePath)
+    {
+        var url = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            await JS.InvokeVoidAsync("open", url, "_blank", "noopener,noreferrer");
+        }
+        else
+        {
+            State.ShowNotification("تعذر فتح المرفق حالياً.", "warning");
+        }
+    }
+
+    private async Task ScrollToBottomAsync()
+    {
+        try
+        {
+            await Task.Yield();
+            await JS.InvokeVoidAsync("agencyInterop.scrollToBottom", "team-desktop-chat-scroll");
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        if (IsRecordingVoice)
+        {
+            IsRecordingVoice = false;
+            _ = JS.InvokeVoidAsync("agencyChatMedia.cancelVoiceRecording");
+        }
+        CloudSvc.OnRemoteTableChanged -= HandleRemoteChange;
+        CloudSvc.OnCloudStateChanged -= HandleCloudStateChanged;
+    }
+}

@@ -2,6 +2,7 @@
 @inject AppState State
 @inject AgencyDynamicExtensionService ExtSvc
 @inject DynamicExtensionNotifier ExtNotifier
+@inject SupabaseCloudService CloudSvc
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -398,12 +399,13 @@
                                 <td>
                                     <div style="display: flex; flex-direction: column; gap: 4px;">
                                         <div style="font-size: 12px; font-weight: 700;">
-                                            <span class="dir-ltr font-mono">@task.ActualHoursSpent</span> / <span style="color: var(--text-muted);" class="dir-ltr font-mono">@task.EstimatedHours س</span>
+                                            <span class="dir-ltr font-mono" style="@(task.IsTimerRunning ? "color: #DC2626;" : "")">@GetLiveTimerDisplay(task)</span>
+                                            <span style="color: var(--text-muted); font-size: 11px;" class="dir-ltr font-mono">(@task.ActualHoursSpent.ToString("0.##") / @task.EstimatedHours س)</span>
                                         </div>
                                         <div>
                                             @if (task.IsTimerRunning)
                                             {
-                                                <button class="btn btn-secondary btn-xs" style="color: var(--primary-blue); border-color: var(--primary-blue); font-weight: 700;" @onclick="@(() => ToggleTimer(task))">
+                                                <button class="btn btn-secondary btn-xs" style="color: #DC2626; border-color: rgba(220,38,38,0.45); background: rgba(239,68,68,0.08); font-weight: 700;" @onclick="@(() => ToggleTimer(task))">
                                                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><rect x="6" y="4" width="4" height="16"></rect><rect x="14" y="4" width="4" height="16"></rect></svg>
                                                     <span class="font-mono dir-ltr">@GetLiveTimerDisplay(task)</span>
                                                     <span>إيقاف</span>
@@ -451,6 +453,18 @@
                                 </td>
                                 <td>
                                     <div style="display: flex; gap: 4px; flex-wrap: wrap; align-items: center;">
+                                        <button type="button" class="btn btn-ghost btn-xs" title="تسليم رابط أو رفع ملف مخرجات المهمة" @onclick="@(() => OpenDeliverableModal(task))">
+                                            📎 تسليم
+                                        </button>
+                                        @{
+                                            var delivPath = ExtractDeliverableStoragePath(task.DeliverableLinkOrNotes);
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(delivPath))
+                                        {
+                                            <button type="button" class="btn btn-ghost btn-xs" style="color: var(--primary-blue);" title="فتح الملف المسلّم" @onclick="@(() => OpenDeliverableStorageFileAsync(delivPath))">
+                                                📥 ملف
+                                            </button>
+                                        }
                                         @if (!isDone)
                                         {
                                             <button class="btn btn-secondary btn-xs" @onclick="@(() => CompleteTask(task))">
@@ -832,6 +846,46 @@
     </div>
 }
 
+@if (ShowDeliverableModal && DeliverableTargetTask != null)
+{
+    <div class="apple-modal-backdrop animate-fade-in" @onclick="CloseDeliverableModal">
+        <div class="apple-modal-card" style="max-width: 520px;" @onclick:stopPropagation="true">
+            <div class="apple-modal-header">
+                <h3>تسليم مخرجات المهمة: @DeliverableTargetTask.Title</h3>
+                <button type="button" class="apple-circle-btn" style="width: 30px; height: 30px;" @onclick="CloseDeliverableModal">✕</button>
+            </div>
+
+            <div class="form-group">
+                <label>رابط التسليم أو ملاحظات العمل (Figma / Drive / GitHub / ملخص)</label>
+                <textarea rows="4" class="form-control" @bind="DeliverableDraftText" placeholder="ألصق رابط التسليم أو اكتب ملاحظاتك للإدارة..."></textarea>
+            </div>
+
+            @if (CloudSvc.IsConnected)
+            {
+                <div class="form-group">
+                    <label>أو ارفع ملف تسليم مباشر للسحابة (حتى 25 ميجابايت)</label>
+                    <label class="btn btn-secondary btn-sm" style="cursor:pointer; width:fit-content;">
+                        <InputFile OnChange="HandleDeliverableFileUploadAsync" style="display:none;" disabled="@IsUploadingDeliverable" />
+                        <span>@(IsUploadingDeliverable ? "⏳ جاري رفع الملف..." : "📎 اختيار ورفع ملف تسليم")</span>
+                    </label>
+                </div>
+            }
+
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin: 8px 0 12px 0; cursor:pointer;">
+                <input type="checkbox" @bind="MarkDeliverableUnderReview" />
+                <span>تحويل حالة المهمة تلقائياً إلى «قيد المراجعة» (100%) لإشعار الإدارة</span>
+            </label>
+
+            <div class="apple-modal-footer">
+                <button type="button" class="btn btn-secondary" @onclick="CloseDeliverableModal">إلغاء</button>
+                <button type="button" class="btn btn-primary" disabled="@(IsBusy || IsUploadingDeliverable)" @onclick="SaveDeliverableSubmissionAsync">
+                    حفظ وإرسال التسليم
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
 <style>
     .apple-board-grid {
         display: grid;
@@ -1192,6 +1246,7 @@
     {
         State.OnChange += HandleExternalRefresh;
         ExtNotifier.OnExtensionsChanged += HandleExternalRefresh;
+        CloudSvc.OnSyncCompleted += HandleCloudSynced;
         await LoadTasksAsync();
 
         if (State.ConsumeQuickAction("NewTask") != null)
@@ -1199,6 +1254,8 @@
             OpenNewTaskModal();
         }
     }
+
+    private void HandleCloudSynced(CloudSyncResult _) => HandleExternalRefresh();
 
     private async Task LoadTasksAsync()
     {
@@ -1253,16 +1310,8 @@
         }
     }
 
-    private string GetLiveTimerDisplay(TaskItem task)
-    {
-        var totalSeconds = (double)(task.ActualHoursSpent * 3600m);
-        if (task.IsTimerRunning && task.TimerStartedAt.HasValue)
-        {
-            totalSeconds += Math.Max(0, (DateTime.UtcNow - task.TimerStartedAt.Value).TotalSeconds);
-        }
-        var ts = TimeSpan.FromSeconds(totalSeconds);
-        return $"{(int)ts.TotalHours:00}:{ts.Minutes:00}:{ts.Seconds:00}";
-    }
+    private string GetLiveTimerDisplay(TaskItem task) =>
+        AgencyOperationsHelper.FormatTotalTaskDuration(task, DateTime.UtcNow);
 
     private List<TaskItem> FilteredTasks
     {
@@ -1359,6 +1408,124 @@
         return palettes[idx];
     }
 
+    private bool ShowDeliverableModal = false;
+    private TaskItem? DeliverableTargetTask;
+    private string DeliverableDraftText = string.Empty;
+    private bool MarkDeliverableUnderReview = true;
+    private bool IsUploadingDeliverable = false;
+
+    private void OpenDeliverableModal(TaskItem task)
+    {
+        DeliverableTargetTask = task;
+        DeliverableDraftText = task.DeliverableLinkOrNotes ?? string.Empty;
+        MarkDeliverableUnderReview = task.Status != TaskItemStatus.Completed;
+        ShowDeliverableModal = true;
+    }
+
+    private void CloseDeliverableModal()
+    {
+        ShowDeliverableModal = false;
+        DeliverableTargetTask = null;
+        DeliverableDraftText = string.Empty;
+    }
+
+    private static string? ExtractDeliverableStoragePath(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(
+            text,
+            @"deliverables/[0-9a-fA-F\-]{36}/[A-Za-z0-9._\-]+");
+        return m.Success ? m.Value : null;
+    }
+
+    private async Task OpenDeliverableStorageFileAsync(string storagePath)
+    {
+        var url = await CloudSvc.GetSignedAttachmentUrlAsync(storagePath);
+        if (!string.IsNullOrWhiteSpace(url))
+        {
+            await JS.InvokeVoidAsync("open", url, "_blank", "noopener,noreferrer");
+        }
+        else
+        {
+            State.ShowNotification("تعذر فتح ملف التسليم السحابي حالياً.", "warning");
+        }
+    }
+
+    private async Task HandleDeliverableFileUploadAsync(InputFileChangeEventArgs e)
+    {
+        if (DeliverableTargetTask == null || IsUploadingDeliverable) return;
+        var file = e.File;
+        if (file == null) return;
+        if (file.Size > 25 * 1024 * 1024)
+        {
+            State.ShowNotification("الحد الأقصى لحجم ملف التسليم هو 25 ميجابايت.", "warning");
+            return;
+        }
+        IsUploadingDeliverable = true;
+        StateHasChanged();
+        try
+        {
+            using var stream = file.OpenReadStream(25 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var scopeId = DeliverableTargetTask.ContractId ?? DeliverableTargetTask.Id;
+            var up = await CloudSvc.UploadDeliverableFileAsync(scopeId, file.Name, ms.ToArray(), file.ContentType);
+            if (!up.Ok)
+            {
+                State.ShowNotification(up.Error, "warning");
+                return;
+            }
+            var entry = $"📎 {file.Name} ({up.StoragePath})";
+            DeliverableDraftText = string.IsNullOrWhiteSpace(DeliverableDraftText)
+                ? entry
+                : $"{DeliverableDraftText.Trim()}\n{entry}";
+            State.ShowNotification($"تم رفع ملف التسليم «{file.Name}» بنجاح — اضغط «حفظ وإرسال التسليم».");
+        }
+        catch (Exception ex)
+        {
+            State.ShowNotification($"تعذر رفع الملف: {ex.Message}", "warning");
+        }
+        finally
+        {
+            IsUploadingDeliverable = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task SaveDeliverableSubmissionAsync()
+    {
+        if (IsBusy || DeliverableTargetTask == null) return;
+        IsBusy = true;
+        try
+        {
+            var task = DeliverableTargetTask;
+            task.DeliverableLinkOrNotes = (DeliverableDraftText ?? string.Empty).Trim();
+            if (MarkDeliverableUnderReview && task.Status != TaskItemStatus.Completed)
+            {
+                task.Status = TaskItemStatus.UnderReview;
+                task.ProgressPercentage = 100;
+                if (task.IsTimerRunning)
+                {
+                    AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow);
+                }
+            }
+            await Db.SaveChangesAsync();
+            await PushTaskToCloudIfConnectedAsync(task);
+            CloseDeliverableModal();
+            SyncLiveTimer();
+            State.ShowNotification($"تم حفظ وإرسال تسليم «{task.Title}» للإدارة بنجاح.");
+        }
+        finally { IsBusy = false; }
+    }
+
+    private async Task PushTaskToCloudIfConnectedAsync(TaskItem task)
+    {
+        if (CloudSvc.IsConnected)
+        {
+            await CloudSvc.PushSingleTaskUpdateAsync(task);
+        }
+    }
+
     private async Task ToggleTaskComplete(TaskItem task)
     {
         if (task.Status == TaskItemStatus.Completed)
@@ -1367,6 +1534,7 @@
             task.ProgressPercentage = 50;
             task.CompletedAt = null;
             await Db.SaveChangesAsync();
+            await PushTaskToCloudIfConnectedAsync(task);
             State.ShowNotification($"تمت إعادة فتح المهمة: {task.Title}");
         }
         else
@@ -1391,6 +1559,7 @@
             task.Status = TaskItemStatus.UnderReview;
         }
         await Db.SaveChangesAsync();
+        await PushTaskToCloudIfConnectedAsync(task);
         State.ShowNotification($"تم تحديث إنجاز المهمة إلى {next}%");
     }
 
@@ -1428,6 +1597,7 @@
                     task.CompletedAt = null;
                 }
                 await Db.SaveChangesAsync();
+                await PushTaskToCloudIfConnectedAsync(task);
                 SyncLiveTimer();
                 State.ShowNotification($"تم تحديث حالة المهمة إلى: {status.ToArabic()}");
             }
@@ -1460,6 +1630,7 @@
             task.ProgressPercentage = 100;
             task.CompletedAt = DateTime.Now;
             await Db.SaveChangesAsync();
+            await PushTaskToCloudIfConnectedAsync(task);
             SyncLiveTimer();
             State.ShowNotification("تم إكمال المهمة بنجاح");
         }
@@ -1474,10 +1645,18 @@
             IsBusy = true;
             try
             {
-                AgencyOperationsHelper.StartTaskStopwatch(task, DateTime.UtcNow);
+                var pausedOthers = AgencyOperationsHelper.StartTaskStopwatchExclusive(Db, task, DateTime.UtcNow);
                 await Db.SaveChangesAsync();
+                foreach (var prev in pausedOthers)
+                {
+                    await PushTaskToCloudIfConnectedAsync(prev);
+                }
+                await PushTaskToCloudIfConnectedAsync(task);
                 SyncLiveTimer();
-                State.ShowNotification($"تم بدء عداد وقت العمل على: {task.Title}");
+                var note = pausedOthers.Count > 0
+                    ? $"تم بدء عداد «{task.Title}» (وأُوقف العداد السابق وحُفظ وقته تلقائياً)"
+                    : $"تم بدء عداد وقت العمل على: {task.Title} (يستمر بالعد حتى عند إغلاق البرنامج)";
+                State.ShowNotification(note);
             }
             finally { IsBusy = false; }
         }
@@ -1499,6 +1678,7 @@
             {
                 var added = AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow);
                 await Db.SaveChangesAsync();
+                await PushTaskToCloudIfConnectedAsync(task);
                 SyncLiveTimer();
                 State.ShowNotification($"تم إيقاف العداد وإضافة {added:0.##} ساعة");
             }
@@ -1523,6 +1703,7 @@
                 task.CompletedAt = DateTime.Now;
             }
             await Db.SaveChangesAsync();
+            await PushTaskToCloudIfConnectedAsync(task);
             CloseModal();
             await LoadTasksAsync();
             State.ShowNotification($"تم إيقاف العداد واعتماد {added:0.##} ساعة{(completeAfter ? " وإكمال المهمة" : "")}");
@@ -1898,5 +2079,6 @@
         _liveTickTimer = null;
         State.OnChange -= HandleExternalRefresh;
         ExtNotifier.OnExtensionsChanged -= HandleExternalRefresh;
+        CloudSvc.OnSyncCompleted -= HandleCloudSynced;
     }
 }

@@ -2576,9 +2576,10 @@ public class ZaidToolExecutor
     {
         var ct = await ResolveContractAsync(args);
         if (ct == null) return Fail("لم أجد العقد.");
-        _db.Contracts.Remove(ct);
+        var res = AgencyOperationsHelper.DeleteContractSafely(_db, ct);
+        if (!res.Ok) return Fail(res.Message);
         await _db.SaveChangesAsync();
-        return Ok($"تم حذف العقد «{ct.Title}» نهائياً.");
+        return Ok(res.Message);
     }
 
     private async Task<ZaidToolExecutionResult> DeleteTaskAsync(JsonElement args)

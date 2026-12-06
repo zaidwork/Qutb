@@ -113,7 +113,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const hasAdmin = (adminCount ?? 0) > 0;
-    const bootstrapSecretConfigured = !hasAdmin && Boolean((Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim());
+    const requireSecret = (Deno.env.get("REQUIRE_BOOTSTRAP_SECRET") ?? "").trim().toLowerCase() === "true";
+    const bootstrapSecretConfigured = !hasAdmin && requireSecret && Boolean((Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim());
     return jsonResponse({
       ok: true,
       has_admin: hasAdmin,
@@ -122,23 +123,30 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // One-time bootstrap ONLY when zero admins exist AND valid one-time secret matches
+  // One-time bootstrap ONLY when zero admins exist (first-ever primary owner installation)
   if (action === "bootstrap_first_admin") {
-    const expectedSecret = Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "";
-    if (!expectedSecret) {
-      return jsonResponse(
-        {
-          ok: false,
-          needs_secret_config: true,
-          message: "رمز التأسيس AGENCY_BOOTSTRAP_SECRET غير معيّن بعد في Supabase Secrets.",
-        },
-        403
-      );
-    }
+    const requireSecret = (Deno.env.get("REQUIRE_BOOTSTRAP_SECRET") ?? "").trim().toLowerCase() === "true";
+    const expectedSecret = (Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim();
+    const providedSecret = (req.headers.get("x-bootstrap-secret") ?? "").trim();
 
-    const providedSecret = req.headers.get("x-bootstrap-secret") ?? "";
-    if (!(await constantTimeEquals(providedSecret, expectedSecret))) {
-      return jsonResponse({ ok: false, message: "رمز التأسيس السري غير مطابق." }, 403);
+    if (requireSecret) {
+      if (!expectedSecret) {
+        return jsonResponse(
+          {
+            ok: false,
+            needs_secret_config: true,
+            message: "رمز التأسيس AGENCY_BOOTSTRAP_SECRET غير معيّن بعد في Supabase Secrets.",
+          },
+          403
+        );
+      }
+      if (!(await constantTimeEquals(providedSecret, expectedSecret))) {
+        return jsonResponse({ ok: false, message: "رمز التأسيس السري غير مطابق." }, 403);
+      }
+    } else if (providedSecret && expectedSecret) {
+      if (!(await constantTimeEquals(providedSecret, expectedSecret))) {
+        return jsonResponse({ ok: false, message: "رمز التأسيس السري غير مطابق." }, 403);
+      }
     }
 
     const { count, error: countErr } = await adminClient
@@ -151,7 +159,7 @@ Deno.serve(async (req: Request) => {
     }
     if ((count ?? 0) > 0) {
       return jsonResponse(
-        { ok: false, message: "يوجد حساب أدمن مسبقاً؛ أُغلق التأسيس الأولي نهائياً." },
+        { ok: false, message: "يوجد حساب مدير عام أساسي مسبقاً؛ لا يمكن إنشاء مدير جديد من شاشة التثبيت. سجّل الدخول بحسابك الموحّد." },
         403
       );
     }
@@ -222,8 +230,22 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, message: "تم تأسيس حساب أدمن مسبقاً بالتوازي." }, 409);
     }
 
+    // إنشاء سجل المدير الأساسي الموحّد في team_members لعدم تكرار المعرّف عبر الأجهزة
+    await adminClient.from("team_members").upsert({
+      id: created.user.id,
+      full_name: fullName || "المدير العام",
+      username: "admin",
+      role_type: 1,
+      custom_role_key: "",
+      custom_role_title: "",
+      phone: "",
+      email,
+      monthly_rate_or_salary: 0,
+      is_active: true,
+    }, { onConflict: "id" });
+
     return jsonResponse(
-      { ok: true, user_id: created.user.id, email, role: "admin", message: "تم تأسيس حساب الأدمن الأول وتفعيله بدون تأكيد بريد." },
+      { ok: true, user_id: created.user.id, email, role: "admin", message: "تم تأسيس حساب المدير الأساسي وتفعيله بنجاح." },
       201
     );
   }

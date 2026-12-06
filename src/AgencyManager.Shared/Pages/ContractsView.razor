@@ -1319,10 +1319,15 @@
         SelectedContract = null;
         try
         {
-            Db.Contracts.Remove(contract);
+            var res = AgencyOperationsHelper.DeleteContractSafely(Db, contract);
+            if (!res.Ok)
+            {
+                State.ShowNotification(res.Message, "warning");
+                return;
+            }
             await Db.SaveChangesAsync();
             await LoadContractsAsync();
-            State.ShowNotification("تم حذف العقد بنجاح");
+            State.ShowNotification(res.Message);
         }
         finally { IsBusy = false; }
     }

@@ -35,11 +35,23 @@ public sealed class CloudPortalConfig
     public DateTime? TokenExpiresAtUtc { get; set; }
     public DateTime? LastSyncedAtUtc { get; set; }
     public DateTime? LastChatReadUtc { get; set; }
+    public string AuthenticatedRole { get; set; } = string.Empty;
+    public string AuthenticatedFullName { get; set; } = string.Empty;
+    public Guid? LinkedEntityId { get; set; }
+    public string DeviceWorkstationMode { get; set; } = string.Empty;
     public Dictionary<string, string> TablePayloadHashes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<PendingCloudDelete> PendingCloudDeletes { get; set; } = new();
 }
 
-public sealed record CloudAuthResult(bool Success, string Message, string? UserId = null, string? Email = null);
+public sealed record CloudAuthResult(
+    bool Success,
+    string Message,
+    string? UserId = null,
+    string? Email = null,
+    string? Role = null,
+    Guid? LinkedEntityId = null,
+    string? FullName = null,
+    bool IsClientPortalOnly = false);
 public sealed record CloudSyncResult(bool Success, string Message, int PushedRecords = 0, int PulledUpdates = 0);
 public sealed record CloudActionResult(bool Success, string Message, string? NormalizedEmail = null, bool NeedsSecretConfig = false);
 public sealed record CloudPortalStatusResult(bool Reachable, bool HasAdmin, int ProfilesCount, bool BootstrapSecretConfigured = false, string? ErrorMessage = null);
@@ -154,7 +166,13 @@ public class SupabaseCloudService : IDisposable
     private string? _lastSyncedCloudWatermark;
     public Guid? AuthenticatedUserId { get; private set; }
     public string? AuthenticatedEmail { get; private set; }
+    public string AuthenticatedRole { get; private set; } = string.Empty;
+    public string AuthenticatedFullName { get; private set; } = string.Empty;
+    public Guid? LinkedEntityId { get; private set; }
     public bool IsConnected => !string.IsNullOrWhiteSpace(_accessToken);
+    public bool IsAdminSession => IsConnected && string.Equals(AuthenticatedRole, "admin", StringComparison.OrdinalIgnoreCase);
+    public bool IsTeamSession => IsConnected && string.Equals(AuthenticatedRole, "team_member", StringComparison.OrdinalIgnoreCase);
+    public bool IsTeamWorkstationConfigured => string.Equals(Config.DeviceWorkstationMode, "team_member", StringComparison.OrdinalIgnoreCase) && Config.LinkedEntityId.HasValue;
     public bool IsRealtimeConnected { get; private set; }
     public bool HasSavedSession => !string.IsNullOrWhiteSpace(Config.RefreshToken);
     public int UnreadIncomingMessagesCount { get; private set; }
@@ -221,6 +239,9 @@ public class SupabaseCloudService : IDisposable
             _accessToken = Config.AccessToken;
             AuthenticatedUserId = Config.UserId;
             AuthenticatedEmail = Config.AdminEmail;
+            AuthenticatedRole = string.IsNullOrWhiteSpace(Config.AuthenticatedRole) ? "admin" : Config.AuthenticatedRole;
+            AuthenticatedFullName = Config.AuthenticatedFullName ?? string.Empty;
+            LinkedEntityId = Config.LinkedEntityId;
         }
     }
 
@@ -279,17 +300,30 @@ public class SupabaseCloudService : IDisposable
         return new CloudPortalConfig();
     }
 
-    public async Task<CloudAuthResult> SignInAdminAsync(string email, string password)
+    public Task<CloudAuthResult> SignInAdminAsync(string email, string password) =>
+        SignInUnifiedAsync(email, password, requireAdmin: true);
+
+    /// <summary>
+    /// تسجيل دخول سحابي موحد على تطبيق سطح المكتب (يقبل المدير العام admin أو عضو الفريق team_member
+    /// ويرفض حسابات العملاء مع توجيههم لبوابة الويب والموبايل المخصصة للعملاء).
+    /// </summary>
+    public async Task<CloudAuthResult> SignInUnifiedAsync(string email, string password, bool requireAdmin = false)
     {
         if (string.IsNullOrWhiteSpace(Config.SupabaseUrl) || string.IsNullOrWhiteSpace(Config.PublishableKey))
         {
             return new CloudAuthResult(false, "إعدادات رابط ومفتاح Supabase مفقودة.");
         }
 
+        var normalizedEmail = (email ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(normalizedEmail) || string.IsNullOrEmpty(password))
+        {
+            return new CloudAuthResult(false, "يرجى إدخال البريد الإلكتروني وكلمة المرور.");
+        }
+
         await _authLock.WaitAsync();
         try
         {
-            var payload = JsonSerializer.Serialize(new { email = email.Trim().ToLowerInvariant(), password });
+            var payload = JsonSerializer.Serialize(new { email = normalizedEmail, password });
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/auth/v1/token?grant_type=password");
             req.Headers.Add("apikey", Config.PublishableKey);
             req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
@@ -298,7 +332,7 @@ public class SupabaseCloudService : IDisposable
             var body = await resp.Content.ReadAsStringAsync();
             if (!resp.IsSuccessStatusCode)
             {
-                return new CloudAuthResult(false, "فشل تسجيل الدخول السحابي: تأكد من البريد وكلمة المرور.");
+                return new CloudAuthResult(false, "فشل تسجيل الدخول السحابي: تأكد من البريد الإلكتروني وكلمة المرور.");
             }
 
             using var doc = JsonDocument.Parse(body);
@@ -311,8 +345,7 @@ public class SupabaseCloudService : IDisposable
                 return new CloudAuthResult(false, "استجابة مصادقة غير صالحة.");
             }
 
-            // التحقق من دور admin في جدول profiles
-            using var profReq = CreateRestRequest(HttpMethod.Get, $"profiles?id=eq.{userId:D}&select=role,is_active", token);
+            using var profReq = CreateRestRequest(HttpMethod.Get, $"profiles?id=eq.{userId:D}&select=role,is_active,full_name,linked_entity_id", token);
             using var profResp = await _http.SendAsync(profReq);
             if (!profResp.IsSuccessStatusCode)
             {
@@ -326,25 +359,64 @@ public class SupabaseCloudService : IDisposable
             }
 
             var p = profDoc.RootElement[0];
-            var role = p.GetProperty("role").GetString();
-            var isActive = p.GetProperty("is_active").GetBoolean();
-            if (role != "admin" || !isActive)
+            var role = (p.TryGetProperty("role", out var rEl) ? rEl.GetString() : null)?.Trim().ToLowerInvariant() ?? string.Empty;
+            var isActive = p.TryGetProperty("is_active", out var actEl) && actEl.ValueKind == JsonValueKind.True;
+            var fullName = (p.TryGetProperty("full_name", out var fnEl) ? fnEl.GetString() : null)?.Trim() ?? string.Empty;
+            Guid? linkedEntityId = p.TryGetProperty("linked_entity_id", out var leEl) && leEl.ValueKind == JsonValueKind.String && Guid.TryParse(leEl.GetString(), out var parsedLinked)
+                ? parsedLinked
+                : null;
+
+            if (!isActive)
             {
-                return new CloudAuthResult(false, "صلاحية المدير العام (admin) مطلوبة للمزامنة الإدارية.");
+                return new CloudAuthResult(false, "هذا الحساب معطّل من قِبل الإدارة.");
+            }
+
+            if (role == "client")
+            {
+                return new CloudAuthResult(
+                    false,
+                    "حسابات العملاء تعمل عبر بوابة الويب والجوال المخصصة للعملاء وليس عبر برنامج فريق الوكالة.",
+                    IsClientPortalOnly: true);
+            }
+
+            if (requireAdmin && role != "admin")
+            {
+                return new CloudAuthResult(false, "صلاحية المدير العام (admin) مطلوبة للمزامنة الإدارية الكاملة.");
+            }
+
+            if (role is not ("admin" or "team_member"))
+            {
+                return new CloudAuthResult(false, "دور هذا الحساب غير مدعوم في برنامج سطح المكتب.");
+            }
+
+            if (role == "team_member" && !linkedEntityId.HasValue)
+            {
+                return new CloudAuthResult(false, "حساب عضو الفريق غير مربوط بسجل كادر؛ يرجى مراجعة المدير العام.");
             }
 
             _accessToken = token;
             AuthenticatedUserId = userId;
-            AuthenticatedEmail = email.Trim().ToLowerInvariant();
+            AuthenticatedEmail = normalizedEmail;
+            AuthenticatedRole = role;
+            AuthenticatedFullName = fullName;
+            LinkedEntityId = linkedEntityId;
+
             Config.AdminEmail = AuthenticatedEmail;
             Config.AccessToken = token;
             Config.RefreshToken = string.IsNullOrWhiteSpace(refreshToken) ? Config.RefreshToken : refreshToken;
             Config.UserId = userId;
+            Config.AuthenticatedRole = role;
+            Config.AuthenticatedFullName = fullName;
+            Config.LinkedEntityId = linkedEntityId;
+            Config.DeviceWorkstationMode = role;
             Config.TokenExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(120, expiresIn));
             SaveConfig(Config);
             NotifyCloudStateChanged();
 
-            return new CloudAuthResult(true, "تم الاتصال السحابي بحساب المدير بنجاح وحفظ الجلسة بأمان.", userId.ToString(), AuthenticatedEmail);
+            var okMsg = role == "admin"
+                ? "تم الاتصال السحابي بحساب المدير بنجاح وحفظ الجلسة بأمان."
+                : $"مرحباً {fullName} — تم الاتصال بحسابك الموحّد كعضو فريق وجاري سحب مهامك ومحادثاتك.";
+            return new CloudAuthResult(true, okMsg, userId.ToString(), AuthenticatedEmail, role, linkedEntityId, fullName);
         }
         catch (Exception ex)
         {
@@ -414,7 +486,7 @@ public class SupabaseCloudService : IDisposable
                 SaveConfig(Config);
             }
 
-            using var profReq = CreateRestRequest(HttpMethod.Get, $"profiles?id=eq.{userId:D}&select=role,is_active", token);
+            using var profReq = CreateRestRequest(HttpMethod.Get, $"profiles?id=eq.{userId:D}&select=role,is_active,full_name,linked_entity_id", token);
             using var profResp = await _http.SendAsync(profReq);
             if (!profResp.IsSuccessStatusCode) return false;
             using var profDoc = JsonDocument.Parse(await profResp.Content.ReadAsStringAsync());
@@ -425,19 +497,33 @@ public class SupabaseCloudService : IDisposable
             }
 
             var p = profDoc.RootElement[0];
-            if (p.GetProperty("role").GetString() != "admin" || !p.GetProperty("is_active").GetBoolean())
+            var role = (p.TryGetProperty("role", out var rEl) ? rEl.GetString() : null)?.Trim().ToLowerInvariant() ?? string.Empty;
+            var isActive = p.TryGetProperty("is_active", out var actEl) && actEl.ValueKind == JsonValueKind.True;
+            if (role is not ("admin" or "team_member") || !isActive)
             {
                 ClearPersistedTokensLocked();
                 return false;
             }
 
+            var fullName = (p.TryGetProperty("full_name", out var fnEl) ? fnEl.GetString() : null)?.Trim() ?? string.Empty;
+            Guid? linkedEntityId = p.TryGetProperty("linked_entity_id", out var leEl) && leEl.ValueKind == JsonValueKind.String && Guid.TryParse(leEl.GetString(), out var parsedLinked)
+                ? parsedLinked
+                : null;
+
             _accessToken = token;
             AuthenticatedUserId = userId;
             AuthenticatedEmail = string.IsNullOrWhiteSpace(userEmail) ? Config.AdminEmail : userEmail.Trim().ToLowerInvariant();
+            AuthenticatedRole = role;
+            AuthenticatedFullName = fullName;
+            LinkedEntityId = linkedEntityId;
             Config.AdminEmail = AuthenticatedEmail;
             Config.AccessToken = token;
             if (!string.IsNullOrWhiteSpace(nextRefresh)) Config.RefreshToken = nextRefresh;
             Config.UserId = userId;
+            Config.AuthenticatedRole = role;
+            Config.AuthenticatedFullName = fullName;
+            Config.LinkedEntityId = linkedEntityId;
+            if (string.IsNullOrWhiteSpace(Config.DeviceWorkstationMode)) Config.DeviceWorkstationMode = role;
             Config.TokenExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(120, expiresIn));
             SaveConfig(Config);
             NotifyCloudStateChanged();
@@ -458,9 +544,14 @@ public class SupabaseCloudService : IDisposable
         _accessToken = null;
         AuthenticatedUserId = null;
         AuthenticatedEmail = null;
+        AuthenticatedRole = string.Empty;
+        AuthenticatedFullName = string.Empty;
+        LinkedEntityId = null;
         Config.AccessToken = string.Empty;
         Config.RefreshToken = string.Empty;
         Config.UserId = null;
+        Config.AuthenticatedRole = string.Empty;
+        Config.AuthenticatedFullName = string.Empty;
         Config.TokenExpiresAtUtc = null;
         SaveConfig(Config);
         NotifyCloudStateChanged();
@@ -471,6 +562,21 @@ public class SupabaseCloudService : IDisposable
         _authLock.Wait();
         try
         {
+            ClearPersistedTokensLocked();
+        }
+        finally
+        {
+            _authLock.Release();
+        }
+    }
+
+    public void SwitchWorkstationAccountReset()
+    {
+        _authLock.Wait();
+        try
+        {
+            Config.DeviceWorkstationMode = string.Empty;
+            Config.LinkedEntityId = null;
             ClearPersistedTokensLocked();
         }
         finally
@@ -652,6 +758,10 @@ public class SupabaseCloudService : IDisposable
 
     public async Task<bool> HasRemoteCloudChangesAsync(CancellationToken ct = default)
     {
+        if (IsTeamSession)
+        {
+            return true;
+        }
         var current = await GetCloudSyncWatermarkAsync(ct);
         if (string.IsNullOrWhiteSpace(current)) return false;
         return string.IsNullOrWhiteSpace(_lastSyncedCloudWatermark) ||
@@ -1464,7 +1574,17 @@ public class SupabaseCloudService : IDisposable
     {
         if (!await TryRestoreSessionAsync() || !IsConnected || string.IsNullOrWhiteSpace(_accessToken))
         {
-            return new CloudSyncResult(false, "يرجى تسجيل الدخول بحساب الأدمن السحابي أولاً.");
+            return new CloudSyncResult(false, "يرجى تسجيل الدخول السحابي الموحّد أولاً.");
+        }
+
+        if (IsTeamSession)
+        {
+            return await SyncTeamMemberScopeAsync(db);
+        }
+
+        if (!IsAdminSession)
+        {
+            return new CloudSyncResult(false, "صلاحية المدير العام مطلوبة للمزامنة الإدارية الكاملة.");
         }
 
         await _syncLock.WaitAsync();
@@ -1543,9 +1663,62 @@ public class SupabaseCloudService : IDisposable
                 }
             }
 
-            // 1أ. سحب أعضاء الفريق الجدد والتعديلات (الراتب/المنصب/الاسم/التفعيل) المنفّذة من بوابة الموبايل أو زيد AI
+            // 1أ. سحب أعضاء الفريق الجدد والتعديلات (مع توحيد معرّف المدير الأساسي عند التثبيت على جهاز جديد دون تكرار)
             var cloudMembers = await GetTableAsync<JsonElement>("team_members?select=*");
             var localMembersMap = await db.TeamMembers.ToDictionaryAsync(m => m.Id);
+
+            // إذا كان هذا الجهاز جديداً وبه سجل admin افتراضي بمعرّف عشوائي يختلف عن معرّف admin السحابي، نعتمد المعرّف السحابي الموحّد
+            var cloudPrimaryAdminEl = cloudMembers.FirstOrDefault(cm =>
+                cm.TryGetProperty("username", out var uEl) &&
+                string.Equals(uEl.GetString(), "admin", StringComparison.OrdinalIgnoreCase));
+            if (cloudPrimaryAdminEl.ValueKind == JsonValueKind.Object &&
+                cloudPrimaryAdminEl.TryGetProperty("id", out var cAdminIdEl) &&
+                Guid.TryParse(cAdminIdEl.GetString(), out var cloudAdminId) &&
+                !localMembersMap.ContainsKey(cloudAdminId))
+            {
+                var localPlaceholderAdmin = localMembersMap.Values.FirstOrDefault(m =>
+                    string.Equals(m.Username, "admin", StringComparison.OrdinalIgnoreCase) && m.Id != cloudAdminId);
+                if (localPlaceholderAdmin != null)
+                {
+                    var oldId = localPlaceholderAdmin.Id;
+                    var replacementAdmin = new TeamMember
+                    {
+                        Id = cloudAdminId,
+                        FullName = !string.IsNullOrWhiteSpace(GetStringSafe(cloudPrimaryAdminEl, "full_name"))
+                            ? GetStringSafe(cloudPrimaryAdminEl, "full_name").Trim()
+                            : localPlaceholderAdmin.FullName,
+                        Username = "admin",
+                        PasswordHash = localPlaceholderAdmin.PasswordHash,
+                        AccessPinHash = localPlaceholderAdmin.AccessPinHash,
+                        Role = RoleType.Admin,
+                        CustomRoleKey = GetStringSafe(cloudPrimaryAdminEl, "custom_role_key").Trim(),
+                        CustomRoleTitle = GetStringSafe(cloudPrimaryAdminEl, "custom_role_title").Trim(),
+                        Phone = GetStringSafe(cloudPrimaryAdminEl, "phone").Trim(),
+                        Email = GetStringSafe(cloudPrimaryAdminEl, "email").Trim(),
+                        MonthlyRateOrSalary = Math.Max(0m, GetDecimalSafe(cloudPrimaryAdminEl, "monthly_rate_or_salary", 0m)),
+                        IsActive = true,
+                        CreatedAt = localPlaceholderAdmin.CreatedAt
+                    };
+                    db.TeamMembers.Add(replacementAdmin);
+                    await db.SaveChangesAsync();
+
+                    var oldTasks = await db.TaskItems.Where(t => t.AssignedToUserId == oldId).ToListAsync();
+                    foreach (var ot in oldTasks) ot.AssignedToUserId = cloudAdminId;
+                    var oldExps = await db.CompanyExpenses.Where(e => e.TeamMemberId == oldId).ToListAsync();
+                    foreach (var oe in oldExps) oe.TeamMemberId = cloudAdminId;
+
+                    db.TeamMembers.Remove(localPlaceholderAdmin);
+                    var prevAdoptSuppress = db.SuppressSyncNotification;
+                    db.SuppressSyncNotification = true;
+                    try { await db.SaveChangesAsync(); }
+                    finally { db.SuppressSyncNotification = prevAdoptSuppress; }
+
+                    localMembersMap.Remove(oldId);
+                    localMembersMap[cloudAdminId] = replacementAdmin;
+                    pulled++;
+                }
+            }
+
             var localUsernames = localMembersMap.Values
                 .Select(m => m.Username)
                 .Where(u => !string.IsNullOrWhiteSpace(u))
@@ -1689,6 +1862,52 @@ public class SupabaseCloudService : IDisposable
                             pulled++;
                         }
                     }
+                }
+            }
+
+            // 1أ-2. سحب بنود العقود (contract_items) لتوحيد تفاصيل العقود على كل الأجهزة
+            var cloudContractItems = await GetTableAsync<JsonElement>("contract_items?select=*");
+            var localItemsMap = await db.ContractItems.ToDictionaryAsync(ci => ci.Id);
+            foreach (var cci in cloudContractItems)
+            {
+                if (!cci.TryGetProperty("id", out var ciIdEl) || !Guid.TryParse(ciIdEl.GetString(), out var ciId)) continue;
+                if (IsQueuedForDelete("contract_items", ciId)) continue;
+                if (!cci.TryGetProperty("contract_id", out var ciCtrEl) || !Guid.TryParse(ciCtrEl.GetString(), out var ciCtrId) || !localContractsMap.ContainsKey(ciCtrId))
+                    continue;
+                var ciTitle = GetStringSafe(cci, "title");
+                var ciDesc = GetStringSafe(cci, "description");
+                var ciPrice = Math.Max(0m, GetDecimalSafe(cci, "price", 0m));
+                var rawCiRole = GetIntSafe(cci, "target_role", (int)RoleType.Developer);
+                var ciRole = Enum.IsDefined(typeof(RoleType), rawCiRole) ? (RoleType)rawCiRole : RoleType.Developer;
+                var ciHours = Math.Max(0, GetIntSafe(cci, "estimated_hours", 10));
+                var ciUpdatedUtc = cci.TryGetProperty("updated_at", out var ciUpEl) && ciUpEl.ValueKind == JsonValueKind.String && ciUpEl.TryGetDateTime(out var ciUpDt)
+                    ? ciUpDt.ToUniversalTime() : DateTime.MinValue;
+
+                if (!localItemsMap.TryGetValue(ciId, out var lci))
+                {
+                    var addedItem = new ContractItem
+                    {
+                        Id = ciId,
+                        ContractId = ciCtrId,
+                        Title = ciTitle,
+                        Description = ciDesc,
+                        Price = ciPrice,
+                        TargetRole = ciRole,
+                        EstimatedHours = ciHours
+                    };
+                    db.ContractItems.Add(addedItem);
+                    localItemsMap[ciId] = addedItem;
+                    pulled++;
+                }
+                else if (ShouldApplyCloudUpdate(lastSyncUtc, ciUpdatedUtc))
+                {
+                    bool changed = false;
+                    if (!string.IsNullOrWhiteSpace(ciTitle) && lci.Title != ciTitle) { lci.Title = ciTitle; changed = true; }
+                    if (lci.Description != ciDesc) { lci.Description = ciDesc; changed = true; }
+                    if (lci.Price != ciPrice) { lci.Price = ciPrice; changed = true; }
+                    if (lci.TargetRole != ciRole) { lci.TargetRole = ciRole; changed = true; }
+                    if (lci.EstimatedHours != ciHours) { lci.EstimatedHours = ciHours; changed = true; }
+                    if (changed) pulled++;
                 }
             }
 
@@ -2393,7 +2612,7 @@ public class SupabaseCloudService : IDisposable
                 priority = (int)t.Priority,
                 deliverable_link_or_notes = t.DeliverableLinkOrNotes,
                 is_timer_running = t.IsTimerRunning,
-                timer_started_at = t.TimerStartedAt.HasValue ? t.TimerStartedAt.Value.ToUniversalTime() : (DateTime?)null,
+                timer_started_at = AgencyOperationsHelper.NormalizeUtc(t.TimerStartedAt),
                 max_free_revisions = t.MaxFreeRevisions,
                 current_revisions_count = t.CurrentRevisionsCount,
                 created_at = t.CreatedAt.ToUniversalTime(),
@@ -2414,7 +2633,7 @@ public class SupabaseCloudService : IDisposable
                 priority = (int)t.Priority,
                 deliverable_link_or_notes = t.DeliverableLinkOrNotes,
                 is_timer_running = t.IsTimerRunning,
-                timer_started_at = t.TimerStartedAt.HasValue ? t.TimerStartedAt.Value.ToUniversalTime() : (DateTime?)null,
+                timer_started_at = AgencyOperationsHelper.NormalizeUtc(t.TimerStartedAt),
                 max_free_revisions = t.MaxFreeRevisions,
                 current_revisions_count = t.CurrentRevisionsCount,
                 created_at = t.CreatedAt.ToUniversalTime(),
@@ -2918,18 +3137,68 @@ public class SupabaseCloudService : IDisposable
         }
     }
 
-    public async Task<CloudActionResult> SendAdminMessageAsync(Guid roomId, string bodyText, string senderName, string? attachmentName = null, string? attachmentUrl = null)
+    public async Task<(bool Ok, string StoragePath, string Error)> UploadDeliverableFileAsync(Guid scopeId, string fileName, byte[] bytes, string contentType)
+    {
+        if (!await TryRestoreSessionAsync() || !IsConnected || string.IsNullOrWhiteSpace(_accessToken))
+            return (false, string.Empty, "سجل الدخول السحابي أولاً.");
+        if (bytes == null || bytes.Length == 0)
+            return (false, string.Empty, "الملف فارغ.");
+        if (bytes.Length > 25 * 1024 * 1024)
+            return (false, string.Empty, "الحد الأقصى لحجم ملف التسليم هو 25 ميجابايت.");
+
+        var cleanBase = Path.GetFileName(fileName ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(cleanBase) || BlockedChatExtRegex.IsMatch(cleanBase))
+            return (false, string.Empty, "نوع الملف غير مسموح به لأسباب أمنية.");
+
+        var safeName = System.Text.RegularExpressions.Regex.Replace(cleanBase, @"[^a-zA-Z0-9._-]", "_").TrimStart('.');
+        if (string.IsNullOrWhiteSpace(safeName)) safeName = $"deliverable_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}.bin";
+
+        var storagePath = $"deliverables/{scopeId:D}/{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}_{safeName}";
+        if (!IsSafeStoragePath(storagePath))
+            return (false, string.Empty, "مسار الملف غير صالح.");
+
+        try
+        {
+            var escapedPath = string.Join('/', storagePath.Split('/').Select(Uri.EscapeDataString));
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/storage/v1/object/portal-files/{escapedPath}");
+            req.Headers.Add("apikey", Config.PublishableKey);
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
+            req.Headers.Add("x-upsert", "true");
+            var content = new ByteArrayContent(bytes);
+            content.Headers.ContentType = new MediaTypeHeaderValue(string.IsNullOrWhiteSpace(contentType) ? "application/octet-stream" : contentType);
+            req.Content = content;
+            using var resp = await _http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return (false, string.Empty, $"تعذر رفع ملف التسليم: {(int)resp.StatusCode}");
+            }
+            return (true, storagePath, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            return (false, string.Empty, $"تعذر رفع ملف التسليم: {ex.Message}");
+        }
+    }
+
+    public Task<CloudActionResult> SendAdminMessageAsync(Guid roomId, string bodyText, string senderName, string? attachmentName = null, string? attachmentUrl = null) =>
+        SendChatMessageAsync(roomId, bodyText, senderName, attachmentName, attachmentUrl);
+
+    /// <summary>
+    /// إرسال رسالة محادثة (نص/صورة/ملف/تسجيل صوتي) مع تمرير دور المرسل الحقيقي (admin أو team_member) المتوافق مع RLS.
+    /// </summary>
+    public async Task<CloudActionResult> SendChatMessageAsync(Guid roomId, string bodyText, string senderName, string? attachmentName = null, string? attachmentUrl = null)
     {
         if (!await TryRestoreSessionAsync() || !IsConnected || !AuthenticatedUserId.HasValue || string.IsNullOrWhiteSpace(_accessToken))
             return new CloudActionResult(false, "سجل الدخول السحابي أولاً.");
 
+        var senderRole = string.IsNullOrWhiteSpace(AuthenticatedRole) ? "admin" : AuthenticatedRole;
         using var req = CreateRestRequest(HttpMethod.Post, "chat_messages", _accessToken);
         req.Content = new StringContent(JsonSerializer.Serialize(new
         {
             room_id = roomId,
             sender_id = AuthenticatedUserId.Value,
-            sender_name = senderName,
-            sender_role = "admin",
+            sender_name = string.IsNullOrWhiteSpace(senderName) ? (AuthenticatedFullName ?? "مستخدم") : senderName,
+            sender_role = senderRole,
             body = (bodyText ?? string.Empty).Trim(),
             attachment_name = attachmentName ?? string.Empty,
             attachment_url = attachmentUrl ?? string.Empty
@@ -2938,6 +3207,297 @@ public class SupabaseCloudService : IDisposable
         return resp.IsSuccessStatusCode
             ? new CloudActionResult(true, "تم إرسال الرسالة.")
             : new CloudActionResult(false, await resp.Content.ReadAsStringAsync());
+    }
+
+    /// <summary>
+    /// تقديم طلب سلفة جديد مباشرة من عضو الفريق إلى الإدارة عبر Supabase RLS.
+    /// </summary>
+    public async Task<CloudActionResult> SubmitTeamAdvanceRequestAsync(decimal amount, string reason)
+    {
+        if (!await TryRestoreSessionAsync() || !IsConnected || !AuthenticatedUserId.HasValue || !LinkedEntityId.HasValue || string.IsNullOrWhiteSpace(_accessToken))
+            return new CloudActionResult(false, "يرجى تسجيل الدخول بحساب عضو الفريق السحابي أولاً.");
+        var cleanAmt = Math.Round(amount, 2, MidpointRounding.AwayFromZero);
+        var cleanReason = (reason ?? string.Empty).Trim();
+        if (cleanAmt <= 0m) return new CloudActionResult(false, "يرجى إدخال مبلغ سلفة أكبر من صفر.");
+        if (string.IsNullOrWhiteSpace(cleanReason)) return new CloudActionResult(false, "يرجى كتابة سبب أو تفاصيل السلفة.");
+
+        using var req = CreateRestRequest(HttpMethod.Post, "advance_requests", _accessToken);
+        req.Content = new StringContent(JsonSerializer.Serialize(new
+        {
+            team_member_id = LinkedEntityId.Value,
+            requested_by_user_id = AuthenticatedUserId.Value,
+            amount = cleanAmt,
+            reason = cleanReason,
+            status = "pending",
+            admin_note = string.Empty
+        }), Encoding.UTF8, "application/json");
+        using var resp = await _http.SendAsync(req);
+        return resp.IsSuccessStatusCode
+            ? new CloudActionResult(true, "تم إرسال طلب السلفة إلى الإدارة بنجاح.")
+            : new CloudActionResult(false, $"تعذر إرسال طلب السلفة: {await resp.Content.ReadAsStringAsync()}");
+    }
+
+    /// <summary>
+    /// دفع تحديث فوري لمهمة واحدة إلى Supabase (يعمل للمدير ولعضو الفريق معاً للعداد والتسليمات والحالة).
+    /// </summary>
+    public async Task<bool> PushSingleTaskUpdateAsync(TaskItem task)
+    {
+        if (task == null || !await TryRestoreSessionAsync() || !IsConnected || string.IsNullOrWhiteSpace(_accessToken))
+            return false;
+
+        try
+        {
+            using var req = CreateRestRequest(new HttpMethod("PATCH"), $"task_items?id=eq.{task.Id:D}", _accessToken);
+            req.Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                status = (int)task.Status,
+                progress_percentage = Math.Clamp(task.ProgressPercentage, 0, 100),
+                actual_hours_spent = Math.Max(0m, Math.Round(task.ActualHoursSpent, 4, MidpointRounding.AwayFromZero)),
+                is_timer_running = task.IsTimerRunning,
+                timer_started_at = AgencyOperationsHelper.NormalizeUtc(task.TimerStartedAt),
+                deliverable_link_or_notes = task.DeliverableLinkOrNotes ?? string.Empty,
+                current_revisions_count = Math.Max(0, task.CurrentRevisionsCount),
+                completed_at = task.CompletedAt.HasValue ? task.CompletedAt.Value.ToUniversalTime() : (DateTime?)null,
+                updated_at = DateTime.UtcNow
+            }, JsonOpts), Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req);
+            return resp.IsSuccessStatusCode;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// مزامنة نطاق عضو الفريق فقط (محمي بسياسات RLS): يسحب ملف العضو والمشاريع المرتبطة ومهامه فقط ويُحدّث قاعدة البيانات المحلية.
+    /// </summary>
+    public async Task<CloudSyncResult> SyncTeamMemberScopeAsync(AppDbContext db)
+    {
+        if (!await TryRestoreSessionAsync() || !IsTeamSession || !LinkedEntityId.HasValue || string.IsNullOrWhiteSpace(_accessToken))
+        {
+            return new CloudSyncResult(false, "يلزم تسجيل الدخول بحساب عضو الفريق السحابي أولاً.");
+        }
+
+        await _syncLock.WaitAsync();
+        try
+        {
+            db.ChangeTracker.Clear();
+            int pulled = 0;
+            var myMemberId = LinkedEntityId.Value;
+
+            // 1. سحب سجل عضو الفريق نفسه فقط
+            var cloudMembers = await GetTableAsync<JsonElement>("team_members?select=*");
+            var localMembers = await db.TeamMembers.ToDictionaryAsync(m => m.Id);
+            foreach (var cm in cloudMembers)
+            {
+                if (!cm.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var mid)) continue;
+                var cloudName = GetStringSafe(cm, "full_name").Trim();
+                var cloudUser = GetStringSafe(cm, "username").Trim();
+                var rawRole = GetIntSafe(cm, "role_type", (int)RoleType.Developer);
+                var safeRole = Enum.IsDefined(typeof(RoleType), rawRole) && (RoleType)rawRole != RoleType.Admin
+                    ? (RoleType)rawRole : RoleType.Developer;
+                var customKey = GetStringSafe(cm, "custom_role_key").Trim();
+                var customTitle = GetStringSafe(cm, "custom_role_title").Trim();
+                var phone = GetStringSafe(cm, "phone").Trim();
+                var email = GetStringSafe(cm, "email").Trim();
+                var salary = Math.Max(0m, GetDecimalSafe(cm, "monthly_rate_or_salary", 0m));
+                var active = !cm.TryGetProperty("is_active", out var aEl) || aEl.ValueKind != JsonValueKind.False;
+
+                if (!localMembers.TryGetValue(mid, out var lmem))
+                {
+                    lmem = new TeamMember
+                    {
+                        Id = mid,
+                        FullName = string.IsNullOrWhiteSpace(cloudName) ? AuthenticatedFullName : cloudName,
+                        Username = string.IsNullOrWhiteSpace(cloudUser) ? $"member_{mid:N}"[..15] : cloudUser,
+                        Role = safeRole,
+                        CustomRoleKey = customKey,
+                        CustomRoleTitle = customTitle,
+                        Phone = phone,
+                        Email = email,
+                        MonthlyRateOrSalary = salary,
+                        IsActive = active,
+                        CreatedAt = DateTime.Now
+                    };
+                    db.TeamMembers.Add(lmem);
+                    localMembers[mid] = lmem;
+                    pulled++;
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(cloudName)) lmem.FullName = cloudName;
+                    lmem.Role = safeRole;
+                    lmem.CustomRoleKey = customKey;
+                    lmem.CustomRoleTitle = customTitle;
+                    lmem.Phone = phone;
+                    lmem.Email = email;
+                    lmem.MonthlyRateOrSalary = salary;
+                    lmem.IsActive = active;
+                    pulled++;
+                }
+            }
+
+            // ضمان وجود سجل عضو الفريق محلياً حتى لو لم تُعاد صفوف
+            if (!localMembers.ContainsKey(myMemberId))
+            {
+                var fallback = new TeamMember
+                {
+                    Id = myMemberId,
+                    FullName = string.IsNullOrWhiteSpace(AuthenticatedFullName) ? (AuthenticatedEmail ?? "عضو فريق") : AuthenticatedFullName,
+                    Username = $"member_{myMemberId:N}"[..15],
+                    Role = RoleType.Developer,
+                    Email = AuthenticatedEmail ?? string.Empty,
+                    IsActive = true
+                };
+                db.TeamMembers.Add(fallback);
+                localMembers[myMemberId] = fallback;
+            }
+
+            // 2. سحب العقود المرتبطة بمهام العضو (قراءة فقط لإظهار اسم المشروع)
+            var cloudContracts = await GetTableAsync<JsonElement>("contracts?select=id,client_id,contract_number,title,status,delivery_deadline,created_at");
+            var localClients = await db.Clients.ToDictionaryAsync(c => c.Id);
+            var localContracts = await db.Contracts.ToDictionaryAsync(c => c.Id);
+            foreach (var cctr in cloudContracts)
+            {
+                if (!cctr.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var ctrId)) continue;
+                var clId = cctr.TryGetProperty("client_id", out var clEl) && Guid.TryParse(clEl.GetString(), out var pcl) ? pcl : Guid.Empty;
+                if (clId == Guid.Empty) continue;
+                if (!localClients.ContainsKey(clId))
+                {
+                    var stubClient = new Client { Id = clId, FullName = "عميل المشروع", CompanyName = string.Empty };
+                    db.Clients.Add(stubClient);
+                    localClients[clId] = stubClient;
+                }
+                var title = GetStringSafe(cctr, "title");
+                var num = GetStringSafe(cctr, "contract_number");
+                var rawSt = GetIntSafe(cctr, "status", (int)ContractStatus.Active);
+                var safeSt = Enum.IsDefined(typeof(ContractStatus), rawSt) ? (ContractStatus)rawSt : ContractStatus.Active;
+                var dl = cctr.TryGetProperty("delivery_deadline", out var ddEl) && ddEl.ValueKind == JsonValueKind.String && ddEl.TryGetDateTime(out var ddt)
+                    ? ddt.ToLocalTime() : DateTime.Now.AddDays(30);
+
+                if (!localContracts.TryGetValue(ctrId, out var lctr))
+                {
+                    lctr = new Contract
+                    {
+                        Id = ctrId,
+                        ClientId = clId,
+                        ContractNumber = num,
+                        Title = title,
+                        TotalAmount = 0m,
+                        Status = safeSt,
+                        DeliveryDeadline = dl
+                    };
+                    db.Contracts.Add(lctr);
+                    localContracts[ctrId] = lctr;
+                    pulled++;
+                }
+                else
+                {
+                    if (!string.IsNullOrWhiteSpace(title)) lctr.Title = title;
+                    lctr.Status = safeSt;
+                    lctr.DeliveryDeadline = dl;
+                }
+            }
+
+            // 3. سحب مهام العضو فقط (مع حالة العداد بتوقيت UTC الدقيق) وإزالة المهام المحذوفة سحابياً
+            var cloudTasks = await GetTableAsync<JsonElement>("task_items?select=*");
+            var localTasks = await db.TaskItems.ToDictionaryAsync(t => t.Id);
+            var cloudTaskIds = new HashSet<Guid>();
+            foreach (var ct in cloudTasks)
+            {
+                if (!ct.TryGetProperty("id", out var tidEl) || !Guid.TryParse(tidEl.GetString(), out var tid)) continue;
+                cloudTaskIds.Add(tid);
+                var rawSt = GetIntSafe(ct, "status", (int)TaskItemStatus.Pending);
+                var st = Enum.IsDefined(typeof(TaskItemStatus), rawSt) ? (TaskItemStatus)rawSt : TaskItemStatus.Pending;
+                var rawPr = GetIntSafe(ct, "priority", (int)TaskPriority.Medium);
+                var pr = Enum.IsDefined(typeof(TaskPriority), rawPr) ? (TaskPriority)rawPr : TaskPriority.Medium;
+                var title = GetStringSafe(ct, "title");
+                var desc = GetStringSafe(ct, "description");
+                var notes = GetStringSafe(ct, "deliverable_link_or_notes");
+                var pct = Math.Clamp(GetIntSafe(ct, "progress_percentage", 0), 0, 100);
+                var est = Math.Max(0m, GetDecimalSafe(ct, "estimated_hours", 4m));
+                var act = Math.Max(0m, GetDecimalSafe(ct, "actual_hours_spent", 0m));
+                var running = ct.TryGetProperty("is_timer_running", out var trEl) && trEl.ValueKind == JsonValueKind.True;
+                DateTime? startUtc = ct.TryGetProperty("timer_started_at", out var tsEl) && tsEl.ValueKind == JsonValueKind.String && tsEl.TryGetDateTime(out var tsDt)
+                    ? DateTime.SpecifyKind(tsDt.ToUniversalTime(), DateTimeKind.Utc) : null;
+                DateTime? compAt = ct.TryGetProperty("completed_at", out var cpEl) && cpEl.ValueKind == JsonValueKind.String && cpEl.TryGetDateTime(out var cpDt)
+                    ? cpDt.ToLocalTime() : null;
+                var deadline = ct.TryGetProperty("deadline", out var dlEl) && dlEl.ValueKind == JsonValueKind.String && dlEl.TryGetDateTime(out var dldt)
+                    ? dldt.ToLocalTime() : DateTime.Now.AddDays(7);
+                Guid? ctrId = ct.TryGetProperty("contract_id", out var cidEl) && cidEl.ValueKind == JsonValueKind.String && Guid.TryParse(cidEl.GetString(), out var pcid) && localContracts.ContainsKey(pcid)
+                    ? pcid : null;
+
+                if (!localTasks.TryGetValue(tid, out var lt))
+                {
+                    lt = new TaskItem
+                    {
+                        Id = tid,
+                        Title = title,
+                        Description = desc,
+                        ContractId = ctrId,
+                        AssignedToUserId = myMemberId,
+                        Deadline = deadline,
+                        EstimatedHours = est,
+                        ActualHoursSpent = act,
+                        ProgressPercentage = pct,
+                        Status = st,
+                        Priority = pr,
+                        DeliverableLinkOrNotes = notes,
+                        IsTimerRunning = running,
+                        TimerStartedAt = startUtc,
+                        MaxFreeRevisions = Math.Max(0, GetIntSafe(ct, "max_free_revisions", 2)),
+                        CurrentRevisionsCount = Math.Max(0, GetIntSafe(ct, "current_revisions_count", 0)),
+                        CompletedAt = compAt
+                    };
+                    db.TaskItems.Add(lt);
+                    localTasks[tid] = lt;
+                    pulled++;
+                }
+                else
+                {
+                    lt.Title = string.IsNullOrWhiteSpace(title) ? lt.Title : title;
+                    lt.Description = desc;
+                    lt.ContractId = ctrId;
+                    lt.Deadline = deadline;
+                    lt.EstimatedHours = est;
+                    lt.ActualHoursSpent = act;
+                    lt.ProgressPercentage = pct;
+                    lt.Status = st;
+                    lt.Priority = pr;
+                    lt.DeliverableLinkOrNotes = notes;
+                    lt.IsTimerRunning = running;
+                    lt.TimerStartedAt = startUtc;
+                    lt.CompletedAt = compAt;
+                    pulled++;
+                }
+            }
+
+            foreach (var stale in localTasks.Values.Where(t => !cloudTaskIds.Contains(t.Id)).ToList())
+            {
+                db.TaskItems.Remove(stale);
+            }
+
+            var prevSup = db.SuppressSyncNotification;
+            db.SuppressSyncNotification = true;
+            try { await db.SaveChangesAsync(); }
+            finally { db.SuppressSyncNotification = prevSup; }
+
+            Config.LastSyncedAtUtc = DateTime.UtcNow;
+            SaveConfig(Config);
+
+            var res = new CloudSyncResult(true, $"تمت مزامنة مهامك السحابية بنجاح (تحديث {pulled} سجل).", 0, pulled);
+            try { OnSyncCompleted?.Invoke(res); } catch { }
+            return res;
+        }
+        catch (Exception ex)
+        {
+            return new CloudSyncResult(false, $"تعذر مزامنة مهام عضو الفريق: {ex.Message}");
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
     }
 
     public async Task<List<CloudChatRoomMemberDto>> GetChatRoomMembersAsync(Guid roomId) =>

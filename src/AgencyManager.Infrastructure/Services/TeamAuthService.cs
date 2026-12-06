@@ -88,6 +88,48 @@ public class TeamAuthService
             : new PinOperationResult(false, "لم يتم العثور على عضو الفريق.");
     }
 
+    /// <summary>
+    /// تهيئة رمز PIN سريع محلي لعضو فريق موثّق سحابياً على جهازه الشخصي (لا يُسمح به نهائياً لحسابات Admin).
+    /// </summary>
+    public PinOperationResult EnrollSelfWorkstationPin(Guid verifiedTeamMemberId, string newPin)
+    {
+        var normalized = AdminPinService.NormalizeDigits(newPin);
+        if (normalized.Length != 6 || AdminPinService.IsWeakDefaultPin(normalized))
+        {
+            return new PinOperationResult(false, "يجب اختيار رمز شخصي من 6 أرقام وعدم استخدام 123456 أو 000000.");
+        }
+
+        if (string.IsNullOrWhiteSpace(_sqliteDbPath) || !File.Exists(_sqliteDbPath))
+        {
+            return new PinOperationResult(false, "قاعدة البيانات المحلية غير متوفرة.");
+        }
+
+        var hash = _security.HashPassword(normalized);
+        var connStr = new SqliteConnectionStringBuilder { DataSource = _sqliteDbPath }.ToString();
+        using var conn = new SqliteConnection(connStr);
+        conn.Open();
+        EnsureColumnExists(conn);
+
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            UPDATE TeamMembers
+            SET AccessPinHash = @Hash, FailedPinAttempts = 0, PinLockoutUntilUtc = NULL
+            WHERE UPPER(Id) = UPPER(@Id) AND Role <> @AdminRole AND LOWER(Username) <> 'admin';";
+        cmd.Parameters.AddWithValue("@Hash", hash);
+        cmd.Parameters.AddWithValue("@Id", verifiedTeamMemberId.ToString("D"));
+        cmd.Parameters.AddWithValue("@AdminRole", (int)RoleType.Admin);
+        var rows = cmd.ExecuteNonQuery();
+
+        if (rows > 0)
+        {
+            _auditSvc?.LogEvent("TeamWorkstationPinEnrolled", "TeamMember", RoleType.Developer, $"MemberId={verifiedTeamMemberId}", "Info");
+        }
+
+        return rows > 0
+            ? new PinOperationResult(true, "تم تعيين رمز الدخول السريع لحسابك على هذا الجهاز بنجاح.")
+            : new PinOperationResult(false, "تعذر ربط الرمز السريع بحساب عضو الفريق.");
+    }
+
     public TeamAuthResult AuthenticateMember(Guid memberId, string enteredCredential)
     {
         if (string.IsNullOrWhiteSpace(_sqliteDbPath) || !File.Exists(_sqliteDbPath))

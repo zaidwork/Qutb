@@ -1,7 +1,10 @@
+@using Microsoft.Extensions.DependencyInjection
 @inject AdminPinService PinService
 @inject AppState State
 @inject AppDbContext Db
+@inject IServiceScopeFactory ScopeFactory
 @inject TeamAuthService TeamAuth
+@inject SupabaseCloudService CloudSvc
 @inject IBiometricAuthService Biometrics
 @inject IJSRuntime JS
 @implements IAsyncDisposable
@@ -46,7 +49,7 @@
             </span>
         </p>
 
-        @if (!PinService.NeedsInitialSetup && !PinService.IsTamperedLocked && !ShowRecoveryMode && string.IsNullOrEmpty(PendingRecoveryKey) && TeamMembers.Count > 0)
+        @if (!PinService.NeedsInitialSetup && !IsTeamWorkstationMode && !PinService.IsTamperedLocked && !ShowRecoveryMode && !ShowCloudLoginMode && string.IsNullOrEmpty(PendingRecoveryKey) && TeamMembers.Count > 0)
         {
             <div class="account-switcher-pills">
                 <button type="button"
@@ -107,25 +110,95 @@
                 <p class="auth-card-desc">تم رصد حذف أو عبث شامل بجميع مخازن الأمان بعد التهيئة. يرفض النظام العودة للرمز الافتراضي 123456 حفاظاً على سرية بياناتك.</p>
             </div>
         }
-        else if (PinService.NeedsInitialSetup)
+        else if (NeedsUnifiedOnboarding || ShowCloudLoginMode)
         {
-            <div class="apple-glass-auth-card">
-                <h2 class="auth-card-title">تفعيل الحماية المشددة — إعداد أولي</h2>
-                <p class="auth-card-desc">أنشئ رمز PIN مخصصاً من 6 أرقام (ممنوع 123456 أو 000000). سيتم تأمينه بتجزئة PBKDF2 ومخزن ثلاثي الحصانة.</p>
-
-                @if (!string.IsNullOrEmpty(ErrorMessage))
+            <div class="apple-glass-auth-card" style="max-width: 440px;">
+                @if (IsCheckingCloudStatus)
                 {
-                    <div class="apple-auth-shake-alert" style="margin: 8px 0 12px 0;">
-                        <span>@ErrorMessage</span>
+                    <h2 class="auth-card-title">جاري الاتصال بقاعدة البيانات الموحدة...</h2>
+                    <p class="auth-card-desc">يتم التحقق تلقائياً من وجود حساب المدير الأساسي في السحابة قبل تهيئة هذا الجهاز.</p>
+                    <div style="display:flex; justify-content:center; padding: 14px 0;">
+                        <span class="apple-spinner" style="width: 26px; height: 26px; border-width: 3px; border-color: rgba(0,113,227,0.2); border-top-color: #0071E3;"></span>
                     </div>
                 }
+                else if (NeedsUnifiedOnboarding && !CloudStatus.Reachable)
+                {
+                    <h2 class="auth-card-title">يلزم الاتصال بالإنترنت للتفعيل الموحّد</h2>
+                    <p class="auth-card-desc">لضمان عدم إنشاء حساب مدير مكرر وتوحيد قاعدة البيانات بين الأجهزة، يجب الاتصال بالإنترنت عند التثبيت الأول.</p>
+                    @if (!string.IsNullOrEmpty(ErrorMessage))
+                    {
+                        <div class="apple-auth-shake-alert" style="margin: 8px 0 12px 0;"><span>@ErrorMessage</span></div>
+                    }
+                    <button type="button" class="apple-setup-submit" @onclick="CheckCloudPortalReadinessAsync">
+                        إعادة التحقق من الخادم السحابي
+                    </button>
+                }
+                else if (NeedsUnifiedOnboarding && !CloudStatus.HasAdmin && !ShowCloudLoginMode)
+                {
+                    <h2 class="auth-card-title">تأسيس المنظومة لأول مرة — المدير الأساسي</h2>
+                    <p class="auth-card-desc">أنت أول مستخدم على قاعدة البيانات الموحدة؛ هذا الحساب سيكون <strong>المدير الأساسي (المالك)</strong>، وأي جهاز يُثبّت لاحقاً سيدخل بحسابات الفريق أو بتسجيل دخول المدير فقط.</p>
 
-                <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="الرمز السري الجديد (6 أرقام)" @bind="SetupPin" />
-                <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد الرمز السري" @bind="ConfirmSetupPin" />
+                    @if (!string.IsNullOrEmpty(ErrorMessage))
+                    {
+                        <div class="apple-auth-shake-alert" style="margin: 8px 0 12px 0;"><span>@ErrorMessage</span></div>
+                    }
 
-                <button type="button" class="apple-setup-submit" @onclick="HandleInitialSetup">
-                    تفعيل الحماية وتوليد مفتاح الطوارئ
-                </button>
+                    <input type="text" class="apple-setup-input" placeholder="الاسم الكامل للمدير الأساسي (مثلاً: كمال)" @bind="BootstrapFullName" disabled="@IsValidating" />
+                    <input type="email" class="apple-setup-input font-mono dir-ltr" placeholder="البريد الإلكتروني الموحّد (مثلاً: admin@vivid.com)" @bind="BootstrapEmail" disabled="@IsValidating" />
+                    <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة مرور الحساب السحابي (8+ أحرف)" @bind="BootstrapPassword" disabled="@IsValidating" />
+                    @if (CloudStatus.BootstrapSecretConfigured)
+                    {
+                        <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="رمز التأسيس السري (AGENCY_BOOTSTRAP_SECRET)" @bind="BootstrapSecret" disabled="@IsValidating" />
+                    }
+                    <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="رمز PIN السريع لهذا الجهاز (6 أرقام)" @bind="SetupPin" disabled="@IsValidating" />
+                    <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد رمز PIN السريع" @bind="ConfirmSetupPin" disabled="@IsValidating" />
+
+                    <button type="button" class="apple-setup-submit" disabled="@IsValidating" @onclick="HandleFirstUserOwnerBootstrapAsync">
+                        @(IsValidating ? "جاري تأسيس المدير الأساسي..." : "تأسيس المدير الأساسي وتفعيل المنظومة")
+                    </button>
+                }
+                else
+                {
+                    <h2 class="auth-card-title">@(NeedsUnifiedOnboarding ? "تسجيل الدخول للمنظومة الموحدة" : "تبديل / تسجيل دخول بحساب سحابي")</h2>
+                    <p class="auth-card-desc">
+                        @if (NeedsUnifiedOnboarding)
+                        {
+                            <span>يوجد <strong>حساب مدير أساسي</strong> مسجّل للمنظومة بالفعل. سجّل الدخول بحسابك الموحّد (<strong>عضو فريق</strong> أو <strong>حساب المدير</strong>) لسحب بياناتك تلقائياً دون صلاحيات إدارية زائدة.</span>
+                        }
+                        else
+                        {
+                            <span>أدخل البريد الإلكتروني وكلمة المرور لحسابك السحابي (عضو فريق أو مدير) لربط هذا الجهاز وسحب بياناتك الموحدة.</span>
+                        }
+                    </p>
+
+                    @if (!string.IsNullOrEmpty(ErrorMessage))
+                    {
+                        <div class="apple-auth-shake-alert" style="margin: 8px 0 12px 0;"><span>@ErrorMessage</span></div>
+                    }
+
+                    @if (IsClientOnlyNotice)
+                    {
+                        <button type="button" class="apple-action-chip" style="margin-bottom: 10px; border-color: rgba(0,113,227,0.35); color: #0071E3; font-weight: 700;" @onclick="OpenClientWebPortal">
+                            <span>فتح بوابة العملاء على الويب ←</span>
+                        </button>
+                    }
+
+                    <input type="email" class="apple-setup-input font-mono dir-ltr" placeholder="البريد الإلكتروني السحابي" @bind="CloudLoginEmail" disabled="@IsValidating" />
+                    <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة المرور السحابية" @bind="CloudLoginPassword" disabled="@IsValidating" />
+                    <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="اختر رمز PIN سريع لهذا الجهاز (6 أرقام)" @bind="SetupPin" disabled="@IsValidating" />
+                    <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد رمز PIN السريع" @bind="ConfirmSetupPin" disabled="@IsValidating" />
+
+                    <button type="button" class="apple-setup-submit" disabled="@IsValidating" @onclick="HandleUnifiedCloudSignInAsync">
+                        @(IsValidating ? "جاري التحقق وسحب البيانات الموحدة..." : "دخول وسحب البيانات من قاعدة البيانات الموحدة")
+                    </button>
+
+                    @if (!NeedsUnifiedOnboarding)
+                    {
+                        <button type="button" class="apple-action-chip" style="margin-top: 8px;" disabled="@IsValidating" @onclick="ToggleCloudLoginMode">
+                            <span>العودة لإدخال رمز PIN</span>
+                        </button>
+                    }
+                }
             </div>
         }
         else if (ShowRecoveryMode)
@@ -243,7 +316,7 @@
                     <span>@(ShowVirtualPad ? "إخفاء لوحة الأرقام" : "لوحة أرقام اللمس")</span>
                 </button>
 
-                @if (SelectedMember == null)
+                @if (SelectedMember == null && !IsTeamWorkstationMode)
                 {
                     @if (BiometricAvailable && State.Preferences.BiometricUnlockEnabled && !PinService.IsLockedOut)
                     {
@@ -259,6 +332,10 @@
                         <span>نسيت الرمز؟ استرداد</span>
                     </button>
                 }
+
+                <button type="button" class="apple-action-chip" @onclick="ToggleCloudLoginMode">
+                    <span>دخول بحساب سحابي</span>
+                </button>
 
                 @if (EnteredPin.Length > 0)
                 {
@@ -938,6 +1015,17 @@
     private string? PendingRecoveryKey;
     private bool HasConfirmedRecoverySave = false;
 
+    private bool IsCheckingCloudStatus = false;
+    private bool ShowCloudLoginMode = false;
+    private bool IsClientOnlyNotice = false;
+    private CloudPortalStatusResult CloudStatus = new(false, true, 0);
+    private string BootstrapFullName = string.Empty;
+    private string BootstrapEmail = string.Empty;
+    private string BootstrapPassword = string.Empty;
+    private string BootstrapSecret = string.Empty;
+    private string CloudLoginEmail = string.Empty;
+    private string CloudLoginPassword = string.Empty;
+
     private string RecoveryKeyInput = string.Empty;
     private string RecoveryNewPin = string.Empty;
     private string RecoveryConfirmPin = string.Empty;
@@ -953,6 +1041,9 @@
     private string CurrentDateArabic => GetArabicDate();
     private System.Threading.Timer? _clockTimer;
 
+    private bool IsTeamWorkstationMode => CloudSvc.IsTeamWorkstationConfigured && PinService.NeedsInitialSetup;
+    private bool NeedsUnifiedOnboarding => PinService.NeedsInitialSetup && !IsTeamWorkstationMode;
+
     private string DisplayLockName => SelectedMember?.FullName ?? State.AdminGreetingName;
     private string DisplayLockSubtitle => SelectedMember != null ? SelectedMember.DisplayRoleTitle : State.Preferences.AdminRoleTitle;
     private string DisplayLockInitial => string.IsNullOrWhiteSpace(DisplayLockName) ? "ك" : DisplayLockName.Substring(0, 1);
@@ -960,9 +1051,10 @@
     private bool IsStandardPinPadActive =>
         string.IsNullOrEmpty(PendingRecoveryKey) &&
         !PinService.IsTamperedLocked &&
-        !PinService.NeedsInitialSetup &&
+        !NeedsUnifiedOnboarding &&
         !ShowRecoveryMode &&
-        (SelectedMember != null || !PinService.IsLockedOut);
+        !ShowCloudLoginMode &&
+        (SelectedMember != null || (!IsTeamWorkstationMode && !PinService.IsLockedOut));
 
     protected override async Task OnInitializedAsync()
     {
@@ -976,6 +1068,26 @@
             }
         }, null, 1000, 1000);
 
+        await ReloadLocalTeamMembersAsync();
+
+        if (IsTeamWorkstationMode && CloudSvc.Config.LinkedEntityId.HasValue)
+        {
+            SelectedMember = TeamMembers.FirstOrDefault(m => m.Id == CloudSvc.Config.LinkedEntityId.Value);
+            if (SelectedMember == null)
+            {
+                ShowCloudLoginMode = true;
+            }
+        }
+        else if (NeedsUnifiedOnboarding)
+        {
+            await CheckCloudPortalReadinessAsync();
+        }
+
+        BiometricAvailable = await Biometrics.IsAvailableAsync();
+    }
+
+    private async Task ReloadLocalTeamMembersAsync()
+    {
         try
         {
             Db.ChangeTracker.Clear();
@@ -990,8 +1102,276 @@
                 .ToList();
         }
         catch { }
+    }
 
-        BiometricAvailable = await Biometrics.IsAvailableAsync();
+    private async Task CheckCloudPortalReadinessAsync()
+    {
+        IsCheckingCloudStatus = true;
+        ErrorMessage = string.Empty;
+        StateHasChanged();
+        try
+        {
+            CloudStatus = await CloudSvc.GetCloudPortalStatusAsync();
+            if (!CloudStatus.Reachable)
+            {
+                ErrorMessage = CloudStatus.ErrorMessage ?? "تعذر الوصول للخادم السحابي حالياً.";
+            }
+        }
+        catch (Exception ex)
+        {
+            CloudStatus = new CloudPortalStatusResult(false, true, 0, false, ex.Message);
+            ErrorMessage = $"تعذر فحص قاعدة البيانات الموحدة: {ex.Message}";
+        }
+        finally
+        {
+            IsCheckingCloudStatus = false;
+            StateHasChanged();
+        }
+    }
+
+    private void ToggleCloudLoginMode()
+    {
+        ShowCloudLoginMode = !ShowCloudLoginMode;
+        ShowRecoveryMode = false;
+        IsClientOnlyNotice = false;
+        ErrorMessage = string.Empty;
+        IsError = false;
+        EnteredPin = string.Empty;
+        SetupPin = string.Empty;
+        ConfirmSetupPin = string.Empty;
+        CloudLoginPassword = string.Empty;
+    }
+
+    private async Task OpenClientWebPortal()
+    {
+        var url = SupabaseCloudService.SanitizePortalUrl(CloudSvc.Config.WebPortalBaseUrl);
+        if (string.IsNullOrWhiteSpace(url)) url = AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl;
+        try { await JS.InvokeVoidAsync("open", url, "_blank", "noopener,noreferrer"); } catch { }
+    }
+
+    private async Task HandleFirstUserOwnerBootstrapAsync()
+    {
+        if (IsValidating) return;
+        ErrorMessage = string.Empty;
+
+        var fullName = (BootstrapFullName ?? string.Empty).Trim();
+        var pin = AdminPinService.NormalizeDigits(SetupPin);
+        var confirm = AdminPinService.NormalizeDigits(ConfirmSetupPin);
+
+        if (string.IsNullOrWhiteSpace(fullName))
+        {
+            ErrorMessage = "يرجى إدخال الاسم الكامل للمدير الأساسي.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(BootstrapEmail))
+        {
+            ErrorMessage = "يرجى إدخال البريد الإلكتروني الموحّد للمدير.";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(BootstrapPassword) || BootstrapPassword.Length < 8)
+        {
+            ErrorMessage = "كلمة مرور الحساب السحابي يجب أن لا تقل عن 8 أحرف.";
+            return;
+        }
+        if (pin.Length != 6 || AdminPinService.IsWeakDefaultPin(pin))
+        {
+            ErrorMessage = "اختر رمز PIN مكوناً من 6 أرقام (ممنوع 123456 أو 000000).";
+            return;
+        }
+        if (pin != confirm)
+        {
+            ErrorMessage = "رمز PIN وتأكيده غير متطابقين.";
+            return;
+        }
+
+        IsValidating = true;
+        StateHasChanged();
+        try
+        {
+            var bootRes = await CloudSvc.BootstrapFirstAdminAsync(fullName, BootstrapEmail, BootstrapPassword, BootstrapSecret);
+            if (!bootRes.Success)
+            {
+                ErrorMessage = bootRes.Message;
+                // إذا كان قد تأسس مدير للتو بالتوازي نعيد فحص الحالة ليظهر نموذج الدخول الموحّد
+                await CheckCloudPortalReadinessAsync();
+                return;
+            }
+
+            State.Preferences.AdminGreetingName = fullName;
+            State.Preferences.AdminEmail = bootRes.NormalizedEmail ?? BootstrapEmail.Trim().ToLowerInvariant();
+            State.SavePreferences();
+
+            using (var scope = ScopeFactory.CreateScope())
+            {
+                var syncDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                var localAdmin = await syncDb.TeamMembers.FirstOrDefaultAsync(m => m.Username == "admin" || m.Role == RoleType.Admin);
+                if (localAdmin != null)
+                {
+                    localAdmin.FullName = fullName;
+                    localAdmin.Email = State.Preferences.AdminEmail;
+                    await syncDb.SaveChangesAsync();
+                }
+                await CloudSvc.SyncWithCloudAsync(syncDb);
+            }
+
+            var pinRes = PinService.CompleteInitialSetup(pin);
+            if (!pinRes.Success)
+            {
+                ErrorMessage = pinRes.Message;
+                return;
+            }
+
+            PendingSetupPin = pin;
+            PendingRecoveryKey = pinRes.RecoveryKey;
+            HasConfirmedRecoverySave = false;
+            SetupPin = string.Empty;
+            ConfirmSetupPin = string.Empty;
+            BootstrapPassword = string.Empty;
+            BootstrapSecret = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"تعذر إتمام تأسيس المدير الأساسي: {ex.Message}";
+        }
+        finally
+        {
+            IsValidating = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task HandleUnifiedCloudSignInAsync()
+    {
+        if (IsValidating) return;
+        ErrorMessage = string.Empty;
+        IsClientOnlyNotice = false;
+
+        var email = (CloudLoginEmail ?? string.Empty).Trim();
+        var pwd = CloudLoginPassword ?? string.Empty;
+        var pin = AdminPinService.NormalizeDigits(SetupPin);
+        var confirm = AdminPinService.NormalizeDigits(ConfirmSetupPin);
+
+        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(pwd))
+        {
+            ErrorMessage = "يرجى إدخال البريد الإلكتروني وكلمة المرور السحابية.";
+            return;
+        }
+        if (pin.Length != 6 || AdminPinService.IsWeakDefaultPin(pin))
+        {
+            ErrorMessage = "اختر رمز PIN سريعاً لهذا الجهاز من 6 أرقام (ممنوع 123456 أو 000000).";
+            return;
+        }
+        if (pin != confirm)
+        {
+            ErrorMessage = "رمز PIN السريع وتأكيده غير متطابقين.";
+            return;
+        }
+
+        IsValidating = true;
+        StateHasChanged();
+        try
+        {
+            var authRes = await CloudSvc.SignInUnifiedAsync(email, pwd, requireAdmin: false);
+            if (!authRes.Success)
+            {
+                IsClientOnlyNotice = authRes.IsClientPortalOnly;
+                ErrorMessage = authRes.Message;
+                return;
+            }
+
+            if (string.Equals(authRes.Role, "admin", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(authRes.FullName))
+                {
+                    State.Preferences.AdminGreetingName = authRes.FullName;
+                }
+                if (!string.IsNullOrWhiteSpace(authRes.Email))
+                {
+                    State.Preferences.AdminEmail = authRes.Email;
+                }
+                State.SavePreferences();
+
+                using (var scope = ScopeFactory.CreateScope())
+                {
+                    var syncDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    await CloudSvc.SyncWithCloudAsync(syncDb);
+                }
+
+                CloudLoginPassword = string.Empty;
+                if (PinService.NeedsInitialSetup)
+                {
+                    var pinRes = PinService.CompleteInitialSetup(pin);
+                    if (!pinRes.Success)
+                    {
+                        ErrorMessage = pinRes.Message;
+                        return;
+                    }
+                    PendingSetupPin = pin;
+                    PendingRecoveryKey = pinRes.RecoveryKey;
+                    HasConfirmedRecoverySave = false;
+                    ShowCloudLoginMode = false;
+                    SetupPin = string.Empty;
+                    ConfirmSetupPin = string.Empty;
+                    return;
+                }
+
+                ShowCloudLoginMode = false;
+                var verifiedAdmin = await Db.TeamMembers.AsNoTracking().FirstOrDefaultAsync(m => m.Username == "admin" || m.Role == RoleType.Admin);
+                if (verifiedAdmin != null)
+                {
+                    PinService.UnlockAsAuthenticatedCoAdmin(verifiedAdmin);
+                    State.SetCurrentUser(verifiedAdmin);
+                    State.ShowNotification($"مرحباً، {State.AdminGreetingName}! تمت مزامنة قاعدة البيانات الموحدة بنجاح.");
+                    await OnUnlocked.InvokeAsync();
+                }
+                return;
+            }
+
+            if (string.Equals(authRes.Role, "team_member", StringComparison.OrdinalIgnoreCase) && authRes.LinkedEntityId.HasValue)
+            {
+                using (var scope = ScopeFactory.CreateScope())
+                {
+                    var syncDb = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    await CloudSvc.SyncTeamMemberScopeAsync(syncDb);
+                }
+
+                var enrollRes = TeamAuth.EnrollSelfWorkstationPin(authRes.LinkedEntityId.Value, pin);
+                if (!enrollRes.Success)
+                {
+                    ErrorMessage = enrollRes.Message;
+                    return;
+                }
+
+                await ReloadLocalTeamMembersAsync();
+                Db.ChangeTracker.Clear();
+                var member = await Db.TeamMembers.AsNoTracking().FirstOrDefaultAsync(m => m.Id == authRes.LinkedEntityId.Value);
+                if (member == null)
+                {
+                    ErrorMessage = "تعذر تحميل ملف عضو الفريق من القاعدة الموحدة.";
+                    return;
+                }
+
+                SelectedMember = member;
+                CloudLoginPassword = string.Empty;
+                SetupPin = string.Empty;
+                ConfirmSetupPin = string.Empty;
+                ShowCloudLoginMode = false;
+
+                PinService.UnlockAsTeamMember(member);
+                State.SetCurrentUser(member);
+                State.ShowNotification($"مرحباً، {member.FullName}! تم ربط جهازك بقاعدة البيانات الموحدة بصلاحية {member.DisplayRoleTitle}.");
+                await OnUnlocked.InvokeAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"تعذر إتمام الدخول السحابي: {ex.Message}";
+        }
+        finally
+        {
+            IsValidating = false;
+            StateHasChanged();
+        }
     }
 
     private void SelectAdminAccount()
@@ -1295,38 +1675,6 @@
 
         IsValidating = false;
         await InvokeAsync(StateHasChanged);
-    }
-
-    private void HandleInitialSetup()
-    {
-        ErrorMessage = string.Empty;
-        var pin = AdminPinService.NormalizeDigits(SetupPin);
-        var confirm = AdminPinService.NormalizeDigits(ConfirmSetupPin);
-
-        if (pin.Length != 6)
-        {
-            ErrorMessage = "يرجى إدخال رمز مكون من 6 أرقام.";
-            return;
-        }
-
-        if (pin != confirm)
-        {
-            ErrorMessage = "الرمز السري وتأكيده غير متطابقين.";
-            return;
-        }
-
-        var result = PinService.CompleteInitialSetup(pin);
-        if (!result.Success)
-        {
-            ErrorMessage = result.Message;
-            return;
-        }
-
-        PendingSetupPin = pin;
-        PendingRecoveryKey = result.RecoveryKey;
-        HasConfirmedRecoverySave = false;
-        SetupPin = string.Empty;
-        ConfirmSetupPin = string.Empty;
     }
 
     private void ToggleRecoveryMode()

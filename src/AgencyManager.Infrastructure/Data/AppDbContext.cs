@@ -156,6 +156,17 @@ public class AppDbContext : DbContext
             .HasForeignKey(t => t.AssignedToUserId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        // ضمان حفظ واسترجاع وقت بدء العداد بتوقيت UTC الصريح دون إزاحة المنطقة الزمنية في SQLite
+        modelBuilder.Entity<TaskItem>()
+            .Property(t => t.TimerStartedAt)
+            .HasConversion(
+                v => v.HasValue
+                    ? (v.Value.Kind == DateTimeKind.Unspecified
+                        ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc)
+                        : v.Value.ToUniversalTime())
+                    : (DateTime?)null,
+                v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
+
         // ضبط علاقة سندات الدفع بالعميل
         modelBuilder.Entity<PaymentRecord>()
             .HasOne(p => p.Client)

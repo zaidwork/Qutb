@@ -234,6 +234,41 @@ else
                     </button>
                 }
 
+                @if (!State.IsAdmin && State.CanAccessTab("Messages"))
+                {
+                    <!-- المراسلة الفورية لأعضاء الفريق -->
+                    <button class="nav-item @(State.CurrentTab == "Messages" ? "active" : "")" data-nav="Messages" @onclick="@(() => NavigateTo("Messages"))">
+                        <div class="nav-item-content">
+                            <span>المراسلة والجروبات</span>
+                            @if (CloudSvc.UnreadIncomingMessagesCount > 0)
+                            {
+                                <span class="badge-pill" style="background: #FFF1F2; color: #E11D48; border: 1px solid #FECDD3;">@CloudSvc.UnreadIncomingMessagesCount</span>
+                            }
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
+                @if (!State.IsAdmin && State.CanAccessTab("MyAdvances"))
+                {
+                    <!-- طلبات السلف الشخصية لعضو الفريق -->
+                    <button class="nav-item @(State.CurrentTab == "MyAdvances" ? "active" : "")" data-nav="MyAdvances" @onclick="@(() => NavigateTo("MyAdvances"))">
+                        <div class="nav-item-content">
+                            <span>طلب سلفة</span>
+                        </div>
+                        <span class="icon">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <line x1="12" y1="1" x2="12" y2="23"></line>
+                                <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+                            </svg>
+                        </span>
+                    </button>
+                }
+
                 @if (State.CanAccessTab("CloudAdmin"))
                 {
                     var cloudAlertCount = CloudSvc.UnreadIncomingMessagesCount + CloudSvc.PendingAdvancesCount;
@@ -448,8 +483,21 @@ else
                     }
                 </div>
 
-                <!-- الجهة اليسرى: زر التحديث الحي، زر العقد الجديد، الإشعارات، والأفاتار -->
+                <!-- الجهة اليسرى: عداد الوقت الحي المستمر، زر التحديث الحي، زر العقد الجديد، الإشعارات، والأفاتار -->
                 <div class="apple-topbar-left" style="position: relative; z-index: 1010;" @onclick:stopPropagation="true">
+                    @if (ActiveRunningTask != null)
+                    {
+                        <div class="apple-live-timer-pill animate-fade-in" title="عداد وقت حي مستمر حتى عند إغلاق البرنامج">
+                            <span class="timer-live-dot"></span>
+                            <button type="button" class="timer-pill-title" @onclick="@(() => NavigateTo("Tasks"))">
+                                @ActiveRunningTask.Title
+                            </button>
+                            <span class="timer-pill-clock font-mono dir-ltr">@ActiveRunningTimerDisplay</span>
+                            <button type="button" class="timer-pill-stop" disabled="@IsStoppingGlobalTimer" @onclick="StopGlobalActiveTimerAsync" title="إيقاف وحفظ الوقت">
+                                ⏹ إيقاف
+                            </button>
+                        </div>
+                    }
                     @if (AvailableUpdate is { UpdateAvailable: true } && !ShowUpdateModal)
                     {
                         <button type="button" class="apple-update-pill animate-fade-in" title="يتوفر إصدار جديد جاهز للتطبيق الفوري" @onclick="@(() => { UpdateError = null; ShowUpdateModal = true; })">
@@ -641,6 +689,12 @@ else
                                         break;
                                     case "Tasks":
                                         <TasksView />
+                                        break;
+                                    case "Messages":
+                                        <TeamMessagingView />
+                                        break;
+                                    case "MyAdvances":
+                                        <TeamAdvancesView />
                                         break;
                                     case "Finance":
                                         <FinanceView />
@@ -1058,6 +1112,62 @@ else
         flex-shrink: 0;
     }
 
+    .apple-live-timer-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 10px 4px 6px;
+        border-radius: var(--radius-pill);
+        background: linear-gradient(135deg, rgba(239, 68, 68, 0.12), rgba(37, 99, 235, 0.12));
+        border: 1px solid rgba(239, 68, 68, 0.35);
+        box-shadow: 0 4px 14px rgba(239, 68, 68, 0.14);
+        max-width: 340px;
+    }
+    .timer-live-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #EF4444;
+        box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.22);
+        flex-shrink: 0;
+        animation: pulse-rec 1.2s infinite;
+    }
+    .timer-pill-title {
+        background: transparent;
+        border: none;
+        padding: 0;
+        color: #0F172A;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        max-width: 125px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-family: inherit;
+    }
+    .timer-pill-clock {
+        font-size: 12.5px;
+        font-weight: 800;
+        color: #DC2626;
+        flex-shrink: 0;
+    }
+    .timer-pill-stop {
+        background: #DC2626;
+        color: #FFFFFF;
+        border: none;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        flex-shrink: 0;
+        font-family: inherit;
+    }
+    .timer-pill-stop:hover:not(:disabled) {
+        background: #B91C1C;
+    }
+
     .apple-update-pill {
         display: inline-flex;
         align-items: center;
@@ -1431,28 +1541,35 @@ else
         catch { }
     }
 
+    private bool CanUseCloudSync => State.CanAccessTab("CloudAdmin") || State.CanAccessTab("Messages");
+
     private void OnCloudStateChanged()
     {
-        if (!State.CanAccessTab("CloudAdmin") || PinService.IsLocked) return;
+        if (!CanUseCloudSync || PinService.IsLocked) return;
         _ = InvokeAsync(async () =>
         {
-            if (!State.CanAccessTab("CloudAdmin") || PinService.IsLocked) return;
+            if (!CanUseCloudSync || PinService.IsLocked) return;
+            var chatTargetTab = State.IsAdmin ? "CloudAdmin" : "Messages";
             if (CloudSvc.LatestIncomingMessageId.HasValue &&
                 CloudSvc.LatestIncomingMessageId != _lastNotifiedMsgId &&
                 CloudSvc.UnreadIncomingMessagesCount > 0)
             {
                 _lastNotifiedMsgId = CloudSvc.LatestIncomingMessageId;
-                if (State.CurrentTab != "CloudAdmin")
+                if (State.CurrentTab != chatTargetTab)
                 {
-                    State.ShowNotification($"رسالة جديدة في البوابة — {CloudSvc.LatestIncomingMessagePreview}", "info");
+                    State.ShowNotification($"رسالة جديدة — {CloudSvc.LatestIncomingMessagePreview}", "info");
                 }
                 await ToastSvc.ShowToastAsync(
                     "رسالة جديدة في البوابة السحابية",
                     CloudSvc.LatestIncomingMessagePreview,
-                    () => _ = InvokeAsync(() => State.NavigateWithQuickAction("CloudAdmin", "CloudChat")));
+                    () => _ = InvokeAsync(() =>
+                    {
+                        if (State.IsAdmin) State.NavigateWithQuickAction("CloudAdmin", "CloudChat");
+                        else State.SetTab("Messages");
+                    }));
             }
 
-            if (CloudSvc.PendingAdvancesCount > _lastNotifiedAdvanceCount)
+            if (State.IsAdmin && CloudSvc.PendingAdvancesCount > _lastNotifiedAdvanceCount)
             {
                 await ToastSvc.ShowToastAsync(
                     "طلب سلفة جديد من بوابة الفريق",
@@ -1472,7 +1589,7 @@ else
 
     private void SignalEventDrivenSync(bool isLocal)
     {
-        if (_disposed || PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) return;
+        if (_disposed || PinService.IsLocked || !CanUseCloudSync) return;
         if (isLocal) _pendingLocalChange = true;
         else _pendingRemoteCheck = true;
 
@@ -1486,11 +1603,23 @@ else
         catch { }
     }
 
-    private void OnLocalDbChanged() => SignalEventDrivenSync(isLocal: true);
+    private void OnLocalDbChanged()
+    {
+        SignalEventDrivenSync(isLocal: true);
+        if (!_disposed && !PinService.IsLocked)
+        {
+            _ = InvokeAsync(async () =>
+            {
+                if (_disposed) return;
+                await RefreshActiveRunningTaskAsync();
+                StateHasChanged();
+            });
+        }
+    }
 
     private void OnRemoteCloudTableChanged(string tableName)
     {
-        if (_disposed || PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) return;
+        if (_disposed || PinService.IsLocked || !CanUseCloudSync) return;
         if (string.Equals(tableName, "chat_messages", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(tableName, "advance_requests", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(tableName, "__reconnected__", StringComparison.OrdinalIgnoreCase))
@@ -1511,7 +1640,7 @@ else
     private void StartCloudMonitorLoop()
     {
         if (_disposed || PinService.IsLocked) return;
-        if (!State.CanAccessTab("CloudAdmin")) return;
+        if (!CanUseCloudSync) return;
         _cloudLoopCts?.Cancel();
         _cloudLoopCts?.Dispose();
         _cloudLoopCts = new CancellationTokenSource();
@@ -1526,7 +1655,7 @@ else
             try
             {
                 var restored = await CloudSvc.TryRestoreSessionAsync();
-                if (restored && !token.IsCancellationRequested && !PinService.IsLocked && State.CanAccessTab("CloudAdmin"))
+                if (restored && !token.IsCancellationRequested && !PinService.IsLocked && CanUseCloudSync)
                 {
                     await CloudSvc.RefreshLiveActivitySummaryAsync();
                     using var initScope = ScopeFactory.CreateScope();
@@ -1555,7 +1684,7 @@ else
                     _pendingLocalChange = false;
                     _pendingRemoteCheck = false;
 
-                    if ((!hadLocal && !hadRemote) || PinService.IsLocked || !State.CanAccessTab("CloudAdmin"))
+                    if ((!hadLocal && !hadRemote) || PinService.IsLocked || !CanUseCloudSync)
                     {
                         continue;
                     }
@@ -1564,8 +1693,6 @@ else
                     {
                         if (!await CloudSvc.TryRestoreSessionAsync()) continue;
 
-                        // إذا كان المحفز حدثاً سحابياً فقط (دون تغيير محلي)، تحقّق أولاً من البصمة السريعة
-                        // لتجاهل صدى الرفع الذاتي تماماً وتجنب أي مزامنة غير لازمة
                         if (!hadLocal && hadRemote)
                         {
                             var hasRealRemoteDelta = await CloudSvc.HasRemoteCloudChangesAsync(token);
@@ -1603,7 +1730,7 @@ else
                 using var timer = new PeriodicTimer(TimeSpan.FromSeconds(15));
                 while (await timer.WaitForNextTickAsync(token))
                 {
-                    if (PinService.IsLocked || !State.CanAccessTab("CloudAdmin")) continue;
+                    if (PinService.IsLocked || !CanUseCloudSync) continue;
                     tick++;
                     try
                     {
@@ -2146,6 +2273,98 @@ else
 
         LiveAlerts = alerts;
         await RefreshArchivedFilesPreviewAsync();
+        await RefreshActiveRunningTaskAsync();
+    }
+
+    private TaskItem? ActiveRunningTask;
+    private bool IsStoppingGlobalTimer = false;
+    private System.Threading.Timer? _globalStopwatchTimer;
+
+    private string ActiveRunningTimerDisplay =>
+        ActiveRunningTask == null
+            ? "00:00:00"
+            : AgencyOperationsHelper.FormatTotalTaskDuration(ActiveRunningTask, DateTime.UtcNow);
+
+    private async Task RefreshActiveRunningTaskAsync()
+    {
+        try
+        {
+            if (_disposed || PinService.IsLocked)
+            {
+                ActiveRunningTask = null;
+                StopGlobalStopwatchTick();
+                return;
+            }
+            await using var tDb = await DbFactory.CreateDbContextAsync();
+            var query = tDb.TaskItems.AsNoTracking().Where(t => t.IsTimerRunning && t.TimerStartedAt != null);
+            if (!State.IsAdmin && State.CurrentUser != null)
+            {
+                var myId = State.CurrentUser.Id;
+                query = query.Where(t => t.AssignedToUserId == myId);
+            }
+            ActiveRunningTask = await query.OrderByDescending(t => t.TimerStartedAt).FirstOrDefaultAsync();
+            if (ActiveRunningTask != null)
+            {
+                EnsureGlobalStopwatchTick();
+            }
+            else
+            {
+                StopGlobalStopwatchTick();
+            }
+        }
+        catch { }
+    }
+
+    private void EnsureGlobalStopwatchTick()
+    {
+        if (_globalStopwatchTimer != null || _disposed) return;
+        _globalStopwatchTimer = new System.Threading.Timer(_ =>
+        {
+            if (_disposed || ActiveRunningTask == null) return;
+            try { _ = InvokeAsync(StateHasChanged); } catch { }
+        }, null, 1000, 1000);
+    }
+
+    private void StopGlobalStopwatchTick()
+    {
+        _globalStopwatchTimer?.Dispose();
+        _globalStopwatchTimer = null;
+    }
+
+    private async Task StopGlobalActiveTimerAsync()
+    {
+        if (IsStoppingGlobalTimer || ActiveRunningTask == null) return;
+        var targetId = ActiveRunningTask.Id;
+        var eval = AgencyOperationsHelper.EvaluateStopwatchStop(ActiveRunningTask.TimerStartedAt, DateTime.UtcNow);
+        if (eval.RequiresOutageConfirmation)
+        {
+            State.ShowNotification($"العداد يعمل منذ {eval.ElapsedHours:0.##} ساعة — افتح شاشة المهام لمراجعة واعتماد الساعات.", "warning");
+            NavigateTo("Tasks");
+            return;
+        }
+
+        IsStoppingGlobalTimer = true;
+        try
+        {
+            await using var sDb = await DbFactory.CreateDbContextAsync();
+            var task = await sDb.TaskItems.FirstOrDefaultAsync(t => t.Id == targetId);
+            if (task != null && task.IsTimerRunning)
+            {
+                var added = AgencyOperationsHelper.StopTaskStopwatch(task, DateTime.UtcNow);
+                await sDb.SaveChangesAsync();
+                if (CloudSvc.IsConnected)
+                {
+                    await CloudSvc.PushSingleTaskUpdateAsync(task);
+                }
+                State.ShowNotification($"تم إيقاف عداد «{task.Title}» وحفظ {added:0.##} ساعة عمل.");
+            }
+            await RefreshActiveRunningTaskAsync();
+        }
+        finally
+        {
+            IsStoppingGlobalTimer = false;
+            StateHasChanged();
+        }
     }
 
     private void OnStateChanged()
@@ -2176,7 +2395,9 @@ else
             "Contracts" => "المشاريع والعقود",
             "Clients" => "العملاء",
             "Checks" => "الشيكات المصرفية",
-            "Tasks" => "مهام الفريق",
+            "Tasks" => "المهام والعداد",
+            "Messages" => "المراسلة والجروبات",
+            "MyAdvances" => "طلبات السلف",
             "Finance" => "المالية والمصروفات",
             "Vault" => "خزنة البيانات المشفرة",
             "ClientPortal" => "بوابة العميل",
@@ -2376,6 +2597,7 @@ else
         _spotlightCts?.Dispose();
         _cloudLoopCts?.Cancel();
         _cloudLoopCts?.Dispose();
+        StopGlobalStopwatchTick();
         _syncWakeSignal.Dispose();
         try
         {

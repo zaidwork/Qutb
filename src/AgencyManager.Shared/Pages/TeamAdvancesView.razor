@@ -1,0 +1,154 @@
+@inject AppState State
+@inject SupabaseCloudService CloudSvc
+@implements IDisposable
+
+<div style="max-width: 920px; width: 100%; display:flex; flex-direction:column; gap:16px;">
+    <header class="section-header" style="margin-bottom: 4px;">
+        <div class="section-title-row" style="justify-content: space-between; width:100%; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:12px;">
+                <div class="apple-icon-squircle icon-orange large">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg>
+                </div>
+                <div>
+                    <h2 style="margin:0;">طلبات السلف الشخصية</h2>
+                    <p style="margin:2px 0 0 0;">قدّم طلب سلفة مباشرة للإدارة وتابع حالة الموافقة والصرف فورياً</p>
+                </div>
+            </div>
+            <button type="button" class="btn-apple-secondary" disabled="@(!CloudSvc.IsConnected || IsLoading)" @onclick="LoadRequestsAsync">تحديث</button>
+        </div>
+    </header>
+
+    @if (!CloudSvc.IsConnected)
+    {
+        <div class="apple-alert-info">
+            <div><strong>يلزم الاتصال السحابي الموحّد:</strong> سجّل الدخول بحسابك السحابي لإرسال ومتابعة طلبات السلف.</div>
+        </div>
+    }
+    else
+    {
+        <div class="apple-inset-group" style="padding: 18px;">
+            <div style="font-weight: 800; font-size: 14px; margin-bottom: 12px; color: var(--text-primary);">تقديم طلب سلفة جديد</div>
+            <div style="display:grid; grid-template-columns: 180px 1fr auto; gap: 10px; align-items:center;">
+                <input type="number" min="1" step="10" class="apple-text-input font-mono dir-ltr" placeholder="المبلغ (@State.Preferences.CurrencySymbol)" @bind="Amount" disabled="@IsBusy" />
+                <input type="text" class="apple-text-input" placeholder="سبب السلفة أو ملاحظة للإدارة..." @bind="Reason" disabled="@IsBusy" />
+                <button type="button" class="btn-apple-primary" disabled="@(IsBusy || Amount <= 0m || string.IsNullOrWhiteSpace(Reason))" @onclick="SubmitRequestAsync">
+                    @(IsBusy ? "جاري الإرسال..." : "إرسال الطلب")
+                </button>
+            </div>
+        </div>
+
+        <div class="apple-group-label">سجل طلباتك (@Requests.Count)</div>
+        <div class="apple-inset-group">
+            @if (Requests.Count == 0)
+            {
+                <div class="apple-row">
+                    <span style="color:var(--text-muted); font-size:13px;">لا توجد طلبات سلف مسجلة حتى الآن.</span>
+                </div>
+            }
+            @foreach (var req in Requests)
+            {
+                <div class="apple-row">
+                    <div class="row-info">
+                        <div class="row-title">
+                            <span class="font-mono dir-ltr">@req.Amount.ToString("N0") @State.Preferences.CurrencySymbol</span>
+                            — @req.Reason
+                        </div>
+                        <div class="row-desc">
+                            بتاريخ @req.CreatedAt.ToLocalTime().ToString("yyyy/MM/dd HH:mm")
+                            @if (!string.IsNullOrWhiteSpace(req.AdminNote))
+                            {
+                                <span> • رد الإدارة: @req.AdminNote</span>
+                            }
+                        </div>
+                    </div>
+                    <div class="row-control">
+                        @if (req.Status == "approved")
+                        {
+                            <span class="badge badge-green">موافق ومصروف</span>
+                        }
+                        else if (req.Status == "rejected")
+                        {
+                            <span class="badge badge-red">مرفوض</span>
+                        }
+                        else
+                        {
+                            <span class="badge badge-yellow">بانتظار مراجعة الإدارة</span>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private List<CloudAdvanceRequestDto> Requests = new();
+    private decimal Amount = 0m;
+    private string Reason = string.Empty;
+    private bool IsLoading = false;
+    private bool IsBusy = false;
+    private bool _disposed = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        CloudSvc.OnRemoteTableChanged += HandleRemoteChange;
+        if (!CloudSvc.IsConnected && CloudSvc.HasSavedSession)
+        {
+            await CloudSvc.TryRestoreSessionAsync();
+        }
+        if (CloudSvc.IsConnected)
+        {
+            await LoadRequestsAsync();
+        }
+    }
+
+    private void HandleRemoteChange(string table)
+    {
+        if (_disposed || table is not ("advance_requests" or "__reconnected__")) return;
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            await LoadRequestsAsync();
+            StateHasChanged();
+        });
+    }
+
+    private async Task LoadRequestsAsync()
+    {
+        if (!CloudSvc.IsConnected || IsLoading) return;
+        IsLoading = true;
+        try
+        {
+            Requests = await CloudSvc.GetAdvanceRequestsAsync();
+        }
+        finally { IsLoading = false; }
+    }
+
+    private async Task SubmitRequestAsync()
+    {
+        if (IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var res = await CloudSvc.SubmitTeamAdvanceRequestAsync(Amount, Reason);
+            if (res.Success)
+            {
+                Amount = 0m;
+                Reason = string.Empty;
+                State.ShowNotification(res.Message);
+                await LoadRequestsAsync();
+            }
+            else
+            {
+                State.ShowNotification(res.Message, "warning");
+            }
+        }
+        finally { IsBusy = false; }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        CloudSvc.OnRemoteTableChanged -= HandleRemoteChange;
+    }
+}

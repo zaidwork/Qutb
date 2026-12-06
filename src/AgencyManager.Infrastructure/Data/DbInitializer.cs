@@ -71,16 +71,16 @@ public static class DbInitializer
         static string CreateRandomUnusablePasswordHash(ISecurityService sec) =>
             sec.HashPassword(Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
 
-        // 1. إضافة فريق العمل
+        // 1. إضافة حساب المدير العام الأساسي (بقيم نظيفة بدون بيانات وهمية)
         var admin = new TeamMember
         {
             FullName = "المدير العام (المالك)",
             Username = "admin",
             PasswordHash = CreateRandomUnusablePasswordHash(securityService),
             Role = RoleType.Admin,
-            Phone = "059-9001122",
-            Email = "owner@agency.com",
-            MonthlyRateOrSalary = 15000, // ₪
+            Phone = string.Empty,
+            Email = string.Empty,
+            MonthlyRateOrSalary = 0m,
             IsActive = true
         };
 

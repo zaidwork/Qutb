@@ -45,6 +45,31 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
   const [reqAmount, setReqAmount] = useState('');
   const [reqReason, setReqReason] = useState('');
   const [submittingAdvance, setSubmittingAdvance] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const activeRunningTask = tasks.find((t) => Boolean(t.is_timer_running && t.timer_started_at)) ?? null;
+
+  useEffect(() => {
+    if (!activeRunningTask) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [activeRunningTask?.id, activeRunningTask?.timer_started_at]);
+
+  const formatTaskLiveClock = (t: TaskItemRow): string => {
+    let totalSec = Math.max(0, Number(t.actual_hours_spent || 0) * 3600);
+    if (t.is_timer_running && t.timer_started_at) {
+      const startMs = Date.parse(t.timer_started_at);
+      if (Number.isFinite(startMs) && nowMs > startMs) {
+        totalSec += (nowMs - startMs) / 1000;
+      }
+    }
+    const sec = Math.floor(totalSec);
+    const hrs = Math.floor(sec / 3600);
+    const mins = Math.floor((sec % 3600) / 60);
+    const rem = sec % 60;
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  };
 
   useEffect(() => {
     try {
@@ -125,16 +150,13 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
   };
 
   const uploadDeliverable = async (task: TaskItemRow, file: File) => {
-    if (!task.contract_id) {
-      onNotify('هذه المهمة غير مربوطة بعقد لرفع ملفات التخزين.', 'error');
-      return;
-    }
     const fileErr = validatePortalUploadFile(file.name, file.size, 25 * 1024 * 1024);
     if (fileErr) {
       onNotify(fileErr, 'error');
       return;
     }
-    const path = `deliverables/${task.contract_id}/${Date.now()}_${sanitizePortalFileName(file.name)}`;
+    const scopeId = task.contract_id || task.id;
+    const path = `deliverables/${scopeId}/${Date.now()}_${sanitizePortalFileName(file.name)}`;
     const { error } = await supabase.storage.from('portal-files').upload(path, file);
     if (error) {
       onNotify(`فشل رفع التسليم: ${error.message}`, 'error');
@@ -251,6 +273,43 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
 
   return (
     <div>
+      {activeRunningTask && (
+        <div
+          className="glass-panel"
+          style={{
+            marginBottom: 12,
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+            flexWrap: 'wrap',
+            borderColor: 'rgba(239,68,68,0.38)',
+            background: 'linear-gradient(135deg, rgba(254,242,242,0.92), rgba(239,246,255,0.92))',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span style={{ width: 9, height: 9, borderRadius: '50%', background: '#EF4444', flexShrink: 0 }} />
+            <span style={{ fontSize: 13, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              العداد يعمل الآن: {activeRunningTask.title}
+            </span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <strong className="font-mono dir-ltr" style={{ fontSize: 14, color: '#DC2626' }}>
+              {formatTaskLiveClock(activeRunningTask)}
+            </strong>
+            <button
+              type="button"
+              className="btn-primary"
+              style={{ minHeight: 32, padding: '4px 12px', fontSize: 12, background: '#DC2626', borderColor: '#B91C1C' }}
+              onClick={() => void toggleStopwatch(activeRunningTask)}
+            >
+              <Square size={12} />
+              <span>إيقاف وحفظ</span>
+            </button>
+          </div>
+        </div>
+      )}
       <div className="nav-pills-bar desktop-only-pills">
         <button type="button" className={`nav-pill-btn ${tab === 'tasks' ? 'active' : ''}`} onClick={() => setTab('tasks')}>
           <Briefcase size={15} />
@@ -376,7 +435,9 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
                     {colTasks.map((t) => (
                       <div key={t.id} style={{ padding: 10, borderRadius: 12, background: 'rgba(255,255,255,0.78)', border: '1px solid var(--border-subtle)' }}>
                         <strong style={{ fontSize: 13 }}>{t.title}</strong>
-                        <div style={{ fontSize: 11, color: 'var(--text-muted)', margin: '4px 0' }}>{t.progress_percentage}% • {t.actual_hours_spent}h</div>
+                        <div style={{ fontSize: 11, color: t.is_timer_running ? '#DC2626' : 'var(--text-muted)', fontWeight: t.is_timer_running ? 700 : 400, margin: '4px 0' }}>
+                          {t.progress_percentage}% • <span className="font-mono dir-ltr">{formatTaskLiveClock(t)}</span>
+                        </div>
                         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                           <button type="button" className={t.is_timer_running ? 'btn-primary' : 'btn-secondary'} style={{ padding: '4px 8px', fontSize: 11, minHeight: 28 }} onClick={() => void toggleStopwatch(t)}>
                             {t.is_timer_running ? <Square size={11} /> : <Play size={11} />}
@@ -401,7 +462,7 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
                   <div>
                     <h3 style={{ margin: '0 0 4px 0', fontSize: 16 }}>{task.title}</h3>
                     <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-                      الموعد: <span className="font-mono dir-ltr">{safeDateSlice(task.deadline)}</span> • {taskStatusLabel(task.status)} ({task.progress_percentage}%) • الساعات: <strong className="font-mono dir-ltr">{task.actual_hours_spent}h</strong>
+                      الموعد: <span className="font-mono dir-ltr">{safeDateSlice(task.deadline)}</span> • {taskStatusLabel(task.status)} ({task.progress_percentage}%) • الوقت المسجل: <strong className="font-mono dir-ltr" style={{ color: task.is_timer_running ? '#DC2626' : 'inherit' }}>{formatTaskLiveClock(task)}</strong>
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -412,7 +473,7 @@ export function TeamWorkspace({ profile, onNotify }: TeamWorkspaceProps) {
                       onClick={() => void toggleStopwatch(task)}
                     >
                       {task.is_timer_running ? <Square size={13} /> : <Play size={13} />}
-                      <span>{task.is_timer_running ? 'إيقاف المؤقت' : 'بدء المؤقت'}</span>
+                      <span>{task.is_timer_running ? `إيقاف (${formatTaskLiveClock(task)})` : 'بدء المؤقت'}</span>
                     </button>
                     <select
                       className="apple-select"

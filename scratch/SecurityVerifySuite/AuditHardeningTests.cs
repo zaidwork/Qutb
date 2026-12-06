@@ -405,7 +405,8 @@ public static class AuditHardeningTests
                                    tasksSrc.Contains("CanManageTasks");
                 var settingsGuarded = settingsSrc.Contains("if (!State.IsAdmin) return;") &&
                                       settingsSrc.Contains("IsValidHexColor");
-                var layoutGuarded = layoutSrc.Contains("if (!State.CanAccessTab(\"CloudAdmin\")) return;");
+                var layoutGuarded = layoutSrc.Contains("if (!CanUseCloudSync) return;") &&
+                                    layoutSrc.Contains("State.CanAccessTab(\"CloudAdmin\")");
                 var dashConfirmedOnly = dashSrc.Contains("filteredPayments.Where(p => p.IsConfirmed && p.Amount > 0m)");
                 var checksReverse = checksSrc.Contains("ReverseCheckPayment");
                 var syncSaveBeforeRepair = cloudSrc.IndexOf("await db.SaveChangesAsync();", StringComparison.Ordinal) > 0 &&
@@ -516,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.2.5" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.3.0" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.2.5, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.3.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -693,6 +694,102 @@ public static class AuditHardeningTests
                     assert(openBraces == closeBraces && stackingFixed && cacheBusted && threadSafeCache,
                         "D13 Ambient canvas sits behind main content (z-index:-1), .main-wrapper is positioned without modal trapping, .apple-chat-split has explicit glass stacking context, CSS braces balanced, static assets cache-busted, and SignedUrlCache is thread-safe",
                         $"braces={openBraces}/{closeBraces}, stacking={stackingFixed}, cacheBust={cacheBusted}, threadSafe={threadSafeCache}");
+                }
+
+                // D14 (v3.3.0 regression): Persistent UTC stopwatch across SQLite restart (zero timezone drift), exclusive single active timer, DeleteContractSafely guard, Team Workstation RBAC & self-PIN boundary, and First-User Owner vs Subsequent Install onboarding
+                {
+                    var db14Path = Path.Combine(tempDir, "d14_unified.db");
+                    var opts14 = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={db14Path}").Options;
+                    Guid empId, taskAId, taskBId, adminId;
+
+                    using (var db1 = new AppDbContext(opts14))
+                    {
+                        DbInitializer.Initialize(db1, sec, seedDemoData: false);
+                        var freshAdmin = db1.TeamMembers.AsNoTracking().First(m => m.Username == "admin");
+                        adminId = freshAdmin.Id;
+                        var cleanFreshSalary = freshAdmin.MonthlyRateOrSalary == 0m;
+
+                        var emp = new TeamMember { FullName = "طارق المطور", Username = "tariq_dev", Role = RoleType.Developer, IsActive = true };
+                        var cl = new Client { FullName = "عميل اختبار العقود" };
+                        var paidCtr = new Contract { ClientId = cl.Id, Title = "عقد مدفوع", TotalAmount = 2000m, Status = ContractStatus.Active };
+                        var emptyCtr = new Contract { ClientId = cl.Id, Title = "عقد بدون دفعات", TotalAmount = 1000m, Status = ContractStatus.Draft };
+                        emptyCtr.Items.Add(new ContractItem { Title = "بند اختبار", Price = 1000m, EstimatedHours = 8 });
+                        var pay = new PaymentRecord { ClientId = cl.Id, ContractId = paidCtr.Id, Amount = 500m, IsConfirmed = true };
+                        var taskA = new TaskItem { Title = "مهمة العداد أ", AssignedToUserId = emp.Id, ContractId = emptyCtr.Id };
+                        var taskB = new TaskItem { Title = "مهمة العداد ب", AssignedToUserId = emp.Id };
+
+                        db1.TeamMembers.Add(emp);
+                        db1.Clients.Add(cl);
+                        db1.Contracts.AddRange(paidCtr, emptyCtr);
+                        db1.PaymentRecords.Add(pay);
+                        db1.TaskItems.AddRange(taskA, taskB);
+
+                        // بدء العداد قبل 90 دقيقة بتوقيت UTC ومحاكاة إغلاق التطبيق تماماً
+                        AgencyOperationsHelper.StartTaskStopwatch(taskA, DateTime.UtcNow.AddMinutes(-90));
+                        db1.SaveChanges();
+
+                        empId = emp.Id;
+                        taskAId = taskA.Id;
+                        taskBId = taskB.Id;
+
+                        var blockPaidDelete = !AgencyOperationsHelper.DeleteContractSafely(db1, paidCtr).Ok;
+                        var allowEmptyDelete = AgencyOperationsHelper.DeleteContractSafely(db1, emptyCtr).Ok;
+                        db1.SaveChanges();
+                        var detachedTaskCtr = db1.TaskItems.AsNoTracking().First(t => t.Id == taskAId).ContractId == null;
+
+                        assert(cleanFreshSalary && blockPaidDelete && allowEmptyDelete && detachedTaskCtr,
+                            "D14a Fresh install admin has zero fake salary and DeleteContractSafely protects paid contracts while cleanly deleting unpaid contracts and detaching tasks",
+                            $"cleanSalary={cleanFreshSalary}, blockPaid={blockPaidDelete}, allowEmpty={allowEmptyDelete}, detached={detachedTaskCtr}");
+                    }
+
+                    // محاكاة إعادة فتح البرنامج بجلسة DbContext جديدة كلياً والتحقق من بقاء العداد بالـ UTC الدقيق (بلا إزاحة +2 ساعة)
+                    using (var db2 = new AppDbContext(opts14))
+                    {
+                        var reloadedA = db2.TaskItems.First(t => t.Id == taskAId);
+                        var reloadedB = db2.TaskItems.First(t => t.Id == taskBId);
+                        var utcPreserved = reloadedA.TimerStartedAt.HasValue && reloadedA.TimerStartedAt.Value.Kind == DateTimeKind.Utc;
+                        var liveElapsed = AgencyOperationsHelper.ComputeLiveElapsed(reloadedA, DateTime.UtcNow);
+                        var elapsedAccurate = liveElapsed.TotalMinutes >= 89.5 && liveElapsed.TotalMinutes <= 91.5;
+
+                        // بدء مهمة ب يوقف تلقائياً مهمة أ ويحفظ ~1.5 ساعة بدقة عالية
+                        var paused = AgencyOperationsHelper.StartTaskStopwatchExclusive(db2, reloadedB, DateTime.UtcNow);
+                        db2.SaveChanges();
+                        var autoPausedA = paused.Count == 1 && !reloadedA.IsTimerRunning && reloadedA.ActualHoursSpent >= 1.49m && reloadedA.ActualHoursSpent <= 1.52m;
+                        var runningB = reloadedB.IsTimerRunning && reloadedB.TimerStartedAt.HasValue;
+
+                        // TeamAuthService.EnrollSelfWorkstationPin يسمح لعضو الفريق ويرفض الأدمن نهائياً
+                        var teamAuth14 = new TeamAuthService(sec, db14Path);
+                        var empPinOk = teamAuth14.EnrollSelfWorkstationPin(empId, "482913").Success;
+                        var adminPinBlocked = !teamAuth14.EnrollSelfWorkstationPin(adminId, "482913").Success;
+                        var empAuthOk = teamAuth14.AuthenticateMember(empId, "482913").Success;
+
+                        // التحقق من صلاحيات عضو الفريق في Desktop (مهام + مراسلة + سلف فقط، ومنع المالية والخزنة وزيد)
+                        var teamRbacOk = RbacAuthorizationService.CanAccessTab(RoleType.Developer, "Tasks") &&
+                                         RbacAuthorizationService.CanAccessTab(RoleType.Developer, "Messages") &&
+                                         RbacAuthorizationService.CanAccessTab(RoleType.Developer, "MyAdvances") &&
+                                         !RbacAuthorizationService.CanAccessTab(RoleType.Developer, "Finance") &&
+                                         !RbacAuthorizationService.CanAccessTab(RoleType.Developer, "Checks") &&
+                                         !RbacAuthorizationService.CanAccessTab(RoleType.Developer, "Vault") &&
+                                         !RbacAuthorizationService.CanAccessTab(RoleType.Developer, "CloudAdmin") &&
+                                         !RbacAuthorizationService.CanAccessTab(RoleType.Developer, "ZaidAi");
+
+                        var pinLockSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Components", "PinLockScreen.razor"));
+                        var mainLayoutSrc14 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Layout", "MainLayout.razor"));
+                        var unifiedUiWired = pinLockSrc.Contains("HandleFirstUserOwnerBootstrapAsync") &&
+                                               pinLockSrc.Contains("HandleUnifiedCloudSignInAsync") &&
+                                               pinLockSrc.Contains("!CloudStatus.HasAdmin") &&
+                                               cloudSrc.Contains("contract_items?select=*") &&
+                                               cloudSrc.Contains("SyncTeamMemberScopeAsync") &&
+                                               cloudSrc.Contains("PushSingleTaskUpdateAsync") &&
+                                               mainLayoutSrc14.Contains("apple-live-timer-pill") &&
+                                               mainLayoutSrc14.Contains("<TeamMessagingView") &&
+                                               mainLayoutSrc14.Contains("<TeamAdvancesView") &&
+                                               File.Exists(Path.Combine(rootDir, "supabase", "migrations", "20261206_unified_team_workstation_and_advisors.sql"));
+
+                        assert(utcPreserved && elapsedAccurate && autoPausedA && runningB && empPinOk && adminPinBlocked && empAuthOk && teamRbacOk && unifiedUiWired,
+                            "D14b Persistent wall-clock UTC stopwatch survives restart with zero timezone drift, auto-switches active task, enforces Team Workstation PIN/RBAC isolation, pulls contract_items, and wires First-User Owner vs Subsequent Install onboarding",
+                            $"utc={utcPreserved}, elapsed={liveElapsed.TotalMinutes:0.0}m, autoPaused={autoPausedA}, runB={runningB}, empPin={empPinOk}, blockAdmin={adminPinBlocked}, auth={empAuthOk}, rbac={teamRbacOk}, ui={unifiedUiWired}");
+                    }
                 }
             }
         }

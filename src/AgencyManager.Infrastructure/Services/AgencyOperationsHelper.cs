@@ -527,25 +527,120 @@ public static class AgencyOperationsHelper
         return repaired;
     }
 
+    public static (bool Ok, string Message) DeleteContractSafely(AppDbContext db, Contract contract)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(contract);
+
+        var hasConfirmedPayments = db.PaymentRecords.Any(p => p.ContractId == contract.Id && p.IsConfirmed);
+        var hasActiveChecks = db.BankChecks.Any(c => c.ContractId == contract.Id && c.Status != CheckStatus.Bounced);
+        if (hasConfirmedPayments || hasActiveChecks)
+        {
+            return (false, $"لا يمكن حذف العقد «{contract.Title}» لوجود دفعات مؤكدة أو شيكات فعّالة مرتبطة به؛ يمكنك تحويل حالته إلى «ملغي» أو عكس الدفعات أولاً للحفاظ على دقة الحسابات.");
+        }
+
+        var unconfirmedPays = db.PaymentRecords.Where(p => p.ContractId == contract.Id && !p.IsConfirmed).ToList();
+        foreach (var p in unconfirmedPays) p.ContractId = null;
+
+        var bouncedChecks = db.BankChecks.Where(c => c.ContractId == contract.Id && c.Status == CheckStatus.Bounced).ToList();
+        foreach (var c in bouncedChecks) c.ContractId = null;
+
+        var linkedTasks = db.TaskItems.Where(t => t.ContractId == contract.Id).ToList();
+        foreach (var t in linkedTasks) t.ContractId = null;
+
+        var items = db.ContractItems.Where(i => i.ContractId == contract.Id).ToList();
+        if (items.Count > 0) db.ContractItems.RemoveRange(items);
+
+        db.Contracts.Remove(contract);
+        return (true, $"تم حذف العقد «{contract.Title}» وبنوده بنجاح.");
+    }
+
+    public static DateTime? NormalizeUtc(DateTime? dt)
+    {
+        if (!dt.HasValue) return null;
+        return dt.Value.Kind switch
+        {
+            DateTimeKind.Utc => dt.Value,
+            DateTimeKind.Local => dt.Value.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(dt.Value, DateTimeKind.Utc)
+        };
+    }
+
+    public static DateTime NormalizeUtc(DateTime dt) =>
+        dt.Kind switch
+        {
+            DateTimeKind.Utc => dt,
+            DateTimeKind.Local => dt.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+        };
+
+    public static TimeSpan ComputeLiveElapsed(TaskItem task, DateTime nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        if (!task.IsTimerRunning || !task.TimerStartedAt.HasValue) return TimeSpan.Zero;
+        var started = NormalizeUtc(task.TimerStartedAt.Value);
+        var now = NormalizeUtc(nowUtc);
+        var elapsed = now - started;
+        return elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero;
+    }
+
+    public static string FormatDurationHhMmSs(TimeSpan duration)
+    {
+        if (duration <= TimeSpan.Zero) return "00:00:00";
+        var totalHours = (int)Math.Floor(duration.TotalHours);
+        return $"{totalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}";
+    }
+
+    public static string FormatTotalTaskDuration(TaskItem task, DateTime nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        var loggedSeconds = (double)Math.Max(0m, task.ActualHoursSpent) * 3600d;
+        var running = ComputeLiveElapsed(task, nowUtc);
+        return FormatDurationHhMmSs(TimeSpan.FromSeconds(loggedSeconds) + running);
+    }
+
     public static void StartTaskStopwatch(TaskItem task, DateTime nowUtc)
     {
         ArgumentNullException.ThrowIfNull(task);
         if (task.IsTimerRunning) return;
         task.IsTimerRunning = true;
-        task.TimerStartedAt = nowUtc;
+        task.TimerStartedAt = NormalizeUtc(nowUtc);
         if (task.Status == TaskItemStatus.Pending)
         {
             task.Status = TaskItemStatus.InProgress;
         }
     }
 
+    /// <summary>
+    /// تشغيل عداد المهمة مع إيقاف وحفظ أي عداد آخر جارٍ لنفس العضو تلقائياً لمنع تداخل الساعات.
+    /// يُرجع قائمة المهام التي تم إيقافها تلقائياً حتى تُزامَن مع السحابة فوراً.
+    /// </summary>
+    public static List<TaskItem> StartTaskStopwatchExclusive(AppDbContext db, TaskItem target, DateTime nowUtc)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(target);
+        var utc = NormalizeUtc(nowUtc);
+
+        var otherRunning = db.TaskItems
+            .Where(t => t.Id != target.Id && t.AssignedToUserId == target.AssignedToUserId && t.IsTimerRunning)
+            .ToList();
+
+        foreach (var prev in otherRunning)
+        {
+            StopTaskStopwatch(prev, utc);
+        }
+
+        StartTaskStopwatch(target, utc);
+        return otherRunning;
+    }
+
     public static StopwatchStopEvaluation EvaluateStopwatchStop(DateTime? startedAtUtc, DateTime nowUtc, decimal maxSafeSessionHours = 8.0m)
     {
         if (!startedAtUtc.HasValue) return new StopwatchStopEvaluation(0m, false);
-        var elapsed = nowUtc - startedAtUtc.Value;
+        var elapsed = NormalizeUtc(nowUtc) - NormalizeUtc(startedAtUtc.Value);
         if (elapsed <= TimeSpan.Zero) return new StopwatchStopEvaluation(0m, false);
-        var hrs = Math.Round((decimal)elapsed.TotalHours, 2, MidpointRounding.AwayFromZero);
-        if (hrs < 0.01m && elapsed.TotalSeconds >= 10) hrs = 0.01m;
+        var hrs = Math.Round((decimal)elapsed.TotalHours, 4, MidpointRounding.AwayFromZero);
+        if (hrs < 0.0003m && elapsed.TotalSeconds >= 1) hrs = 0.0003m;
         return new StopwatchStopEvaluation(hrs, hrs > maxSafeSessionHours);
     }
 
@@ -557,13 +652,13 @@ public static class AgencyOperationsHelper
         {
             if (overrideHours.HasValue)
             {
-                added = Math.Max(0m, Math.Round(overrideHours.Value, 2, MidpointRounding.AwayFromZero));
+                added = Math.Max(0m, Math.Round(overrideHours.Value, 4, MidpointRounding.AwayFromZero));
             }
             else
             {
                 added = EvaluateStopwatchStop(task.TimerStartedAt, nowUtc, decimal.MaxValue).ElapsedHours;
             }
-            task.ActualHoursSpent += added;
+            task.ActualHoursSpent = Math.Round(task.ActualHoursSpent + added, 4, MidpointRounding.AwayFromZero);
         }
         task.IsTimerRunning = false;
         task.TimerStartedAt = null;
