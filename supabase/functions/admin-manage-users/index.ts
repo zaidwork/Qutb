@@ -123,6 +123,144 @@ Deno.serve(async (req: Request) => {
     });
   }
 
+  // Active Desktop account directory (Admin + Team Members ONLY — zero clients, zero emails, zero secrets)
+  if (action === "desktop_login_roster") {
+    const [{ data: profs, error: pErr }, { data: members }] = await Promise.all([
+      adminClient
+        .from("profiles")
+        .select("id, full_name, role, linked_entity_id, email, created_at")
+        .eq("is_active", true)
+        .in("role", ["admin", "team_member"])
+        .order("created_at", { ascending: true }),
+      adminClient
+        .from("team_members")
+        .select("id, email, role_type, custom_role_title, is_active")
+        .eq("is_active", true),
+    ]);
+
+    if (pErr) {
+      return jsonResponse({ ok: false, message: "تعذر تحميل قائمة الحسابات المتاحة." }, 500);
+    }
+
+    const memberById = new Map<string, { role_type?: number; custom_role_title?: string }>();
+    const memberByEmail = new Map<string, { role_type?: number; custom_role_title?: string }>();
+    for (const m of members ?? []) {
+      if (m.id) memberById.set(String(m.id), m);
+      if (m.email) memberByEmail.set(String(m.email).trim().toLowerCase(), m);
+    }
+
+    const roleTypeArabic = (rt?: number): string => {
+      switch (rt) {
+        case 1: return "المدير العام";
+        case 2: return "مبرمج";
+        case 3: return "مصمم";
+        case 4: return "مونتير";
+        case 5: return "مدير مشاريع";
+        default: return "عضو فريق";
+      }
+    };
+
+    const accounts = (profs ?? [])
+      .map((p) => {
+        const linked = p.linked_entity_id ? memberById.get(String(p.linked_entity_id)) : undefined;
+        const bySelfId = memberById.get(String(p.id));
+        const byMail = p.email ? memberByEmail.get(String(p.email).trim().toLowerCase()) : undefined;
+        const mem = linked ?? bySelfId ?? byMail;
+        const customTitle = String(mem?.custom_role_title ?? "").trim();
+        const roleTitle = customTitle
+          ? customTitle
+          : p.role === "admin"
+          ? "المدير العام (إدارة)"
+          : roleTypeArabic(mem?.role_type);
+        return {
+          id: p.id,
+          full_name: String(p.full_name ?? "").trim() || (p.role === "admin" ? "المدير العام" : "عضو فريق"),
+          role: p.role,
+          role_title: roleTitle,
+          linked_entity_id: p.linked_entity_id ?? null,
+        };
+      })
+      .sort((a, b) => {
+        if (a.role !== b.role) return a.role === "admin" ? -1 : 1;
+        return a.full_name.localeCompare(b.full_name, "ar");
+      });
+
+    return jsonResponse({ ok: true, accounts });
+  }
+
+  // Server-resolved password sign-in by account_id (so desktop users select their card & type only their password — zero email exposure)
+  if (action === "desktop_account_signin") {
+    const accountId = String(body.account_id ?? "").trim();
+    const password = String(body.password ?? "");
+    if (!UUID_REGEX.test(accountId)) {
+      return jsonResponse({ ok: false, message: "يرجى اختيار حساب صالح أولاً." }, 400);
+    }
+    if (!password || password.length < 6 || password.length > 128) {
+      return jsonResponse({ ok: false, message: "كلمة المرور غير صحيحة." }, 401);
+    }
+
+    const { data: targetProf, error: tErr } = await adminClient
+      .from("profiles")
+      .select("id, email, full_name, role, linked_entity_id, is_active")
+      .eq("id", accountId)
+      .maybeSingle();
+
+    if (tErr || !targetProf || !targetProf.is_active) {
+      return jsonResponse({ ok: false, message: "الحساب غير متاح أو معطّل من قِبل الإدارة." }, 401);
+    }
+    if (targetProf.role === "client") {
+      return jsonResponse(
+        { ok: false, client_portal_only: true, message: "حسابات العملاء تعمل عبر بوابة الويب والجوال فقط." },
+        403
+      );
+    }
+    if (targetProf.role !== "admin" && targetProf.role !== "team_member") {
+      return jsonResponse({ ok: false, message: "دور هذا الحساب غير مدعوم في برنامج سطح المكتب." }, 403);
+    }
+
+    const authApiKey = (req.headers.get("apikey") ?? Deno.env.get("SUPABASE_ANON_KEY") ?? "").trim();
+    if (!authApiKey) {
+      return jsonResponse({ ok: false, message: "مفتاح الاتصال السحابي غير متوفر." }, 500);
+    }
+
+    const authResp = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/auth/v1/token?grant_type=password`, {
+      method: "POST",
+      headers: {
+        apikey: authApiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: targetProf.email,
+        password,
+      }),
+    });
+
+    if (!authResp.ok) {
+      return jsonResponse({ ok: false, message: "كلمة المرور غير صحيحة." }, 401);
+    }
+
+    const authData = (await authResp.json()) as {
+      access_token?: string;
+      refresh_token?: string;
+      expires_in?: number;
+    };
+    if (!authData.access_token) {
+      return jsonResponse({ ok: false, message: "تعذر إنشاء جلسة الدخول." }, 500);
+    }
+
+    return jsonResponse({
+      ok: true,
+      access_token: authData.access_token,
+      refresh_token: authData.refresh_token ?? "",
+      expires_in: authData.expires_in ?? 3600,
+      user_id: targetProf.id,
+      email: targetProf.email,
+      full_name: targetProf.full_name,
+      role: targetProf.role,
+      linked_entity_id: targetProf.linked_entity_id ?? null,
+    });
+  }
+
   // One-time bootstrap ONLY when zero admins exist (first-ever primary owner installation)
   if (action === "bootstrap_first_admin") {
     const requireSecret = (Deno.env.get("REQUIRE_BOOTSTRAP_SECRET") ?? "").trim().toLowerCase() === "true";

@@ -55,6 +55,10 @@ public sealed record CloudAuthResult(
 public sealed record CloudSyncResult(bool Success, string Message, int PushedRecords = 0, int PulledUpdates = 0);
 public sealed record CloudActionResult(bool Success, string Message, string? NormalizedEmail = null, bool NeedsSecretConfig = false);
 public sealed record CloudPortalStatusResult(bool Reachable, bool HasAdmin, int ProfilesCount, bool BootstrapSecretConfigured = false, string? ErrorMessage = null);
+public sealed record CloudDesktopAccountDto(Guid Id, string FullName, string Role, string RoleTitle, Guid? LinkedEntityId = null)
+{
+    public bool IsAdmin => string.Equals(Role, "admin", StringComparison.OrdinalIgnoreCase);
+}
 
 public sealed class CloudChatRoomMemberDto
 {
@@ -173,6 +177,11 @@ public class SupabaseCloudService : IDisposable
     public bool IsAdminSession => IsConnected && string.Equals(AuthenticatedRole, "admin", StringComparison.OrdinalIgnoreCase);
     public bool IsTeamSession => IsConnected && string.Equals(AuthenticatedRole, "team_member", StringComparison.OrdinalIgnoreCase);
     public bool IsTeamWorkstationConfigured => string.Equals(Config.DeviceWorkstationMode, "team_member", StringComparison.OrdinalIgnoreCase) && Config.LinkedEntityId.HasValue;
+    public bool CanUseAdminBiometricsOnThisDevice =>
+        !IsTeamWorkstationConfigured &&
+        (string.Equals(Config.DeviceWorkstationMode, "admin", StringComparison.OrdinalIgnoreCase) ||
+         string.Equals(Config.AuthenticatedRole, "admin", StringComparison.OrdinalIgnoreCase)) &&
+        !string.IsNullOrWhiteSpace(Config.RefreshToken);
     public bool IsRealtimeConnected { get; private set; }
     public bool HasSavedSession => !string.IsNullOrWhiteSpace(Config.RefreshToken);
     public int UnreadIncomingMessagesCount { get; private set; }
@@ -421,6 +430,156 @@ public class SupabaseCloudService : IDisposable
         catch (Exception ex)
         {
             return new CloudAuthResult(false, $"تعذر الاتصال بسحابة Supabase: {ex.Message}");
+        }
+        finally
+        {
+            _authLock.Release();
+        }
+    }
+
+    /// <summary>
+    /// جلب قائمة حسابات سطح المكتب النشطة (الإدارة وأعضاء الفريق فقط — دون العملاء ودون كشف الإيميلات) لعرضها كبطاقات اختيار في شاشة الدخول.
+    /// </summary>
+    public async Task<List<CloudDesktopAccountDto>> GetDesktopLoginRosterAsync(CancellationToken ct = default)
+    {
+        var result = new List<CloudDesktopAccountDto>();
+        if (string.IsNullOrWhiteSpace(Config.SupabaseUrl) || string.IsNullOrWhiteSpace(Config.PublishableKey))
+        {
+            return result;
+        }
+
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/functions/v1/admin-manage-users");
+            req.Headers.Add("apikey", Config.PublishableKey);
+            req.Content = new StringContent(JsonSerializer.Serialize(new { action = "desktop_login_roster" }), Encoding.UTF8, "application/json");
+
+            using var resp = await _http.SendAsync(req, ct);
+            var text = await resp.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            if (!resp.IsSuccessStatusCode ||
+                !root.TryGetProperty("ok", out var okEl) ||
+                okEl.ValueKind != JsonValueKind.True ||
+                !root.TryGetProperty("accounts", out var accEl) ||
+                accEl.ValueKind != JsonValueKind.Array)
+            {
+                return result;
+            }
+
+            foreach (var item in accEl.EnumerateArray())
+            {
+                if (!item.TryGetProperty("id", out var idEl) || !Guid.TryParse(idEl.GetString(), out var accId)) continue;
+                var fullName = item.TryGetProperty("full_name", out var fnEl) ? (fnEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                var role = item.TryGetProperty("role", out var rEl) ? (rEl.GetString() ?? string.Empty).Trim().ToLowerInvariant() : string.Empty;
+                var roleTitle = item.TryGetProperty("role_title", out var rtEl) ? (rtEl.GetString() ?? string.Empty).Trim() : string.Empty;
+                Guid? linkedId = item.TryGetProperty("linked_entity_id", out var leEl) && leEl.ValueKind == JsonValueKind.String && Guid.TryParse(leEl.GetString(), out var parsedLe)
+                    ? parsedLe
+                    : null;
+                if (role is not ("admin" or "team_member")) continue;
+                result.Add(new CloudDesktopAccountDto(
+                    accId,
+                    string.IsNullOrWhiteSpace(fullName) ? (role == "admin" ? "المدير العام" : "عضو فريق") : fullName,
+                    role,
+                    string.IsNullOrWhiteSpace(roleTitle) ? (role == "admin" ? "المدير العام (إدارة)" : "عضو فريق") : roleTitle,
+                    linkedId));
+            }
+        }
+        catch { }
+
+        return result;
+    }
+
+    /// <summary>
+    /// تسجيل الدخول الموحّد عبر اختيار بطاقة الحساب (account_id) وإدخال كلمة المرور فقط — يتم التحقق في الخادم دون كشف الإيميلات.
+    /// </summary>
+    public async Task<CloudAuthResult> SignInDesktopAccountByIdAsync(Guid accountId, string password)
+    {
+        if (accountId == Guid.Empty)
+        {
+            return new CloudAuthResult(false, "يرجى اختيار الحساب المطلوب أولاً.");
+        }
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            return new CloudAuthResult(false, "يرجى إدخال كلمة المرور.");
+        }
+        if (string.IsNullOrWhiteSpace(Config.SupabaseUrl) || string.IsNullOrWhiteSpace(Config.PublishableKey))
+        {
+            return new CloudAuthResult(false, "إعدادات الاتصال السحابي غير مهيأة.");
+        }
+
+        await _authLock.WaitAsync();
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/functions/v1/admin-manage-users");
+            req.Headers.Add("apikey", Config.PublishableKey);
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(new { action = "desktop_account_signin", account_id = accountId, password }),
+                Encoding.UTF8,
+                "application/json");
+
+            using var resp = await _http.SendAsync(req);
+            var text = await resp.Content.ReadAsStringAsync();
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+
+            var ok = resp.IsSuccessStatusCode && root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            if (!ok)
+            {
+                var errMsg = root.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.String
+                    ? msgEl.GetString() ?? "كلمة المرور غير صحيحة."
+                    : "كلمة المرور غير صحيحة.";
+                var clientOnly = root.TryGetProperty("client_portal_only", out var coEl) && coEl.ValueKind == JsonValueKind.True;
+                return new CloudAuthResult(false, errMsg, IsClientPortalOnly: clientOnly);
+            }
+
+            var token = root.TryGetProperty("access_token", out var atEl) ? atEl.GetString() : null;
+            var refreshToken = root.TryGetProperty("refresh_token", out var rtEl) ? rtEl.GetString() : null;
+            var expiresIn = root.TryGetProperty("expires_in", out var expEl) && expEl.TryGetInt32(out var secs) ? secs : 3600;
+            var userIdStr = root.TryGetProperty("user_id", out var uidEl) ? uidEl.GetString() : null;
+            var email = root.TryGetProperty("email", out var emEl) ? (emEl.GetString() ?? string.Empty).Trim().ToLowerInvariant() : string.Empty;
+            var fullName = root.TryGetProperty("full_name", out var fnEl) ? (fnEl.GetString() ?? string.Empty).Trim() : string.Empty;
+            var role = root.TryGetProperty("role", out var rEl) ? (rEl.GetString() ?? string.Empty).Trim().ToLowerInvariant() : string.Empty;
+            Guid? linkedEntityId = root.TryGetProperty("linked_entity_id", out var leEl) && leEl.ValueKind == JsonValueKind.String && Guid.TryParse(leEl.GetString(), out var parsedLe)
+                ? parsedLe
+                : null;
+
+            if (string.IsNullOrWhiteSpace(token) || !Guid.TryParse(userIdStr, out var userId))
+            {
+                return new CloudAuthResult(false, "تعذر قراءة جلسة الدخول السحابية.");
+            }
+            if (role == "team_member" && !linkedEntityId.HasValue)
+            {
+                return new CloudAuthResult(false, "حساب عضو الفريق غير مربوط بسجل كادر؛ يرجى مراجعة المدير العام.");
+            }
+
+            _accessToken = token;
+            AuthenticatedUserId = userId;
+            AuthenticatedEmail = email;
+            AuthenticatedRole = role;
+            AuthenticatedFullName = fullName;
+            LinkedEntityId = linkedEntityId;
+
+            Config.AdminEmail = email;
+            Config.AccessToken = token;
+            Config.RefreshToken = string.IsNullOrWhiteSpace(refreshToken) ? Config.RefreshToken : refreshToken;
+            Config.UserId = userId;
+            Config.AuthenticatedRole = role;
+            Config.AuthenticatedFullName = fullName;
+            Config.LinkedEntityId = linkedEntityId;
+            Config.DeviceWorkstationMode = role;
+            Config.TokenExpiresAtUtc = DateTime.UtcNow.AddSeconds(Math.Max(120, expiresIn));
+            SaveConfig(Config);
+            NotifyCloudStateChanged();
+
+            var okMsg = role == "admin"
+                ? $"مرحباً {fullName} — تم الاتصال بحساب الإدارة بنجاح وحفظ الجلسة بأمان."
+                : $"مرحباً {fullName} — تم الاتصال بحسابك الموحّد كعضو فريق وجاري سحب مهامك ومحادثاتك.";
+            return new CloudAuthResult(true, okMsg, userId.ToString(), email, role, linkedEntityId, fullName);
+        }
+        catch (Exception ex)
+        {
+            return new CloudAuthResult(false, $"تعذر الاتصال بسحابة Vivid Pulse: {ex.Message}");
         }
         finally
         {

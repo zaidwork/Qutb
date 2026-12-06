@@ -1,5 +1,5 @@
 #define MyAppName "Vivid Pulse"
-#define MyAppVersion "3.4.1"
+#define MyAppVersion "3.4.2"
 #define MyAppPublisher "Vivid Pulse — Brand. Strategy. Digital."
 #define MyAppURL "https://vivid-pulsee.netlify.app"
 #define MyAppExeName "AgencyManager.Desktop.exe"
@@ -21,7 +21,7 @@ PrivilegesRequired=lowest
 DisableProgramGroupPage=yes
 InfoBeforeFile=README_INSTALL.txt
 OutputDir=..\release
-OutputBaseFilename=VividPulse-Setup-v3.4.1
+OutputBaseFilename=VividPulse-Setup-v3.4.2
 SetupIconFile=..\src\AgencyManager.Desktop\Assets\vivid-pulse.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 WizardStyle=modern

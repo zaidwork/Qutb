@@ -163,11 +163,11 @@
                     <p class="auth-card-desc">
                         @if (NeedsUnifiedOnboarding)
                         {
-                            <span>يوجد <strong>حساب مدير أساسي</strong> مسجّل للمنظومة بالفعل. سجّل الدخول بحسابك الموحّد (<strong>عضو فريق</strong> أو <strong>حساب المدير</strong>) لسحب بياناتك تلقائياً دون صلاحيات إدارية زائدة.</span>
+                            <span>اختر حسابك من القائمة أدناه (<strong>إدارة</strong> أو <strong>فريق عمل</strong>) وأدخل كلمة المرور الخاصة بك لربط هذا الجهاز وسحب بياناتك الموحدة.</span>
                         }
                         else
                         {
-                            <span>أدخل البريد الإلكتروني وكلمة المرور لحسابك السحابي (عضو فريق أو مدير) لربط هذا الجهاز وسحب بياناتك الموحدة.</span>
+                            <span>اختر الحساب المطلوب وأدخل كلمة مروره السحابية للتبديل الآمن على هذا الجهاز.</span>
                         }
                     </p>
 
@@ -183,18 +183,98 @@
                         </button>
                     }
 
-                    <input type="email" class="apple-setup-input font-mono dir-ltr" placeholder="البريد الإلكتروني السحابي" @bind="CloudLoginEmail" disabled="@IsValidating" />
-                    <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة المرور السحابية" @bind="CloudLoginPassword" disabled="@IsValidating" />
-                    <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="اختر رمز PIN سريع لهذا الجهاز (6 أرقام)" @bind="SetupPin" disabled="@IsValidating" />
-                    <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد رمز PIN السريع" @bind="ConfirmSetupPin" disabled="@IsValidating" />
+                    @if (IsLoadingCloudAccounts)
+                    {
+                        <div style="display:flex; align-items:center; justify-content:center; gap:8px; padding: 14px 0; font-size: 12.5px; color: #475569;">
+                            <span class="apple-spinner" style="width: 18px; height: 18px; border-width: 2.5px; border-color: rgba(0,113,227,0.2); border-top-color: #0071E3;"></span>
+                            <span>جاري جلب الحسابات المتاحة من السحابة...</span>
+                        </div>
+                    }
+                    else if (!UseManualEmailLogin && DesktopCloudAccounts.Count > 0)
+                    {
+                        <div class="cloud-account-roster">
+                            @foreach (var acc in DesktopCloudAccounts)
+                            {
+                                var isPicked = SelectedCloudAccount?.Id == acc.Id;
+                                var initial = string.IsNullOrWhiteSpace(acc.FullName) ? "م" : acc.FullName.Substring(0, 1);
+                                <button type="button"
+                                        class="cloud-account-card @(isPicked ? "selected" : "") @(acc.IsAdmin ? "is-admin" : "")"
+                                        disabled="@IsValidating"
+                                        @onclick="@(() => SelectCloudAccount(acc))">
+                                    <div class="cloud-account-avatar @(acc.IsAdmin ? "admin" : "team")">
+                                        @(acc.IsAdmin ? "👑" : initial)
+                                    </div>
+                                    <div class="cloud-account-info">
+                                        <span class="cloud-account-name">@acc.FullName</span>
+                                        <span class="cloud-account-role">@acc.RoleTitle</span>
+                                    </div>
+                                    @if (isPicked)
+                                    {
+                                        <span class="cloud-account-check">✓</span>
+                                    }
+                                </button>
+                            }
+                        </div>
 
-                    <button type="button" class="apple-setup-submit" disabled="@IsValidating" @onclick="HandleUnifiedCloudSignInAsync">
-                        @(IsValidating ? "جاري التحقق وسحب البيانات الموحدة..." : "دخول وسحب البيانات من قاعدة البيانات الموحدة")
-                    </button>
+                        @if (SelectedCloudAccount != null)
+                        {
+                            <div style="font-size: 12px; font-weight: 700; color: #1E3A8A; background: rgba(37,99,235,0.08); border: 1px solid rgba(37,99,235,0.2); border-radius: 10px; padding: 7px 10px;">
+                                الحساب المختار: <strong>@SelectedCloudAccount.FullName</strong> — <span>@SelectedCloudAccount.RoleTitle</span>
+                            </div>
+
+                            <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة المرور الخاصة بـ @SelectedCloudAccount.FullName" @bind="CloudLoginPassword" disabled="@IsValidating" />
+
+                            @if (RequiresPinSetupForCloudLogin)
+                            {
+                                <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="اختر رمز PIN سريع لهذا الجهاز (6 أرقام)" @bind="SetupPin" disabled="@IsValidating" />
+                                <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد رمز PIN السريع" @bind="ConfirmSetupPin" disabled="@IsValidating" />
+                            }
+
+                            <button type="button" class="apple-setup-submit" disabled="@IsValidating" @onclick="HandleUnifiedCloudSignInAsync">
+                                @(IsValidating ? "جاري التحقق وسحب البيانات الموحدة..." : $"دخول إلى حساب {SelectedCloudAccount.FullName}")
+                            </button>
+                        }
+                        else
+                        {
+                            <div style="font-size: 12px; color: #64748B; padding: 6px 0;">
+                                اضغط على بطاقة حسابك أعلاه لإدخال كلمة المرور والدخول.
+                            </div>
+                        }
+
+                        <div style="display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin-top: 4px;">
+                            <button type="button" class="apple-action-chip" disabled="@IsValidating" @onclick="@(() => { UseManualEmailLogin = true; ErrorMessage = string.Empty; })">
+                                <span>الدخول بالبريد الإلكتروني يدوياً</span>
+                            </button>
+                            <button type="button" class="apple-action-chip" disabled="@(IsValidating || IsLoadingCloudAccounts)" @onclick="LoadDesktopCloudAccountsAsync">
+                                <span>تحديث الحسابات ↻</span>
+                            </button>
+                        </div>
+                    }
+                    else
+                    {
+                        <input type="email" class="apple-setup-input font-mono dir-ltr" placeholder="البريد الإلكتروني السحابي" @bind="CloudLoginEmail" disabled="@IsValidating" />
+                        <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة المرور السحابية" @bind="CloudLoginPassword" disabled="@IsValidating" />
+                        @if (RequiresPinSetupForCloudLogin)
+                        {
+                            <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="اختر رمز PIN سريع لهذا الجهاز (6 أرقام)" @bind="SetupPin" disabled="@IsValidating" />
+                            <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد رمز PIN السريع" @bind="ConfirmSetupPin" disabled="@IsValidating" />
+                        }
+
+                        <button type="button" class="apple-setup-submit" disabled="@IsValidating" @onclick="HandleUnifiedCloudSignInAsync">
+                            @(IsValidating ? "جاري التحقق وسحب البيانات الموحدة..." : "دخول وسحب البيانات من قاعدة البيانات الموحدة")
+                        </button>
+
+                        @if (DesktopCloudAccounts.Count > 0)
+                        {
+                            <button type="button" class="apple-action-chip" style="margin-top: 4px;" disabled="@IsValidating" @onclick="@(() => { UseManualEmailLogin = false; ErrorMessage = string.Empty; })">
+                                <span>العودة لاختيار الحساب من البطاقات</span>
+                            </button>
+                        }
+                    }
 
                     @if (!NeedsUnifiedOnboarding)
                     {
-                        <button type="button" class="apple-action-chip" style="margin-top: 8px;" disabled="@IsValidating" @onclick="ToggleCloudLoginMode">
+                        <button type="button" class="apple-action-chip" style="margin-top: 6px;" disabled="@IsValidating" @onclick="ToggleCloudLoginMode">
                             <span>العودة لإدخال رمز PIN</span>
                         </button>
                     }
@@ -318,7 +398,7 @@
 
                 @if (SelectedMember == null && !IsTeamWorkstationMode)
                 {
-                    @if (BiometricAvailable && State.Preferences.BiometricUnlockEnabled && !PinService.IsLockedOut)
+                    @if (CanUseAdminWindowsHello)
                     {
                         <button type="button" class="apple-action-chip" style="border-color: rgba(0, 113, 227, 0.35); color: #0071E3; font-weight: 700;" @onclick="TryWindowsHelloUnlock" disabled="@IsValidating">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -987,6 +1067,103 @@
         box-shadow: 0 4px 12px rgba(0, 113, 227, 0.25);
     }
 
+    .cloud-account-roster {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-height: 220px;
+        overflow-y: auto;
+        padding: 2px;
+        margin: 2px 0 6px 0;
+    }
+
+    .cloud-account-card {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 14px;
+        border: 1.5px solid rgba(203, 213, 225, 0.85);
+        background: rgba(255, 255, 255, 0.88);
+        cursor: pointer;
+        text-align: right;
+        transition: all 0.16s ease;
+    }
+
+    .cloud-account-card:hover:not(:disabled) {
+        border-color: rgba(37, 99, 235, 0.55);
+        background: #FFFFFF;
+        transform: translateY(-1px);
+        box-shadow: 0 6px 16px rgba(15, 23, 42, 0.06);
+    }
+
+    .cloud-account-card.selected {
+        border-color: #2563EB;
+        background: linear-gradient(135deg, rgba(239, 246, 255, 0.96), rgba(255, 255, 255, 0.98));
+        box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+    }
+
+    .cloud-account-card.is-admin.selected {
+        border-color: #1D4ED8;
+    }
+
+    .cloud-account-avatar {
+        width: 38px;
+        height: 38px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 800;
+        font-size: 16px;
+        flex-shrink: 0;
+    }
+
+    .cloud-account-avatar.admin {
+        background: linear-gradient(135deg, #1E3A8A, #2563EB);
+        color: #FDE68A;
+    }
+
+    .cloud-account-avatar.team {
+        background: linear-gradient(135deg, #E0F2FE, #DBEAFE);
+        color: #1D4ED8;
+    }
+
+    .cloud-account-info {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        flex: 1;
+        min-width: 0;
+    }
+
+    .cloud-account-name {
+        font-size: 13.5px;
+        font-weight: 800;
+        color: #0F172A;
+    }
+
+    .cloud-account-role {
+        font-size: 11px;
+        font-weight: 600;
+        color: #64748B;
+    }
+
+    .cloud-account-check {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        background: #2563EB;
+        color: #FFFFFF;
+        font-size: 12px;
+        font-weight: 900;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+    }
+
     @@keyframes appleFadeIn {
         from { opacity: 0; transform: translateY(-8px); }
         to { opacity: 1; transform: translateY(0); }
@@ -1016,9 +1193,13 @@
     private bool HasConfirmedRecoverySave = false;
 
     private bool IsCheckingCloudStatus = false;
+    private bool IsLoadingCloudAccounts = false;
     private bool ShowCloudLoginMode = false;
+    private bool UseManualEmailLogin = false;
     private bool IsClientOnlyNotice = false;
     private CloudPortalStatusResult CloudStatus = new(false, true, 0);
+    private List<CloudDesktopAccountDto> DesktopCloudAccounts = new();
+    private CloudDesktopAccountDto? SelectedCloudAccount;
     private string BootstrapFullName = string.Empty;
     private string BootstrapEmail = string.Empty;
     private string BootstrapPassword = string.Empty;
@@ -1043,6 +1224,17 @@
 
     private bool IsTeamWorkstationMode => CloudSvc.IsTeamWorkstationConfigured && PinService.NeedsInitialSetup;
     private bool NeedsUnifiedOnboarding => PinService.NeedsInitialSetup && !IsTeamWorkstationMode;
+    private bool CanUseAdminWindowsHello =>
+        SelectedMember == null &&
+        !IsTeamWorkstationMode &&
+        !PinService.NeedsInitialSetup &&
+        BiometricAvailable &&
+        State.Preferences.BiometricUnlockEnabled &&
+        !PinService.IsLockedOut &&
+        CloudSvc.CanUseAdminBiometricsOnThisDevice;
+    private bool RequiresPinSetupForCloudLogin =>
+        PinService.NeedsInitialSetup ||
+        (!UseManualEmailLogin && SelectedCloudAccount is { IsAdmin: false });
 
     private string DisplayLockName => SelectedMember?.FullName ?? State.AdminGreetingName;
     private string DisplayLockSubtitle => SelectedMember != null ? SelectedMember.DisplayRoleTitle : State.Preferences.AdminRoleTitle;
@@ -1076,6 +1268,7 @@
             if (SelectedMember == null)
             {
                 ShowCloudLoginMode = true;
+                await LoadDesktopCloudAccountsAsync();
             }
         }
         else if (NeedsUnifiedOnboarding)
@@ -1116,6 +1309,10 @@
             {
                 ErrorMessage = CloudStatus.ErrorMessage ?? "تعذر الوصول للخادم السحابي حالياً.";
             }
+            else if (CloudStatus.HasAdmin)
+            {
+                await LoadDesktopCloudAccountsAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -1129,17 +1326,55 @@
         }
     }
 
-    private void ToggleCloudLoginMode()
+    private void SelectCloudAccount(CloudDesktopAccountDto acc)
+    {
+        SelectedCloudAccount = acc;
+        ErrorMessage = string.Empty;
+        IsClientOnlyNotice = false;
+        CloudLoginPassword = string.Empty;
+    }
+
+    private async Task LoadDesktopCloudAccountsAsync()
+    {
+        if (IsLoadingCloudAccounts) return;
+        IsLoadingCloudAccounts = true;
+        StateHasChanged();
+        try
+        {
+            DesktopCloudAccounts = await CloudSvc.GetDesktopLoginRosterAsync();
+            if (SelectedCloudAccount != null)
+            {
+                SelectedCloudAccount = DesktopCloudAccounts.FirstOrDefault(a => a.Id == SelectedCloudAccount.Id);
+            }
+            if (SelectedCloudAccount == null && DesktopCloudAccounts.Count == 1)
+            {
+                SelectedCloudAccount = DesktopCloudAccounts[0];
+            }
+        }
+        catch { }
+        finally
+        {
+            IsLoadingCloudAccounts = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ToggleCloudLoginMode()
     {
         ShowCloudLoginMode = !ShowCloudLoginMode;
         ShowRecoveryMode = false;
         IsClientOnlyNotice = false;
+        UseManualEmailLogin = false;
         ErrorMessage = string.Empty;
         IsError = false;
         EnteredPin = string.Empty;
         SetupPin = string.Empty;
         ConfirmSetupPin = string.Empty;
         CloudLoginPassword = string.Empty;
+        if (ShowCloudLoginMode)
+        {
+            await LoadDesktopCloudAccountsAsync();
+        }
     }
 
     private async Task OpenClientWebPortal()
@@ -1188,7 +1423,7 @@
         StateHasChanged();
         try
         {
-            var bootRes = await CloudSvc.BootstrapFirstAdminAsync(fullName, BootstrapEmail, BootstrapPassword, BootstrapSecret);
+            var bootRes = await CloudSvc.BootstrapFirstAdminAsync(BootstrapSecret, BootstrapEmail, BootstrapPassword, fullName);
             if (!bootRes.Success)
             {
                 ErrorMessage = bootRes.Message;
@@ -1250,28 +1485,48 @@
         var pwd = CloudLoginPassword ?? string.Empty;
         var pin = AdminPinService.NormalizeDigits(SetupPin);
         var confirm = AdminPinService.NormalizeDigits(ConfirmSetupPin);
+        var useAccountCard = !UseManualEmailLogin && DesktopCloudAccounts.Count > 0;
 
-        if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(pwd))
+        if (useAccountCard)
+        {
+            if (SelectedCloudAccount == null)
+            {
+                ErrorMessage = "يرجى اختيار حسابك من القائمة أولاً.";
+                return;
+            }
+            if (string.IsNullOrEmpty(pwd))
+            {
+                ErrorMessage = "يرجى إدخال كلمة المرور الخاصة بحسابك.";
+                return;
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(email) || string.IsNullOrEmpty(pwd))
         {
             ErrorMessage = "يرجى إدخال البريد الإلكتروني وكلمة المرور السحابية.";
             return;
         }
-        if (pin.Length != 6 || AdminPinService.IsWeakDefaultPin(pin))
+
+        if (RequiresPinSetupForCloudLogin)
         {
-            ErrorMessage = "اختر رمز PIN سريعاً لهذا الجهاز من 6 أرقام (ممنوع 123456 أو 000000).";
-            return;
-        }
-        if (pin != confirm)
-        {
-            ErrorMessage = "رمز PIN السريع وتأكيده غير متطابقين.";
-            return;
+            if (pin.Length != 6 || AdminPinService.IsWeakDefaultPin(pin))
+            {
+                ErrorMessage = "اختر رمز PIN سريعاً لهذا الجهاز من 6 أرقام (ممنوع 123456 أو 000000).";
+                return;
+            }
+            if (pin != confirm)
+            {
+                ErrorMessage = "رمز PIN السريع وتأكيده غير متطابقين.";
+                return;
+            }
         }
 
         IsValidating = true;
         StateHasChanged();
         try
         {
-            var authRes = await CloudSvc.SignInUnifiedAsync(email, pwd, requireAdmin: false);
+            var authRes = useAccountCard && SelectedCloudAccount != null
+                ? await CloudSvc.SignInDesktopAccountByIdAsync(SelectedCloudAccount.Id, pwd)
+                : await CloudSvc.SignInUnifiedAsync(email, pwd, requireAdmin: false);
             if (!authRes.Success)
             {
                 IsClientOnlyNotice = authRes.IsClientPortalOnly;
@@ -1316,12 +1571,12 @@
                 }
 
                 ShowCloudLoginMode = false;
-                var verifiedAdmin = await Db.TeamMembers.AsNoTracking().FirstOrDefaultAsync(m => m.Username == "admin" || m.Role == RoleType.Admin);
+                var verifiedAdmin = await ResolveSignedInAdminMemberAsync();
                 if (verifiedAdmin != null)
                 {
                     PinService.UnlockAsAuthenticatedCoAdmin(verifiedAdmin);
                     State.SetCurrentUser(verifiedAdmin);
-                    State.ShowNotification($"مرحباً، {State.AdminGreetingName}! تمت مزامنة قاعدة البيانات الموحدة بنجاح.");
+                    State.ShowNotification($"مرحباً، {verifiedAdmin.FullName}! تمت مزامنة قاعدة البيانات الموحدة بنجاح.");
                     await OnUnlocked.InvokeAsync();
                 }
                 return;
@@ -1391,9 +1646,24 @@
         ErrorMessage = string.Empty;
     }
 
+    private async Task<TeamMember?> ResolveSignedInAdminMemberAsync()
+    {
+        Db.ChangeTracker.Clear();
+        var signedUid = CloudSvc.AuthenticatedUserId ?? CloudSvc.Config.UserId;
+        var signedEmail = (CloudSvc.AuthenticatedEmail ?? CloudSvc.Config.AdminEmail ?? string.Empty).Trim();
+        var admins = await Db.TeamMembers
+            .AsNoTracking()
+            .Where(m => m.Role == RoleType.Admin && m.IsActive)
+            .ToListAsync();
+        return (signedUid.HasValue ? admins.FirstOrDefault(m => m.Id == signedUid.Value) : null)
+               ?? (!string.IsNullOrWhiteSpace(signedEmail) ? admins.FirstOrDefault(m => string.Equals(m.Email, signedEmail, StringComparison.OrdinalIgnoreCase)) : null)
+               ?? admins.FirstOrDefault(m => string.Equals(m.Username, "admin", StringComparison.OrdinalIgnoreCase))
+               ?? admins.FirstOrDefault();
+    }
+
     private async Task TryWindowsHelloUnlock()
     {
-        if (IsValidating || SelectedMember != null || PinService.IsLockedOut) return;
+        if (IsValidating || !CanUseAdminWindowsHello) return;
         IsValidating = true;
         ErrorMessage = string.Empty;
         try
@@ -1402,9 +1672,15 @@
             var res = PinService.TryBiometricUnlock(bioRes.Success);
             if (res.Success)
             {
-                var admin = await Db.TeamMembers.AsNoTracking().FirstOrDefaultAsync(m => m.Role == RoleType.Admin);
+                var admin = await ResolveSignedInAdminMemberAsync();
+                if (admin == null)
+                {
+                    IsError = true;
+                    ErrorMessage = "تعذر تحديد حساب المدير النشط على هذا الجهاز.";
+                    return;
+                }
                 State.SetCurrentUser(admin);
-                State.ShowNotification($"مرحباً، {State.AdminGreetingName}! تم فتح المنظومة عبر Windows Hello");
+                State.ShowNotification($"مرحباً، {admin.FullName}! تم فتح المنظومة عبر Windows Hello");
                 await OnUnlocked.InvokeAsync();
             }
             else
@@ -1652,12 +1928,12 @@
         var result = PinService.VerifyAndUnlock(EnteredPin);
         if (result.Success)
         {
-            var admin = await Db.TeamMembers.FirstOrDefaultAsync(m => m.Role == RoleType.Admin);
+            var admin = await ResolveSignedInAdminMemberAsync();
             State.SetCurrentUser(admin);
             IsError = false;
             ErrorMessage = string.Empty;
             EnteredPin = string.Empty;
-            State.ShowNotification($"مرحباً، {State.AdminGreetingName}! تم فتح المنظومة بنجاح");
+            State.ShowNotification($"مرحباً، {(admin?.FullName ?? State.AdminGreetingName)}! تم فتح المنظومة بنجاح");
             await OnUnlocked.InvokeAsync();
         }
         else

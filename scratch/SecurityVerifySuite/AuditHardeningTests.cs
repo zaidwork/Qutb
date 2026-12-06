@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.4.1" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.4.2" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.4.1, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.4.2, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -934,6 +934,48 @@ public static class AuditHardeningTests
                     assert(brokenHits.Count == 0 && updatePrivacyOk && seamlessBootstrapOk,
                         "D16 Zero broken v@ Razor interpolations across all views, zero GitHub/repo UI leaks in Settings/Modal/Zaid, and seamless 1-click first-owner cloud bootstrap verified",
                         $"brokenRazor=[{string.Join(",", brokenHits)}], privacy={updatePrivacyOk}, bootstrap={seamlessBootstrapOk}");
+                }
+
+                // D17 (v3.4.2 regression): Multi-device Cloud Account Picker (zero email exposure), Admin-only Windows Hello device binding (supports multiple Admins across their own devices while blocking team workstations), and corrected BootstrapFirstAdminAsync parameter order
+                {
+                    var pinSrc17 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Components", "PinLockScreen.razor"));
+                    var edgeSrc17 = File.ReadAllText(Path.Combine(rootDir, "supabase", "functions", "admin-manage-users", "index.ts"));
+
+                    var edgeHasRosterAndSignin = edgeSrc17.Contains("action === \"desktop_login_roster\"") &&
+                                                 edgeSrc17.Contains("action === \"desktop_account_signin\"") &&
+                                                 edgeSrc17.Contains(".in(\"role\", [\"admin\", \"team_member\"])") &&
+                                                 edgeSrc17.Contains("/auth/v1/token?grant_type=password");
+
+                    var pinPickerAndGuards = pinSrc17.Contains("GetDesktopLoginRosterAsync") &&
+                                             pinSrc17.Contains("SignInDesktopAccountByIdAsync") &&
+                                             pinSrc17.Contains("cloud-account-card") &&
+                                             pinSrc17.Contains("CanUseAdminWindowsHello") &&
+                                             pinSrc17.Contains("CloudSvc.CanUseAdminBiometricsOnThisDevice") &&
+                                             pinSrc17.Contains("ResolveSignedInAdminMemberAsync") &&
+                                             pinSrc17.Contains("BootstrapFirstAdminAsync(BootstrapSecret, BootstrapEmail, BootstrapPassword, fullName)");
+
+                    // اختبار عملي لشرط CanUseAdminBiometricsOnThisDevice: معطّل افتراضياً ومعطّل لأعضاء الفريق ومفعّل فقط للأجهزة المسجّلة بحساب admin
+                    using var freshCloud17 = new SupabaseCloudService(sec, new SecurityStorageOptions { PrimaryDirectory = Path.Combine(tempDir, "c17_fresh") });
+                    var freshBlocked = !freshCloud17.CanUseAdminBiometricsOnThisDevice;
+
+                    freshCloud17.Config.DeviceWorkstationMode = "team_member";
+                    freshCloud17.Config.AuthenticatedRole = "team_member";
+                    freshCloud17.Config.LinkedEntityId = Guid.NewGuid();
+                    freshCloud17.Config.RefreshToken = "tok_team";
+                    var teamBlocked = !freshCloud17.CanUseAdminBiometricsOnThisDevice;
+
+                    freshCloud17.Config.DeviceWorkstationMode = "admin";
+                    freshCloud17.Config.AuthenticatedRole = "admin";
+                    freshCloud17.Config.LinkedEntityId = null;
+                    freshCloud17.Config.RefreshToken = "tok_admin";
+                    var adminAllowed = freshCloud17.CanUseAdminBiometricsOnThisDevice;
+
+                    freshCloud17.SignOutCloud();
+                    var signedOutBlocked = !freshCloud17.CanUseAdminBiometricsOnThisDevice;
+
+                    assert(edgeHasRosterAndSignin && pinPickerAndGuards && freshBlocked && teamBlocked && adminAllowed && signedOutBlocked,
+                        "D17 Multi-device Cloud Account Picker (zero-email server sign-in), Admin-only Windows Hello device binding (supports co-admins on their own PCs while blocking team/new/signed-out PCs), and fixed BootstrapFirstAdminAsync argument order verified",
+                        $"edge={edgeHasRosterAndSignin}, ui={pinPickerAndGuards}, fresh={freshBlocked}, team={teamBlocked}, admin={adminAllowed}, signOut={signedOutBlocked}");
                 }
             }
         }
