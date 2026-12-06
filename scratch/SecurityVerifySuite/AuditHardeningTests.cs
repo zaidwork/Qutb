@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.5.1" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.5.2" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.5.1, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.5.2, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -1064,8 +1064,8 @@ public static class AuditHardeningTests
                                   zaidSvcSrc18.Contains("RecallRelevantAsync(cleanPrompt, 40)");
 
                     var proxy18Ok = proxySrc18.Contains("messages.length > 100") &&
-                                    proxySrc18.Contains("[...groqSlots, ...cfSlots, ...cerebrasSlots, ...zaiSlots]") &&
-                                    proxySrc18.Contains("vision_unavailable: hasImages && !slot.visionSupported") &&
+                                    proxySrc18.Contains("[...cerebrasSlots, ...groqSlots, ...cfSlots, ...zaiSlots]") &&
+                                    proxySrc18.Contains("vision_unavailable: hasImages && usedTextFallback") &&
                                     proxySrc18.Contains("vision_configured: visionConfigured");
 
                     assert(ui18Ok && svc18Ok && proxy18Ok,
@@ -1158,6 +1158,28 @@ public static class AuditHardeningTests
                            issCleanOk,
                         "D19b Clean-Swap updater protects Documents/unins000/*.WebView2, cleans transient WebView2 cache, prunes stale update artifacts & oversized logs, and Inno Setup cleans obsolete DLLs/wwwroot",
                         $"prot={scriptProtectionsOk}, staged={cleanup.RemovedStagingDirs}, oldBk={cleanup.RemovedOldBackups}, tmp={cleanup.RemovedTempFiles}, logs={cleanup.TrimmedLogs}, intact={userDataIntact}, iss={issCleanOk}");
+                }
+
+                // D20 (v3.5.2 regression): Native Cerebras qwen-3.8-27b Vision Restored + Expert Financial Document OCR Protocol (Checks, Invoices, Bit/Transfers, Contracts, Zero-Hallucination)
+                {
+                    var proxySrc20 = File.ReadAllText(Path.Combine(rootDir, "supabase", "functions", "zaid-ai-proxy", "index.ts"));
+                    var cerebrasBlockIdx = proxySrc20.IndexOf("const cerebrasSlots", StringComparison.Ordinal);
+                    var cerebrasBlock = cerebrasBlockIdx >= 0 ? proxySrc20.Substring(cerebrasBlockIdx, Math.Min(360, proxySrc20.Length - cerebrasBlockIdx)) : "";
+                    var cerebrasVisionOn = cerebrasBlock.Contains("visionSupported: true") &&
+                                           proxySrc20.Contains("vision: cerebrasKeys.length > 0") &&
+                                           proxySrc20.Contains("hasRemainingVisionSlot");
+
+                    var sysPrompt20 = ZaidPersonaHelper.BuildSystemPrompt(new AgencyDocumentInfo { AgencyName = "Vivid Pulse" }, "كمال", []);
+                    var expertVisionPromptOk = sysPrompt20.Contains("Expert Vision OCR") &&
+                                               sysPrompt20.Contains("الشيكات البنكية") &&
+                                               sysPrompt20.Contains("التفقيط بالكلمات") &&
+                                               sysPrompt20.Contains("الفواتير وإيصالات التحويل") &&
+                                               sysPrompt20.Contains("Zero Hallucination") &&
+                                               sysPrompt20.Contains("غير واضح بالصورة");
+
+                    assert(cerebrasVisionOn && expertVisionPromptOk,
+                        "D20 Cerebras qwen-3.8-27b native visionSupported=true restored with smart fallback & Expert Financial Vision OCR protocol (checks/invoices/receipts/zero-hallucination) active",
+                        $"cerebrasVision={cerebrasVisionOn}, expertPrompt={expertVisionPromptOk}");
                 }
             }
         }

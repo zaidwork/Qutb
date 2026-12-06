@@ -234,7 +234,7 @@ function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
     endpoint: "https://api.cerebras.ai/v1/chat/completions",
     apiKey,
     model: cerebrasModel,
-    visionSupported: false,
+    visionSupported: true,
     supportsTools: true,
   }));
 
@@ -281,15 +281,15 @@ function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
       : [];
 
   const summary = [
-    { provider: "cerebras", key_count: cerebrasKeys.length, configured: cerebrasKeys.length > 0, model: cerebrasModel, vision: false },
+    { provider: "cerebras", key_count: cerebrasKeys.length, configured: cerebrasKeys.length > 0, model: cerebrasModel, vision: cerebrasKeys.length > 0 },
     { provider: "groq", key_count: groqKeys.length, configured: groqKeys.length > 0, model: groqModel, vision: groqKeys.length > 0 },
     { provider: "zai", key_count: zaiKeys.length, configured: zaiKeys.length > 0, model: zaiModel, vision: false },
     { provider: "cloudflare", key_count: cfSlots.length, configured: cfSlots.length > 0, model: cfModel, vision: cfSlots.length > 0 },
   ];
 
-  // Prioritize vision-capable providers (Groq Llama-4-Scout / Cloudflare Vision) first when images are attached
+  // Cerebras (qwen-3.8-27b) supports both native Vision and full Tool Calling; keep it primary with Groq/CF vision failover
   const orderedSlots = hasImages
-    ? [...groqSlots, ...cfSlots, ...cerebrasSlots, ...zaiSlots]
+    ? [...cerebrasSlots, ...groqSlots, ...cfSlots, ...zaiSlots]
     : [...cerebrasSlots, ...groqSlots, ...zaiSlots, ...cfSlots];
 
   return {
@@ -432,35 +432,56 @@ Deno.serve(async (req: Request) => {
       }
 
       const slot = slots[i];
-      const effectiveMessages = slot.visionSupported || !hasImages ? rawMessages : stripImagesForTextFallback(rawMessages);
+      let usedTextFallback = hasImages && !slot.visionSupported;
+      const effectiveMessages = usedTextFallback ? stripImagesForTextFallback(rawMessages) : rawMessages;
 
-      const upstreamBody: Record<string, unknown> = {
-        model: slot.model,
-        messages: effectiveMessages,
-        temperature,
-        max_tokens: maxTokens,
-        stream: false,
+      const buildUpstreamBody = (msgsPayload: unknown[]): Record<string, unknown> => {
+        const payload: Record<string, unknown> = {
+          model: slot.model,
+          messages: msgsPayload,
+          temperature,
+          max_tokens: maxTokens,
+          stream: false,
+        };
+        if (tools && slot.supportsTools) {
+          payload.tools = tools;
+          payload.tool_choice = body.tool_choice ?? "auto";
+        }
+        return payload;
       };
-
-      if (tools && slot.supportsTools) {
-        upstreamBody.tools = tools;
-        upstreamBody.tool_choice = body.tool_choice ?? "auto";
-      }
 
       const perSlotTimeout = Math.min(26_000, Math.max(3_000, remainingMs));
 
       try {
-        const resp = await fetch(slot.endpoint, {
+        let resp = await fetch(slot.endpoint, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${slot.apiKey}`,
           },
-          body: JSON.stringify(upstreamBody),
+          body: JSON.stringify(buildUpstreamBody(effectiveMessages)),
           signal: AbortSignal.timeout(perSlotTimeout),
         });
 
-        const respText = await resp.text();
+        let respText = await resp.text();
+        // Only if a vision-marked model explicitly rejects image_url with 400/422 AND no other vision slot remains, fall back gracefully to text
+        const hasRemainingVisionSlot = slots.slice(i + 1).some((s) => s.visionSupported);
+        if (!resp.ok && (resp.status === 400 || resp.status === 422) && hasImages && !usedTextFallback && !hasRemainingVisionSlot) {
+          const lowerErr = respText.toLowerCase();
+          if (lowerErr.includes("image") || lowerErr.includes("vision") || lowerErr.includes("multimodal") || lowerErr.includes("content")) {
+            usedTextFallback = true;
+            resp = await fetch(slot.endpoint, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${slot.apiKey}`,
+              },
+              body: JSON.stringify(buildUpstreamBody(stripImagesForTextFallback(rawMessages))),
+              signal: AbortSignal.timeout(Math.max(3_000, overallDeadlineMs - Date.now())),
+            });
+            respText = await resp.text();
+          }
+        }
         if (!resp.ok) {
           const cleanReason = redactSecrets(respText, sensitiveTokens);
           attempts.push({
@@ -495,7 +516,7 @@ Deno.serve(async (req: Request) => {
           slot_index: slot.slotIndex,
           total_slots: slots.length,
           fallback_used: i > 0,
-          vision_unavailable: hasImages && !slot.visionSupported,
+          vision_unavailable: hasImages && usedTextFallback,
           attempts_count: attempts.length + 1,
           choice,
           usage: parsed.usage ?? null,

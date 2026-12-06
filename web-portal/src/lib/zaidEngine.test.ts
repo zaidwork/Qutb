@@ -163,6 +163,9 @@ describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
     });
     assert.ok(prompt.includes('https://vivid-pulsee.netlify.app/'));
     assert.ok(prompt.includes('منع قاطع للهجة الخليجية'));
+    assert.ok(prompt.includes('Expert Vision OCR'));
+    assert.ok(prompt.includes('التفقيط بالكلمات'));
+    assert.ok(prompt.includes('غير واضح بالصورة'));
   });
 
   it('validates image attachments and enforces admin-only guards in zaidTools & ZaidAiWorkspace', () => {

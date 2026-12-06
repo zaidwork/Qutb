@@ -508,7 +508,8 @@ public class ZaidAiService : IDisposable
                 {
                     var provName = item.GetProperty("provider").GetString() ?? "";
                     var cfg = item.GetProperty("configured").GetBoolean();
-                    if (!visionConfigured && cfg && (provName.Equals("groq", StringComparison.OrdinalIgnoreCase) || provName.Equals("cloudflare", StringComparison.OrdinalIgnoreCase)))
+                    var provHasVision = item.TryGetProperty("vision", out var pvEl) && pvEl.ValueKind == JsonValueKind.True;
+                    if (!visionConfigured && (provHasVision || (cfg && (provName.Equals("cerebras", StringComparison.OrdinalIgnoreCase) || provName.Equals("groq", StringComparison.OrdinalIgnoreCase) || provName.Equals("cloudflare", StringComparison.OrdinalIgnoreCase)))))
                     {
                         visionConfigured = true;
                     }
@@ -716,14 +717,15 @@ public class ZaidAiService : IDisposable
 
         if (imgValidation.DataUrls.Count > 0)
         {
+            var visionDirective = string.IsNullOrWhiteSpace(cleanPrompt)
+                ? "افحص الصور المرفقة بخبرة عالية (شيك بنكي، فاتورة، إيصال تحويل/Bit، عقد، عرض سعر، أو تصميم/شعار): استخرج كافة الأرقام والأسماء والتواريخ والبنود بدقة في جدول مرتب مع مطابقة التفقيط للأرقام في الشيكات، ونفّذ الأدوات المناسبة في النظام مباشرةً إذا تضمنت معاملة واضحة:"
+                : $"{cleanPrompt}\n\n[تعليمات الفحص البصري الدقيق: اقرأ كامل تفاصيل الصور المرفقة (شيكات/فواتير/إيصالات/عقود/تصاميم) بدقة عربية وعبرية وإنجليزية دون تخمين أي رقم غير واضح، ونفّذ الأدوات اللازمة إذا طُلب تسجيل أو تعديل.]";
             var parts = new List<object>
             {
                 new
                 {
                     type = "text",
-                    text = string.IsNullOrWhiteSpace(cleanPrompt)
-                        ? "حلل الصور المرفقة ونفّذ الأدوات المناسبة في النظام مباشرة (لا تتوقف عند استخراج النص فقط):"
-                        : cleanPrompt
+                    text = visionDirective
                 }
             };
             foreach (var dataUrl in imgValidation.DataUrls)
