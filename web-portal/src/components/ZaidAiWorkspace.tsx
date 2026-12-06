@@ -17,9 +17,12 @@ import {
 } from 'lucide-react';
 import { invokeZaidAiProxy, supabase } from '../lib/supabase';
 import {
+  buildStoredImagePreviewsJson,
   buildThreadSummaries,
+  isSafeZaidRasterDataUrl,
   MAX_ZAID_IMAGES_PER_REQUEST,
   MAX_ZAID_PROMPT_CHARS,
+  parseStoredImagePreviews,
   validateZaidImageAttachment,
 } from '../lib/zaidEngine';
 import {
@@ -124,7 +127,9 @@ function translateMemCat(cat: string): string {
   }
 }
 
-async function compressPhoneImageIfNeeded(file: File): Promise<{ dataUrl: string; contentType: string; sizeBytes: number }> {
+async function compressPhoneImageIfNeeded(
+  file: File
+): Promise<{ dataUrl: string; previewDataUrl?: string; contentType: string; sizeBytes: number }> {
   const readAsDataUrl = (blob: Blob) =>
     new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
@@ -133,9 +138,38 @@ async function compressPhoneImageIfNeeded(file: File): Promise<{ dataUrl: string
       reader.readAsDataURL(blob);
     });
 
+  const buildThumbnail = async (srcBlob: Blob, maxDim = 760, quality = 0.8): Promise<string | undefined> => {
+    if (file.type === 'image/gif') return undefined;
+    const url = URL.createObjectURL(srcBlob);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('تعذر قراءة الصورة'));
+        el.src = url;
+      });
+      const scale = Math.min(1, maxDim / Math.max(img.width || maxDim, img.height || maxDim));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return undefined;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const out = canvas.toDataURL('image/jpeg', quality);
+      return out.length <= 400_000 ? out : canvas.toDataURL('image/jpeg', 0.62);
+    } catch {
+      return undefined;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+
   if (file.size <= 1_600_000 || file.type === 'image/gif') {
     const dataUrl = await readAsDataUrl(file);
-    return { dataUrl, contentType: file.type || 'image/png', sizeBytes: file.size };
+    const previewDataUrl = dataUrl.length <= 360_000 ? dataUrl : await buildThumbnail(file);
+    return { dataUrl, previewDataUrl, contentType: file.type || 'image/png', sizeBytes: file.size };
   }
 
   const bitmapUrl = URL.createObjectURL(file);
@@ -158,8 +192,9 @@ async function compressPhoneImageIfNeeded(file: File): Promise<{ dataUrl: string
     }
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     const compressedUrl = canvas.toDataURL('image/jpeg', 0.84);
+    const previewDataUrl = compressedUrl.length <= 360_000 ? compressedUrl : await buildThumbnail(file);
     const approxBytes = Math.round((compressedUrl.length * 3) / 4);
-    return { dataUrl: compressedUrl, contentType: 'image/jpeg', sizeBytes: approxBytes };
+    return { dataUrl: compressedUrl, previewDataUrl, contentType: 'image/jpeg', sizeBytes: approxBytes };
   } finally {
     URL.revokeObjectURL(bitmapUrl);
   }
@@ -219,6 +254,7 @@ function ZaidAiWorkspaceInner({
   const [liveSteps, setLiveSteps] = useState<string[]>([]);
   const [confirmBusyId, setConfirmBusyId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<{ url: string; name: string } | null>(null);
 
   // Manual Memory Form
   const [memKey, setMemKey] = useState('');
@@ -392,6 +428,7 @@ function ZaidAiWorkspaceInner({
           fileName: file.name,
           contentType: compressed.contentType,
           dataUrl: compressed.dataUrl,
+          previewDataUrl: compressed.previewDataUrl,
           sizeBytes: compressed.sizeBytes,
         });
       } catch (err) {
@@ -416,6 +453,25 @@ function ZaidAiWorkspaceInner({
     setPendingImages([]);
     setIsThinking(true);
     setLiveSteps([]);
+
+    // عرض رسالة المستخدم والصور فوراً (Optimistic UI) قبل انتظار رد الذكاء الاصطناعي
+    const optimisticId = `opt-${crypto.randomUUID()}`;
+    const optimisticRow: ZaidChatMessageRow = {
+      id: optimisticId,
+      thread_id: activeThreadId,
+      thread_title: text.slice(0, 40) || 'تحليل صور',
+      is_pinned: activeMessages.some((m) => m.is_pinned),
+      role: 'user',
+      ack_phrase: '',
+      content: text || '[مرفق صور للتحليل]',
+      provider_used: '',
+      model_used: '',
+      image_previews_json: buildStoredImagePreviewsJson(attachmentsToSend),
+      action_logs_json: '[]',
+      pending_confirmations_json: '[]',
+      created_at: new Date().toISOString(),
+    };
+    setAllMessages((prev) => [...prev, optimisticRow]);
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -625,19 +681,32 @@ function ZaidAiWorkspaceInner({
             {activeMessages.map((m) => {
               const logs = safeParseList<string>(m.action_logs_json);
               const cards = safeParseList<ZaidPendingAction>(m.pending_confirmations_json);
-              const imgs = safeParseList<string>(m.image_previews_json);
+              const imgPreviews = parseStoredImagePreviews(m.image_previews_json);
 
               if (m.role === 'user') {
                 return (
                   <div key={m.id} className="zaid-msg-row user">
                     <div className="zaid-msg-user">
-                      {imgs.length > 0 && (
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-                          {imgs.map((name, i) => (
-                            <span key={i} className="badge" style={{ background: 'rgba(255,255,255,0.2)', color: '#fff', fontSize: 11 }}>
-                              🖼 {name}
-                            </span>
-                          ))}
+                      {imgPreviews.length > 0 && (
+                        <div className="zaid-web-img-grid">
+                          {imgPreviews.map((img, i) =>
+                            img.dataUrl ? (
+                              <button
+                                key={i}
+                                type="button"
+                                className="zaid-web-img-card"
+                                title={`اضغط لتكبير الصورة: ${img.name}`}
+                                onClick={() => setLightboxImg({ url: img.dataUrl!, name: img.name })}
+                              >
+                                <img src={img.dataUrl} alt={img.name} loading="lazy" />
+                                <span>{img.name}</span>
+                              </button>
+                            ) : (
+                              <span key={i} className="badge" style={{ background: 'rgba(255,255,255,0.2)', color: '#fff', fontSize: 11 }}>
+                                🖼 {img.name}
+                              </span>
+                            )
+                          )}
                         </div>
                       )}
                       <div style={{ whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{m.content}</div>
@@ -760,7 +829,17 @@ function ZaidAiWorkspaceInner({
           <div className="zaid-pending-imgs">
             {pendingImages.map((img, idx) => (
               <div key={idx} className="zaid-pending-img-chip">
-                <img src={img.dataUrl} alt={img.fileName} />
+                <img
+                  src={img.previewDataUrl || img.dataUrl}
+                  alt={img.fileName}
+                  style={{ cursor: 'zoom-in' }}
+                  onClick={() => {
+                    const src = img.previewDataUrl || img.dataUrl;
+                    if (isSafeZaidRasterDataUrl(src, 7_200_000)) {
+                      setLightboxImg({ url: src, name: img.fileName });
+                    }
+                  }}
+                />
                 <button
                   type="button"
                   aria-label="إزالة الصورة"
@@ -995,6 +1074,20 @@ function ZaidAiWorkspaceInner({
                 </>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {lightboxImg && (
+        <div className="zaid-web-lightbox-overlay" onClick={() => setLightboxImg(null)}>
+          <div className="zaid-web-lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="zaid-web-lightbox-head">
+              <span>🖼️ {lightboxImg.name}</span>
+              <button type="button" onClick={() => setLightboxImg(null)} aria-label="إغلاق">
+                <X size={16} />
+              </button>
+            </div>
+            <img className="zaid-web-lightbox-img" src={lightboxImg.url} alt={lightboxImg.name} />
           </div>
         </div>
       )}

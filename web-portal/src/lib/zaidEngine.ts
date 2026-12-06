@@ -35,6 +35,7 @@ import type {
 export const MAX_ZAID_PROMPT_CHARS = 12_000;
 export const MAX_ZAID_IMAGES_PER_REQUEST = 10;
 export const MAX_ZAID_IMAGE_BYTES = 5 * 1024 * 1024;
+export const MAX_STORED_PREVIEW_DATAURL_CHARS = 420_000;
 export const ALLOWED_ZAID_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
@@ -42,6 +43,56 @@ export const ALLOWED_ZAID_IMAGE_MIMES = new Set([
   'image/webp',
   'image/gif',
 ]);
+
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$/i;
+
+export function isSafeZaidRasterDataUrl(dataUrl: string | null | undefined, maxChars = MAX_STORED_PREVIEW_DATAURL_CHARS): boolean {
+  if (!dataUrl || typeof dataUrl !== 'string') return false;
+  const trimmed = dataUrl.trim();
+  if (!trimmed || trimmed.length > maxChars) return false;
+  return SAFE_RASTER_DATA_URL_RE.test(trimmed);
+}
+
+export function buildStoredImagePreviewsJson(
+  attachments: Array<{ fileName: string; dataUrl?: string; previewDataUrl?: string }>
+): string {
+  if (!attachments || attachments.length === 0) return '[]';
+  const items = attachments.slice(0, MAX_ZAID_IMAGES_PER_REQUEST).map((a) => {
+    const safeName = (a.fileName || 'صورة مرفقة').trim() || 'صورة مرفقة';
+    const candidate = a.previewDataUrl || a.dataUrl;
+    const safeUrl = isSafeZaidRasterDataUrl(candidate) ? candidate!.trim() : null;
+    return { name: safeName, dataUrl: safeUrl };
+  });
+  return JSON.stringify(items);
+}
+
+export function parseStoredImagePreviews(json: string | null | undefined): Array<{ name: string; dataUrl: string | null }> {
+  if (!json) return [];
+  try {
+    const parsed = JSON.parse(json);
+    if (!Array.isArray(parsed)) return [];
+    const out: Array<{ name: string; dataUrl: string | null }> = [];
+    for (const item of parsed) {
+      if (typeof item === 'string') {
+        const s = item.trim();
+        if (!s) continue;
+        if (isSafeZaidRasterDataUrl(s)) {
+          out.push({ name: 'صورة مرفقة', dataUrl: s });
+        } else {
+          out.push({ name: s, dataUrl: null });
+        }
+      } else if (item && typeof item === 'object') {
+        const obj = item as Record<string, unknown>;
+        const name = String(obj.name ?? obj.fileName ?? 'صورة مرفقة').trim() || 'صورة مرفقة';
+        const rawUrl = typeof obj.dataUrl === 'string' ? obj.dataUrl : typeof obj.data_url === 'string' ? obj.data_url : null;
+        out.push({ name, dataUrl: isSafeZaidRasterDataUrl(rawUrl) ? rawUrl!.trim() : null });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 export const ZAID_ACK_PHRASES: readonly string[] = [
   'ع راسي يا معلم!',

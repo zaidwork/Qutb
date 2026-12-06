@@ -149,8 +149,8 @@ function validateMessagePayloads(messages: unknown[]): string | null {
   if (!Array.isArray(messages) || messages.length === 0) {
     return "قائمة الرسائل مطلوبة.";
   }
-  if (messages.length > 60) {
-    return "تم تجاوز الحد الأقصى لطول المحادثة (60 رسالة).";
+  if (messages.length > 100) {
+    return "تم تجاوز الحد الأقصى لطول المحادثة (100 رسالة).";
   }
   const allowedRoles = new Set(["system", "user", "assistant", "tool"]);
   const safeRasterDataUri = /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i;
@@ -234,7 +234,7 @@ function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
     endpoint: "https://api.cerebras.ai/v1/chat/completions",
     apiKey,
     model: cerebrasModel,
-    visionSupported: true,
+    visionSupported: false,
     supportsTools: true,
   }));
 
@@ -281,14 +281,19 @@ function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
       : [];
 
   const summary = [
-    { provider: "cerebras", key_count: cerebrasKeys.length, configured: cerebrasKeys.length > 0, model: cerebrasModel },
-    { provider: "groq", key_count: groqKeys.length, configured: groqKeys.length > 0, model: groqModel },
-    { provider: "zai", key_count: zaiKeys.length, configured: zaiKeys.length > 0, model: zaiModel },
-    { provider: "cloudflare", key_count: cfSlots.length, configured: cfSlots.length > 0, model: cfModel },
+    { provider: "cerebras", key_count: cerebrasKeys.length, configured: cerebrasKeys.length > 0, model: cerebrasModel, vision: false },
+    { provider: "groq", key_count: groqKeys.length, configured: groqKeys.length > 0, model: groqModel, vision: groqKeys.length > 0 },
+    { provider: "zai", key_count: zaiKeys.length, configured: zaiKeys.length > 0, model: zaiModel, vision: false },
+    { provider: "cloudflare", key_count: cfSlots.length, configured: cfSlots.length > 0, model: cfModel, vision: cfSlots.length > 0 },
   ];
 
+  // Prioritize vision-capable providers (Groq Llama-4-Scout / Cloudflare Vision) first when images are attached
+  const orderedSlots = hasImages
+    ? [...groqSlots, ...cfSlots, ...cerebrasSlots, ...zaiSlots]
+    : [...cerebrasSlots, ...groqSlots, ...zaiSlots, ...cfSlots];
+
   return {
-    slots: [...cerebrasSlots, ...groqSlots, ...zaiSlots, ...cfSlots],
+    slots: orderedSlots,
     summary,
   };
 }
@@ -366,10 +371,12 @@ Deno.serve(async (req: Request) => {
     const { slots, summary } = buildProviderSlots(hasImages, startSlotHint);
 
     if (action === "health") {
+      const visionConfigured = summary.some((p) => p.vision);
       return jsonResponse({
         ok: true,
         providers: summary,
         total_slots: slots.length,
+        vision_configured: visionConfigured,
         needs_secret_config: slots.length === 0,
         message:
           slots.length > 0
@@ -488,6 +495,7 @@ Deno.serve(async (req: Request) => {
           slot_index: slot.slotIndex,
           total_slots: slots.length,
           fallback_used: i > 0,
+          vision_unavailable: hasImages && !slot.visionSupported,
           attempts_count: attempts.length + 1,
           choice,
           usage: parsed.usage ?? null,

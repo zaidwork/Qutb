@@ -310,5 +310,11 @@ export interface ZaidImageAttachment {
   fileName: string;
   contentType: string;
   dataUrl: string;
+  previewDataUrl?: string;
   sizeBytes: number;
+}
+
+export interface ZaidStoredImagePreview {
+  name: string;
+  dataUrl: string | null;
 }

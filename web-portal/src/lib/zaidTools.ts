@@ -28,6 +28,7 @@ import {
 } from './portalLogic';
 import { invokeAdminManageUsers, invokeZaidAiProxy, supabase } from './supabase';
 import {
+  buildStoredImagePreviewsJson,
   buildThreadTitleFromContent,
   buildZaidLiveSnapshot,
   buildZaidSystemPrompt,
@@ -1925,7 +1926,7 @@ export async function runZaidConversationTurn(params: {
     content: cleanPrompt || '[مرفق صور للتحليل]',
     provider_used: '',
     model_used: '',
-    image_previews_json: JSON.stringify(attachments.map((a) => a.fileName)),
+    image_previews_json: buildStoredImagePreviewsJson(attachments),
     action_logs_json: '[]',
     pending_confirmations_json: '[]',
     created_at: nowIso,
@@ -1951,7 +1952,7 @@ export async function runZaidConversationTurn(params: {
     }
   }
 
-  const relevantMemories = rankRelevantMemories(liveCtx.memories, cleanPrompt, 25);
+  const relevantMemories = rankRelevantMemories(liveCtx.memories, cleanPrompt, 40);
   const liveSnapshot = buildZaidLiveSnapshot(liveCtx);
   const systemPrompt = buildZaidSystemPrompt({
     adminName: liveCtx.profile.full_name,
@@ -1961,7 +1962,7 @@ export async function runZaidConversationTurn(params: {
   });
 
   const llmMessages: Array<Record<string, unknown>> = [{ role: 'system', content: systemPrompt }];
-  for (const h of history.slice(-10)) {
+  for (const h of history.slice(-20)) {
     let contentText = String(h.content ?? '').slice(0, 2000);
     if (h.role === 'assistant' && h.action_logs_json && h.action_logs_json !== '[]') {
       try {
@@ -1992,16 +1993,18 @@ export async function runZaidConversationTurn(params: {
   let modelUsed = '';
   let finalReply = '';
   let nudgesUsed = 0;
+  let visionUnavailable = false;
 
-  for (let round = 0; round < 8; round++) {
+  for (let round = 0; round < 12; round++) {
     if (signal?.aborted) {
-      finalReply = 'تم إيقاف تنفيذ الطلب بناءً على طلبك.';
+      finalReply = '⏹️ تم إيقاف تنفيذ الطلب بناءً على طلبك.';
       break;
     }
 
     const resp = await invokeZaidAiProxy<{
       provider?: string;
       model?: string;
+      vision_unavailable?: boolean;
       choice?: { message?: Record<string, unknown> };
     }>(
       {
@@ -2044,6 +2047,7 @@ export async function runZaidConversationTurn(params: {
       };
     }
 
+    if (resp.vision_unavailable) visionUnavailable = true;
     providerUsed = String(resp.provider ?? providerUsed);
     modelUsed = String(resp.model ?? modelUsed);
 
@@ -2057,7 +2061,7 @@ export async function runZaidConversationTurn(params: {
       const cleaned = stripToolMarkupForDisplay(strippedContent);
       const stalled =
         nudgesUsed < 1 &&
-        ((attachments.length > 0 && actionLogs.length === 0 && pendingConfirmations.length === 0) ||
+        ((attachments.length > 0 && !visionUnavailable && actionLogs.length === 0 && pendingConfirmations.length === 0) ||
           cleaned.includes('تم استخراج النص') ||
           !cleaned);
       if (stalled) {
@@ -2144,6 +2148,11 @@ export async function runZaidConversationTurn(params: {
         : pendingConfirmations.length > 0
           ? 'جهّزتلك بطاقات التأكيد بالأسفل — اضغط تأكيد لتنفيذها فوراً.'
           : 'تمت المعالجة بنجاح.';
+  }
+
+  if (visionUnavailable && attachments.length > 0 && !signal?.aborted) {
+    finalReply +=
+      '\n\n> **ملاحظة حول الرؤية البصرية للصور:** تم عرض وحفظ صورك بوضوح في المحادثة، لكن مزود الذكاء الاصطناعي النشط حالياً نصّي فقط. لتفعيل تحليل الصور بصرياً أضف `GROQ_API_KEYS` في Supabase Secrets.';
   }
 
   const assistantRow: ZaidChatMessageRow = {

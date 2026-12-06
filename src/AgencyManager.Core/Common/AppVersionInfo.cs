@@ -11,7 +11,7 @@ public static class AppVersionInfo
     public const string DefaultGitHubOwner = "zaidwork";
     public const string DefaultGitHubRepo = "Qutb";
     public const string DefaultWebPortalBaseUrl = "https://vivid-pulsee.netlify.app";
-    public const string CurrentFallbackVersion = "3.4.2";
+    public const string CurrentFallbackVersion = "3.5.0";
 
     public static string GetCurrentVersion()
     {

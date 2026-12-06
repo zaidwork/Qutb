@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.4.2" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.5.0" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.4.2, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.5.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -976,6 +976,101 @@ public static class AuditHardeningTests
                     assert(edgeHasRosterAndSignin && pinPickerAndGuards && freshBlocked && teamBlocked && adminAllowed && signedOutBlocked,
                         "D17 Multi-device Cloud Account Picker (zero-email server sign-in), Admin-only Windows Hello device binding (supports co-admins on their own PCs while blocking team/new/signed-out PCs), and fixed BootstrapFirstAdminAsync argument order verified",
                         $"edge={edgeHasRosterAndSignin}, ui={pinPickerAndGuards}, fresh={freshBlocked}, team={teamBlocked}, admin={adminAllowed}, signOut={signedOutBlocked}");
+                }
+
+                // D18 (v3.5.0 regression): Zaid AI Upgrade — Safe real image previews + XSS/SVG blocking + legacy compatibility, 4 new high-authority tools (manage_memory, manage_contract_templates, get_project_profitability, prepare_whatsapp_message), Optimistic UI, Stop CancellationTokenSource, Confirm-All & Vision-first proxy routing
+                {
+                    // D18a: Image preview build/parse + strict XSS/SVG blocking + legacy backward compatibility
+                    const string tinyPngB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+                    var builtJson = ZaidImageHelper.BuildStoredPreviewsJson([new ZaidImageInput("receipt.png", "image/png", tinyPngB64)]);
+                    var parsedRich = ZaidImageHelper.ParseStoredPreviews(builtJson);
+                    var richOk = parsedRich.Count == 1 && parsedRich[0].Name == "receipt.png" && !string.IsNullOrWhiteSpace(parsedRich[0].DataUrl) && parsedRich[0].DataUrl!.StartsWith("data:image/png;base64,");
+
+                    var parsedLegacy = ZaidImageHelper.ParseStoredPreviews("[\"old_check.jpg\",\"invoice.png\"]");
+                    var legacyOk = parsedLegacy.Count == 2 && parsedLegacy[0].Name == "old_check.jpg" && parsedLegacy[0].DataUrl == null;
+
+                    var parsedMalicious = ZaidImageHelper.ParseStoredPreviews("[{\"name\":\"evil.svg\",\"dataUrl\":\"data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+\"},{\"name\":\"js\",\"dataUrl\":\"javascript:alert(1)\"}]");
+                    var xssBlocked = parsedMalicious.Count == 2 && parsedMalicious.All(p => p.DataUrl == null);
+
+                    assert(richOk && legacyOk && xssBlocked,
+                        "D18a ZaidImageHelper stores/parses real raster previews, keeps legacy filename compatibility, and strictly blocks SVG/JavaScript XSS payloads",
+                        $"rich={richOk}, legacy={legacyOk}, xssBlocked={xssBlocked}");
+
+                    // D18b: High-authority Zaid tools end-to-end execution + RBAC + confirmation gates
+                    var d18Opts = new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={Path.Combine(tempDir, "d18_zaid.db")}").Options;
+                    using var d18Db = new AppDbContext(d18Opts);
+                    d18Db.Database.EnsureCreated();
+                    var d18Client = new Client { FullName = "شركة الأفق الرقمي", CompanyName = "الأفق", Phone = "0599123456" };
+                    var d18Member = new TeamMember { FullName = "سالم المصمم", Username = "salem_d18", Role = RoleType.Designer, MonthlyRateOrSalary = 6400m, IsActive = true };
+                    d18Db.Clients.Add(d18Client);
+                    d18Db.TeamMembers.Add(d18Member);
+                    d18Db.SaveChanges();
+
+                    var d18Exec = new ZaidToolExecutor(d18Db, new PdfReportService(), new AgencyDocumentInfo { AgencyName = "Vivid Pulse" });
+
+                    // RBAC fail-closed on new tools
+                    using var rbacDoc = JsonDocument.Parse("{\"action\":\"list\"}");
+                    var rbacDenied = !d18Exec.ExecuteToolCallAsync("manage_contract_templates", rbacDoc.RootElement, RoleType.Developer).GetAwaiter().GetResult().Executed;
+
+                    // manage_memory save -> update -> delete (requires confirmation first!)
+                    using var memSaveDoc = JsonDocument.Parse("{\"action\":\"save\",\"key\":\"سعر_ساعة_موشن\",\"content\":\"120 شيكل للساعة\",\"category\":\"workflow\",\"importance\":5}");
+                    var memSaveRes = d18Exec.ExecuteToolCallAsync("manage_memory", memSaveDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+                    using var memUpdDoc = JsonDocument.Parse("{\"action\":\"update\",\"query\":\"سعر_ساعة_موشن\",\"content\":\"150 شيكل للساعة\"}");
+                    var memUpdRes = d18Exec.ExecuteToolCallAsync("manage_memory", memUpdDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+                    using var memDelDoc = JsonDocument.Parse("{\"action\":\"delete\",\"query\":\"سعر_ساعة_موشن\"}");
+                    var memDelGate = d18Exec.ExecuteToolCallAsync("manage_memory", memDelDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+                    var memDelConfirmed = memDelGate.PendingAction != null && d18Exec.ConfirmPendingActionAsync(memDelGate.PendingAction, RoleType.Admin).GetAwaiter().GetResult().Executed;
+
+                    // manage_contract_templates list -> save -> apply_to_contract (creates Contract + Items + Tasks!)
+                    using var tplListDoc = JsonDocument.Parse("{\"action\":\"list\"}");
+                    var tplListRes = d18Exec.ExecuteToolCallAsync("manage_contract_templates", tplListDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+                    using var tplApplyDoc = JsonDocument.Parse($"{{\"action\":\"apply_to_contract\",\"template_key\":\"tpl_brand_identity\",\"client_id\":\"{d18Client.Id}\",\"decompose_to_tasks\":true}}");
+                    var tplApplyRes = d18Exec.ExecuteToolCallAsync("manage_contract_templates", tplApplyDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+                    var appliedContractsCount = d18Db.Contracts.Count();
+                    var appliedTasksCount = d18Db.TaskItems.Count();
+
+                    // get_project_profitability
+                    using var profDoc = JsonDocument.Parse("{}");
+                    var profRes = d18Exec.ExecuteToolCallAsync("get_project_profitability", profDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+
+                    // prepare_whatsapp_message
+                    using var waDoc = JsonDocument.Parse($"{{\"kind\":\"contract_summary\",\"client_id\":\"{d18Client.Id}\"}}");
+                    var waRes = d18Exec.ExecuteToolCallAsync("prepare_whatsapp_message", waDoc.RootElement, RoleType.Admin).GetAwaiter().GetResult();
+                    var waJson = JsonSerializer.Serialize(waRes.Payload);
+                    var waOk = waRes.Executed && waJson.Contains("https://api.whatsapp.com/send?phone=970599123456", StringComparison.Ordinal);
+
+                    assert(rbacDenied && memSaveRes.Executed && memUpdRes.Executed && memDelGate.RequiresConfirmation && memDelConfirmed &&
+                           tplListRes.Executed && tplApplyRes.Executed && appliedContractsCount == 1 && appliedTasksCount >= 1 &&
+                           profRes.Executed && waOk,
+                        "D18b Zaid v3.5.0 tools (manage_memory w/ confirm gate, manage_contract_templates apply_to_contract, get_project_profitability, prepare_whatsapp_message) & RBAC verified end-to-end",
+                        $"rbac={rbacDenied}, mem={memSaveRes.Executed}/{memUpdRes.Executed}/{memDelGate.RequiresConfirmation}/{memDelConfirmed}, tpl={tplListRes.Executed}/{tplApplyRes.Executed}({appliedContractsCount}c/{appliedTasksCount}t), prof={profRes.Executed}, wa={waOk}");
+
+                    // D18c: Optimistic UI, Instant Stop CancellationTokenSource, Lightbox, Batch Confirm-All & Vision-First Proxy Routing
+                    var zaidViewSrc18 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "ZaidView.razor"));
+                    var zaidSvcSrc18 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Infrastructure", "Services", "ZaidAiService.cs"));
+                    var proxySrc18 = File.ReadAllText(Path.Combine(rootDir, "supabase", "functions", "zaid-ai-proxy", "index.ts"));
+
+                    var ui18Ok = zaidViewSrc18.Contains("optimisticUserMsg") &&
+                                 zaidViewSrc18.Contains("StopGenerationAsync") &&
+                                 zaidViewSrc18.Contains("zaid-stop-circle") &&
+                                 zaidViewSrc18.Contains("zaid-lightbox-overlay") &&
+                                 zaidViewSrc18.Contains("ConfirmAllCardsAsync") &&
+                                 zaidViewSrc18.Contains("ZaidImageHelper.ParseStoredPreviews");
+
+                    var svc18Ok = zaidSvcSrc18.Contains("CancellationToken cancellationToken = default") &&
+                                  zaidSvcSrc18.Contains("Action<string>? onProgress = null") &&
+                                  zaidSvcSrc18.Contains("ExecuteAllPendingCardsAsync") &&
+                                  zaidSvcSrc18.Contains(".Take(20)") &&
+                                  zaidSvcSrc18.Contains("RecallRelevantAsync(cleanPrompt, 40)");
+
+                    var proxy18Ok = proxySrc18.Contains("messages.length > 100") &&
+                                    proxySrc18.Contains("[...groqSlots, ...cfSlots, ...cerebrasSlots, ...zaiSlots]") &&
+                                    proxySrc18.Contains("vision_unavailable: hasImages && !slot.visionSupported") &&
+                                    proxySrc18.Contains("vision_configured: visionConfigured");
+
+                    assert(ui18Ok && svc18Ok && proxy18Ok,
+                        "D18c Desktop Optimistic UI, Instant Stop CancellationTokenSource, Image Lightbox, Confirm-All Batch Button, 20-Turn/40-Memory Window & Vision-First Proxy Routing verified",
+                        $"ui={ui18Ok}, svc={svc18Ok}, proxy={proxy18Ok}");
                 }
             }
         }

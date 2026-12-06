@@ -416,9 +416,10 @@ else
                             @foreach (var msg in Messages.Where(m => !State.IsPendingZaidStreamMessage(m.Id)))
                             {
                                 var isUser = msg.Role == "user";
-                                var imgNames = DeserializeList<string>(msg.ImagePreviewsJson);
+                                var imgPreviews = ZaidImageHelper.ParseStoredPreviews(msg.ImagePreviewsJson);
                                 var actionLogs = DeserializeList<string>(msg.ActionLogsJson);
                                 var pendingCards = DeserializeList<ZaidPendingAction>(msg.PendingConfirmationsJson);
+                                var pendingOpenCount = pendingCards.Count(c => c.Status == "pending");
 
                                 <div class="zaid-bubble @(isUser ? "user" : "assistant")">
                                     @if (!isUser)
@@ -433,12 +434,30 @@ else
                                         </div>
                                     }
 
-                                    @if (imgNames.Count > 0)
+                                    @if (imgPreviews.Count > 0)
                                     {
-                                        <div style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;">
-                                            @foreach (var name in imgNames)
+                                        <div class="zaid-msg-img-grid">
+                                            @foreach (var preview in imgPreviews)
                                             {
-                                                <span class="badge badge-blue" style="font-size: 11px;">🖼️ @name</span>
+                                                if (!string.IsNullOrWhiteSpace(preview.DataUrl))
+                                                {
+                                                    var pUrl = preview.DataUrl;
+                                                    var pName = preview.Name;
+                                                    <button type="button"
+                                                            class="zaid-msg-img-card"
+                                                            title="اضغط لتكبير الصورة: @pName"
+                                                            @onclick="@(() => OpenLightbox(pUrl, pName))">
+                                                        <img src="@pUrl" alt="@pName" loading="lazy" />
+                                                        <div class="zaid-msg-img-caption">
+                                                            <span>@pName</span>
+                                                            <span>🔍</span>
+                                                        </div>
+                                                    </button>
+                                                }
+                                                else
+                                                {
+                                                    <span class="badge badge-blue" style="font-size: 11px;">🖼️ @preview.Name</span>
+                                                }
                                             }
                                         </div>
                                     }
@@ -474,6 +493,19 @@ else
 
                                     @if (StreamingMessageId != msg.Id)
                                     {
+                                        @if (pendingOpenCount >= 2)
+                                        {
+                                            <div class="zaid-confirm-all-bar">
+                                                <span>⚡ توجد @pendingOpenCount بطاقات تأكيد جاهزة للتنفيذ</span>
+                                                <button type="button"
+                                                        class="btn btn-primary btn-xs"
+                                                        disabled="@IsConfirmingCard"
+                                                        @onclick="@(() => ConfirmAllCardsAsync(msg.Id))">
+                                                    ✓ تأكيد وتنفيذ الكل (@pendingOpenCount)
+                                                </button>
+                                            </div>
+                                        }
+
                                         @foreach (var card in pendingCards)
                                         {
                                             <div class="zaid-confirm-card @(card.Status == "executed" ? "done" : card.DangerLevel == "danger" ? "danger" : "")">
@@ -524,14 +556,22 @@ else
 
                             @if (IsThinking)
                             {
-                                <div class="zaid-bubble assistant" style="max-width: 72%;">
+                                <div class="zaid-bubble assistant" style="max-width: 78%;">
                                     <div class="zaid-assistant-head">
                                         <span class="zaid-assistant-badge">✦</span>
                                         <strong style="font-size: 13px;">زيد</strong>
                                         <span class="zaid-ack-pill">@LiveThinkingAck</span>
+                                        <button type="button"
+                                                class="zaid-stop-inline-btn"
+                                                title="إيقاف التوليد والتنفيذ فوراً"
+                                                @onclick="StopGenerationAsync">
+                                            <span>■</span>
+                                            <span>إيقاف</span>
+                                        </button>
                                     </div>
-                                    <div style="font-size: 12.5px; color: var(--text-muted);">
-                                        جاري التحليل وتنفيذ المطلوب على النظام...
+                                    <div class="zaid-live-progress-line">
+                                        <span class="zaid-pulse-dot"></span>
+                                        <span>@(string.IsNullOrWhiteSpace(LiveToolProgress) ? "جاري التحليل وتنفيذ المطلوب على النظام..." : LiveToolProgress)</span>
                                     </div>
                                 </div>
                             }
@@ -549,8 +589,11 @@ else
                                 {
                                     var localIdx = idx;
                                     var img = PendingImages[idx];
-                                    <div class="zaid-img-thumb" title="@img.FileName">
-                                        <img src="@($"data:{img.ContentType};base64,{img.Base64Data}")" alt="@img.FileName" />
+                                    var thumbSrc = !string.IsNullOrWhiteSpace(img.PreviewDataUrl)
+                                        ? img.PreviewDataUrl
+                                        : $"data:{img.ContentType};base64,{img.Base64Data}";
+                                    <div class="zaid-img-thumb" title="@img.FileName — اضغط للتكبير">
+                                        <img src="@thumbSrc" alt="@img.FileName" style="cursor: zoom-in;" @onclick="@(() => OpenLightbox(thumbSrc, img.FileName))" />
                                         <button type="button" class="zaid-img-remove" @onclick="@(() => RemoveImageAt(localIdx))">×</button>
                                     </div>
                                 }
@@ -596,25 +639,29 @@ else
                                     </svg>
                                 </button>
 
-                                <button type="button"
-                                        class="zaid-send-circle"
-                                        title="إرسال الأمر (Enter)"
-                                        @onclick="SendMessageAsync"
-                                        disabled="@IsThinking">
-                                    @if (IsThinking)
-                                    {
-                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
-                                            <circle cx="12" cy="12" r="8" stroke-dasharray="32" stroke-dashoffset="10" />
+                                @if (IsThinking || StreamingMessageId.HasValue)
+                                {
+                                    <button type="button"
+                                            class="zaid-stop-circle"
+                                            title="إيقاف التوليد فوراً"
+                                            @onclick="StopGenerationAsync">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                                            <rect x="5" y="5" width="14" height="14" rx="2.5" />
                                         </svg>
-                                    }
-                                    else
-                                    {
+                                    </button>
+                                }
+                                else
+                                {
+                                    <button type="button"
+                                            class="zaid-send-circle"
+                                            title="إرسال الأمر (Enter)"
+                                            @onclick="SendMessageAsync">
                                         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
                                             <line x1="12" y1="19" x2="12" y2="5" />
                                             <polyline points="5 12 12 5 19 12" />
                                         </svg>
-                                    }
-                                </button>
+                                    </button>
+                                }
                             </div>
                         </div>
                     </div>
@@ -685,10 +732,18 @@ else
                 }
                 <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.7;">
                     لإضافة أو تدوير مفاتيحك من لوحة <strong>Supabase Dashboard -> Edge Functions -> Secrets</strong>:<br />
-                    • <code class="dir-ltr">CEREBRAS_API_KEYS</code> : مفاتيح Cerebras مفصولة بفاصلة <code class="dir-ltr">,</code>.<br />
-                    • <code class="dir-ltr">GROQ_API_KEYS</code> / <code class="dir-ltr">ZAI_API_KEYS</code> : مفاتيح احتياطية اختيارية.<br />
-                    • <code class="dir-ltr">CF_ACCOUNT_ID</code> و <code class="dir-ltr">CF_API_TOKEN</code> : لمزود Cloudflare Workers AI.
+                    • <code class="dir-ltr">CEREBRAS_API_KEYS</code> : مفاتيح Cerebras مفصولة بفاصلة <code class="dir-ltr">,</code> (سريع جداً للنصوص والأدوات).<br />
+                    • <code class="dir-ltr">GROQ_API_KEYS</code> : يفعّل <strong>الرؤية البصرية للصور (AI Vision — Llama-4-Scout)</strong> + قناة احتياطية فورية.<br />
+                    • <code class="dir-ltr">CF_ACCOUNT_ID</code> و <code class="dir-ltr">CF_API_TOKEN</code> : مزود Cloudflare Workers AI (يدعم الرؤية أيضاً).
                 </div>
+                @if (HealthInfo != null)
+                {
+                    <div style="margin-top: 8px; padding: 8px 10px; border-radius: 10px; font-size: 11.5px; font-weight: 700; background: @(HealthInfo.VisionConfigured ? "#ECFDF5" : "#FFFBEB"); color: @(HealthInfo.VisionConfigured ? "#065F46" : "#92400E"); border: 1px solid @(HealthInfo.VisionConfigured ? "#A7F3D0" : "#FDE68A");">
+                        @(HealthInfo.VisionConfigured
+                            ? "👁️ الرؤية البصرية للصور (AI Vision) مفعّلة وجاهزة لتحليل الفواتير والشيكات والصور تلقائياً."
+                            : "👁️ عرض الصور وتكبيرها يعمل بالمحادثة؛ ولتفعيل قراءة محتوى الصور بالذكاء الاصطناعي أضف GROQ_API_KEYS في Supabase Secrets.")
+                    </div>
+                }
             </div>
 
             <div class="apple-modal-section" style="padding: 14px; margin-top: 10px;">
@@ -717,6 +772,19 @@ else
     </div>
 }
 
+@if (!string.IsNullOrWhiteSpace(LightboxImageUrl))
+{
+    <div class="zaid-lightbox-overlay" @onclick="CloseLightbox">
+        <div class="zaid-lightbox-card" @onclick:stopPropagation="true">
+            <div class="zaid-lightbox-head">
+                <span>🖼️ @LightboxImageTitle</span>
+                <button type="button" class="zaid-lightbox-close" title="إغلاق" @onclick="CloseLightbox">✕</button>
+            </div>
+            <img class="zaid-lightbox-img" src="@LightboxImageUrl" alt="@LightboxImageTitle" />
+        </div>
+    </div>
+}
+
 @code {
     private List<ZaidChatMessage> Messages = new();
     private List<ZaidChatThreadSummary> Threads = new();
@@ -741,7 +809,11 @@ else
     private bool IsConfirmingCard;
     private string StreamingReplyText = "";
     private CancellationTokenSource? _streamCts;
+    private CancellationTokenSource? _turnCts;
     private string LiveThinkingAck = "جاري المعالجة...";
+    private string LiveToolProgress = "";
+    private string? LightboxImageUrl;
+    private string LightboxImageTitle = "";
     private bool ShowSettingsModal = false;
 
     private bool MagicCursorEnabled = true;
@@ -1078,7 +1150,9 @@ else
                 using var ms = new MemoryStream();
                 await stream.CopyToAsync(ms);
                 var mime = string.IsNullOrWhiteSpace(file.ContentType) ? "image/png" : file.ContentType;
-                PendingImages.Add(new ZaidImageInput(file.Name, mime, Convert.ToBase64String(ms.ToArray())));
+                var b64 = Convert.ToBase64String(ms.ToArray());
+                var previewUrl = await TryBuildCompressedPreviewAsync(mime, b64);
+                PendingImages.Add(new ZaidImageInput(file.Name, mime, b64, previewUrl));
             }
             catch (Exception ex)
             {
@@ -1088,7 +1162,7 @@ else
     }
 
     [JSInvokable]
-    public void HandlePastedImage(string fileName, string contentType, string base64Data)
+    public async Task HandlePastedImage(string fileName, string contentType, string base64Data)
     {
         if (PendingImages.Count >= ZaidImageHelper.MaxImagesPerRequest)
         {
@@ -1100,9 +1174,38 @@ else
             State.ShowNotification("الصورة الملصقة تتجاوز الحد الأقصى الآمن (5 ميجابايت).", "warning");
             return;
         }
-        PendingImages.Add(new ZaidImageInput(fileName, contentType, base64Data));
+        var previewUrl = await TryBuildCompressedPreviewAsync(contentType, base64Data);
+        PendingImages.Add(new ZaidImageInput(fileName, contentType, base64Data, previewUrl));
         State.ShowNotification("تم إرفاق الصورة من الحافظة", "success");
         StateHasChanged();
+    }
+
+    private async Task<string?> TryBuildCompressedPreviewAsync(string contentType, string base64Data)
+    {
+        try
+        {
+            var rawDataUrl = $"data:{(string.IsNullOrWhiteSpace(contentType) ? "image/png" : contentType)};base64,{base64Data}";
+            var compressed = await JS.InvokeAsync<string?>("zaidMagic.compressImagePreview", rawDataUrl, 760, 0.82);
+            if (ZaidImageHelper.IsSafeRasterDataUrl(compressed))
+            {
+                return compressed;
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private void OpenLightbox(string url, string title)
+    {
+        if (!ZaidImageHelper.IsSafeRasterDataUrl(url, 7_200_000)) return;
+        LightboxImageUrl = url;
+        LightboxImageTitle = string.IsNullOrWhiteSpace(title) ? "صورة مرفقة" : title;
+    }
+
+    private void CloseLightbox()
+    {
+        LightboxImageUrl = null;
+        LightboxImageTitle = string.Empty;
     }
 
     private void RemoveImageAt(int index)
@@ -1155,9 +1258,28 @@ else
         PromptInput = string.Empty;
         PendingImages.Clear();
         LiveThinkingAck = ZaidPersonaHelper.NextAckPhrase(LiveThinkingAck);
+        LiveToolProgress = "جاري تحليل طلبك...";
         IsThinking = true;
+
+        // عرض رسالة المستخدم والصور المرفقة فوراً قبل انتظار رد الذكاء الاصطناعي (Optimistic UI)
+        var optimisticPreviewsJson = ZaidImageHelper.BuildStoredPreviewsJson(attachedCopy);
+        var optimisticUserMsg = new ZaidChatMessage
+        {
+            Id = Guid.NewGuid(),
+            ThreadId = ActiveThreadId,
+            Role = "user",
+            Content = string.IsNullOrWhiteSpace(text) ? "[مرفق صور للتحليل]" : text,
+            ImagePreviewsJson = optimisticPreviewsJson,
+            CreatedAtUtc = DateTime.UtcNow
+        };
+        Messages.Add(optimisticUserMsg);
         StateHasChanged();
         try { await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll"); } catch { }
+
+        _turnCts?.Cancel();
+        _turnCts?.Dispose();
+        _turnCts = new CancellationTokenSource();
+        var turnToken = _turnCts.Token;
 
         try
         {
@@ -1167,9 +1289,11 @@ else
                 State.BuildDocumentInfo(),
                 State.AdminGreetingName,
                 State.CurrentRole,
-                ActiveThreadId);
+                ActiveThreadId,
+                turnToken,
+                HandleTurnProgress);
 
-            if (!result.Ok && result.ActionLogs.Count == 0)
+            if (!result.Ok && result.ActionLogs.Count == 0 && !result.WasCancelled)
             {
                 PromptInput = text;
                 PendingImages.AddRange(attachedCopy);
@@ -1179,7 +1303,12 @@ else
                 try { await JS.InvokeVoidAsync("agencyInterop.clearDraft", "zaid_prompt"); } catch { }
             }
 
-            if (result.VisualSteps.Count > 0 && MagicCursorEnabled)
+            if (result.WasCancelled)
+            {
+                State.ShowNotification("تم إيقاف التوليد بناءً على طلبك", "info");
+            }
+
+            if (!result.WasCancelled && result.VisualSteps.Count > 0 && MagicCursorEnabled)
             {
                 State.HideZaidEntities(result.VisualSteps.Where(s => s.CreatedEntityId.HasValue).Select(s => s.CreatedEntityId!.Value));
             }
@@ -1187,7 +1316,7 @@ else
             await LoadDataAsync();
             TriggerBackgroundCloudSync(reloadOnPull: false);
             var latestMsg = Messages.LastOrDefault(m => m.Role == "assistant");
-            if (result.VisualSteps.Count > 0 && MagicCursorEnabled && latestMsg != null && result.VisualSteps.Any(s => !string.Equals(s.TabName, "ZaidAi", StringComparison.OrdinalIgnoreCase)))
+            if (!result.WasCancelled && result.VisualSteps.Count > 0 && MagicCursorEnabled && latestMsg != null && result.VisualSteps.Any(s => !string.Equals(s.TabName, "ZaidAi", StringComparison.OrdinalIgnoreCase)))
             {
                 State.SetPendingZaidStream(latestMsg.Id, latestMsg.Content, result.GeneratedPdfs);
                 LiveThinkingAck = $"{result.AckPhrase} • جاري التنفيذ المباشر الآن...";
@@ -1197,7 +1326,7 @@ else
                 return;
             }
 
-            if (latestMsg != null && !string.IsNullOrWhiteSpace(latestMsg.Content))
+            if (!result.WasCancelled && latestMsg != null && !string.IsNullOrWhiteSpace(latestMsg.Content))
             {
                 await StreamReplyAsync(latestMsg.Id, latestMsg.Content);
             }
@@ -1213,8 +1342,14 @@ else
                 catch { }
             }
         }
+        catch (OperationCanceledException)
+        {
+            await LoadDataAsync();
+            State.ShowNotification("تم إيقاف التوليد بناءً على طلبك", "info");
+        }
         catch (Exception ex)
         {
+            Messages.Remove(optimisticUserMsg);
             PromptInput = text;
             PendingImages.AddRange(attachedCopy);
             State.ShowNotification($"تعذر إرسال الرسالة، تم حفظ مسودتك: {ex.Message}", "error");
@@ -1222,12 +1357,30 @@ else
         finally
         {
             IsThinking = false;
+            LiveToolProgress = string.Empty;
             StateHasChanged();
         }
     }
 
+    private void HandleTurnProgress(string statusText)
+    {
+        if (_disposed) return;
+        LiveToolProgress = statusText;
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void StopGenerationAsync()
+    {
+        LiveToolProgress = "جاري الإيقاف الفوري...";
+        try { _turnCts?.Cancel(); } catch { }
+        try { _streamCts?.Cancel(); } catch { }
+        StateHasChanged();
+    }
+
     private async Task StreamReplyAsync(Guid messageId, string fullText)
     {
+        _turnCts?.Cancel();
+        _turnCts?.Dispose();
         _streamCts?.Cancel();
         _streamCts?.Dispose();
         _streamCts = new CancellationTokenSource();
@@ -1287,6 +1440,32 @@ else
             else
             {
                 State.ShowNotification(res.Error ?? res.Message, "warning");
+            }
+            StateHasChanged();
+        }
+        finally { IsConfirmingCard = false; }
+    }
+
+    private async Task ConfirmAllCardsAsync(Guid messageId)
+    {
+        if (IsConfirmingCard) return;
+        IsConfirmingCard = true;
+        try
+        {
+            var (okCount, failCount, _) = await ZaidSvc.ExecuteAllPendingCardsAsync(messageId, State.BuildDocumentInfo(), State.CurrentRole);
+            await LoadDataAsync();
+            TriggerBackgroundCloudSync(reloadOnPull: false);
+            if (okCount > 0 && failCount == 0)
+            {
+                State.ShowNotification($"تم تأكيد وتنفيذ جميع البطاقات بنجاح ({okCount})", "success");
+            }
+            else if (okCount > 0)
+            {
+                State.ShowNotification($"تم تنفيذ {okCount} بطاقة وتعذر تنفيذ {failCount}", "warning");
+            }
+            else if (failCount > 0)
+            {
+                State.ShowNotification("تعذر تنفيذ البطاقات المعلقة", "warning");
             }
             StateHasChanged();
         }
@@ -1443,6 +1622,8 @@ else
         _disposed = true;
         ExtNotifier.OnExtensionsChanged -= HandleDynamicExtensionsChanged;
         CloudSvc.OnSyncCompleted -= HandleCloudSyncCompleted;
+        _turnCts?.Cancel();
+        _turnCts?.Dispose();
         _streamCts?.Cancel();
         _streamCts?.Dispose();
         try { await JS.InvokeVoidAsync("zaidMagic.detachPasteImageHandler"); } catch { }

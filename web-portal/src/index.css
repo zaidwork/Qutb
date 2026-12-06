@@ -1611,3 +1611,103 @@ table.glass-table th {
     page-break-after: avoid !important;
   }
 }
+
+/* ── v3.5.0: Zaid Web Image Thumbnails & Click-to-Zoom Lightbox ── */
+.zaid-web-img-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.zaid-web-img-card {
+  width: 136px;
+  max-width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.35);
+  background: rgba(15, 23, 42, 0.25);
+  padding: 0;
+  cursor: zoom-in;
+  display: flex;
+  flex-direction: column;
+  text-align: start;
+  transition: transform 0.15s ease;
+}
+
+.zaid-web-img-card:hover {
+  transform: translateY(-2px);
+}
+
+.zaid-web-img-card img {
+  width: 100%;
+  height: 98px;
+  object-fit: cover;
+  display: block;
+}
+
+.zaid-web-img-card span {
+  font-size: 10.5px;
+  color: #ffffff;
+  padding: 4px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zaid-web-lightbox-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.zaid-web-lightbox-card {
+  max-width: min(94vw, 960px);
+  max-height: 90vh;
+  background: #0f172a;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  display: flex;
+  flex-direction: column;
+}
+
+.zaid-web-lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 700;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.zaid-web-lightbox-head button {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border: none;
+  border-radius: 999px;
+  width: 30px;
+  height: 30px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zaid-web-lightbox-img {
+  max-width: 100%;
+  max-height: calc(90vh - 50px);
+  object-fit: contain;
+  display: block;
+  background: #020617;
+}
+

@@ -197,6 +197,51 @@ public static class ZaidToolCatalog
             importance = Prop("integer", "1 إلى 5")
         }, ["key", "content"]),
         Fn("recall_memory", "استرجاع الملاحظات والذكريات المحفوظة.", new { query = Prop("string", "كلمة مفتاحية") }, []),
+        Fn("manage_memory", "إدارة كاملة للذاكرة الدائمة لزيد (استعراض، حفظ، تعديل ذاكرة موجودة، أو حذف ذاكرة قديمة/متعارضة ببطاقة تأكيد).", new
+        {
+            action = Prop("string", "list, save, update, delete"),
+            memory_id = Prop("string", "معرف الذاكرة (اختياري)"),
+            query = Prop("string", "كلمة البحث أو مفتاح الذاكرة الموجودة"),
+            key = Prop("string", "المفتاح/العنوان الجديد أو المستهدف"),
+            content = Prop("string", "المحتوى الجديد للذاكرة"),
+            category = Prop("string", "preference, client_note, workflow, fact, correction"),
+            importance = Prop("integer", "1 إلى 5")
+        }, ["action"]),
+        Fn("manage_contract_templates", "إدارة وتطبيق قوالب باقات العقود الجاهزة والمخصصة: عرض القوالب، حفظ قالب جديد، حذف قالب مخصص، أو تطبيق قالب على عميل لإنشاء عقد كامل ببنوده ومهامه بأمر واحد.", new
+        {
+            action = Prop("string", "list, save, delete, apply_to_contract"),
+            template_key = Prop("string", "معرف القالب أو اسمه (مثل tpl_social_monthly أو باقة هوية بصرية)"),
+            name = Prop("string", "اسم القالب الجديد عند save"),
+            category = Prop("string", "التصنيف مثل تسويق ومحتوى / تصميم وهوية / برمجة وتطوير"),
+            project_title = Prop("string", "عنوان المشروع الافتراضي أو المخصص"),
+            project_scope = Prop("string", "نطاق العمل"),
+            is_retainer = Prop("boolean", "باقة شهرية متكررة"),
+            delivery_days = Prop("integer", "مدة التسليم بالأيام"),
+            client_id = Prop("string", "معرف العميل عند apply_to_contract"),
+            client_name = Prop("string", "اسم العميل عند apply_to_contract"),
+            decompose_to_tasks = Prop("boolean", "توليد مهام الفريق تلقائياً من بنود الباقة (افتراضي true)"),
+            items = new { type = "array", description = "بنود القالب عند save: [{ title, description, price, role, estimated_hours }]" }
+        }, ["action"]),
+        Fn("get_project_profitability", "تحليل ربحية كل مشروع/عقد بدقة عالية (القيمة المتفق عليها مقابل الساعات الفعلية + المؤقتات الشغّالة الآن × أجر الساعة، صافي الربح، هامش الربح %، حالة التوقيع الإلكتروني، وكشف المشاريع التي تتآكل أرباحها).", new
+        {
+            contract_id = Prop("string", "معرف عقد محدد (اختياري)"),
+            contract_title = Prop("string", "عنوان أو رقم عقد محدد (اختياري)"),
+            client_name = Prop("string", "فلترة حسب اسم العميل (اختياري)"),
+            only_at_risk = Prop("boolean", "عرض المشاريع ذات الهامش الضيق أو الخاسرة فقط (< 25%)")
+        }, []),
+        Fn("prepare_whatsapp_message", "تجهيز رسالة احترافية ورابط واتساب مباشر قابل للنقر للعميل (ملخص عقد + رابط تتبع، عرض سعر، سند قبض، تذكير ذمة، تنبيه شيك مستحق/مرتجع، أو رسالة مخصصة — بدون أي كلمات مرور أو أسرار).", new
+        {
+            kind = Prop("string", "contract_summary, quote_proposal, payment_receipt, debt_reminder, check_due, check_bounced, custom"),
+            client_id = Prop("string", "معرف العميل"),
+            client_name = Prop("string", "اسم العميل"),
+            contract_id = Prop("string", "معرف العقد (لـ contract_summary)"),
+            contract_title = Prop("string", "عنوان أو رقم العقد"),
+            check_number = Prop("string", "رقم الشيك (لـ check_due / check_bounced)"),
+            project_title = Prop("string", "عنوان المشروع (لـ quote_proposal)"),
+            amount = Prop("number", "القيمة التقديرية بالشيكل (لـ quote_proposal)"),
+            validity_days = Prop("integer", "صلاحية عرض السعر بالأيام (افتراضي 14)"),
+            custom_message = Prop("string", "نص الرسالة المخصصة عند kind=custom")
+        }, ["kind"]),
         Fn("navigate_tab", "فتح أي شاشة بالنظام.", new { tab = Prop("string", "Dashboard, ZaidAi, Contracts, Clients, Checks, Tasks, Finance, Vault, ClientPortal, CloudAdmin, Settings") }, ["tab"]),
         Fn("add_client", "إضافة عميل جديد.", new
         {
@@ -603,6 +648,10 @@ public class ZaidToolExecutor
             "search_records" => await SearchRecordsAsync(args),
             "save_memory" => await SaveMemoryToolAsync(args),
             "recall_memory" => await RecallMemoryToolAsync(args),
+            "manage_memory" => await ManageMemoryToolAsync(args, confirmed),
+            "manage_contract_templates" => await ManageContractTemplatesAsync(args, confirmed),
+            "get_project_profitability" => await GetProjectProfitabilityAsync(args),
+            "prepare_whatsapp_message" => await PrepareWhatsAppMessageAsync(args),
             "navigate_tab" => NavigateTabTool(args),
             "add_client" => await AddClientAsync(args),
             "update_client" => await UpdateClientAsync(args),
@@ -789,6 +838,21 @@ public class ZaidToolExecutor
             title = $"حذف قاعدة الأتمتة التلقائية ({targetKey})";
             summary = "سيتم حذف القاعدة وإيقاف تنفيذها التلقائي عند الأحداث.";
             danger = "danger";
+        }
+        else if (fn == "manage_memory" && action == "delete")
+        {
+            var mem = await _memorySvc.ResolveMemoryAsync(ZaidJsonHelper.GetGuid(args, "memory_id", "id"), ZaidJsonHelper.GetStr(args, "query", "key"));
+            if (mem == null) return Fail("لم أجد الذاكرة المطلوب حذفها.");
+            title = $"حذف ذاكرة دائمة: {mem.Key}";
+            summary = mem.Content.Length > 120 ? mem.Content[..120] + "..." : mem.Content;
+            danger = "warning";
+        }
+        else if (fn == "manage_contract_templates" && action == "delete")
+        {
+            var tplQuery = ZaidJsonHelper.GetStr(args, "template_key", "key", "name");
+            title = $"حذف قالب باقة العقد ({tplQuery})";
+            summary = "سيتم إزالة القالب المخصص من مكتبة قوالب العقود (القوالب المدمجة محمية).";
+            danger = "warning";
         }
         else
         {
@@ -3589,6 +3653,391 @@ public class ZaidToolExecutor
         }
 
         return Ok(check.Message, payload: payload);
+    }
+
+    private async Task<ZaidToolExecutionResult> ManageMemoryToolAsync(JsonElement args, bool confirmed)
+    {
+        var action = ZaidJsonHelper.GetStr(args, "action").ToLowerInvariant();
+        if (action is "list" or "get" or "recall")
+        {
+            var query = ZaidJsonHelper.GetStr(args, "query", "key");
+            var list = await _memorySvc.RecallMemoriesAsync(query, 40);
+            return Ok($"توجد {list.Count} ذاكرة دائمة محفوظة.", payload: new
+            {
+                count = list.Count,
+                memories = list.Select(m => new { id = m.Id, m.Category, m.Key, m.Content, m.Importance, m.UsageCount }).ToList()
+            });
+        }
+
+        if (action is "save" or "add")
+        {
+            var key = ZaidJsonHelper.GetStr(args, "key");
+            var content = ZaidJsonHelper.GetStr(args, "content");
+            if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(content))
+            {
+                return Fail("العنوان (key) والتفاصيل (content) مطلوبان لحفظ الذاكرة.");
+            }
+            var cat = ZaidJsonHelper.GetStr(args, "category");
+            var imp = ZaidJsonHelper.GetInt(args, 4, "importance");
+            var saved = await _memorySvc.SaveMemoryAsync(cat, key, content, imp);
+            return Ok($"تم حفظ الذاكرة «{saved.Key}» بنجاح.", payload: new { memory_id = saved.Id, saved.Key, saved.Category, saved.Content, saved.Importance });
+        }
+
+        if (action is "update" or "edit")
+        {
+            var id = ZaidJsonHelper.GetGuid(args, "memory_id", "id");
+            var query = ZaidJsonHelper.GetStr(args, "query", "key");
+            var newContent = ZaidJsonHelper.GetStr(args, "content");
+            var newCat = ZaidJsonHelper.GetStr(args, "category");
+            var newKey = ZaidJsonHelper.GetStr(args, "new_key");
+            int? newImp = args.TryGetProperty("importance", out _) ? ZaidJsonHelper.GetInt(args, 4, "importance") : null;
+            var updated = await _memorySvc.UpdateMemoryAsync(id, query, newContent, newCat, newImp, newKey);
+            if (updated == null) return Fail("لم أجد الذاكرة المطلوب تعديلها.");
+            return Ok($"تم تحديث الذاكرة «{updated.Key}» بنجاح.", payload: new { memory_id = updated.Id, updated.Key, updated.Category, updated.Content, updated.Importance });
+        }
+
+        if (action == "delete")
+        {
+            if (!confirmed) return await BuildConfirmationResultAsync("manage_memory", args);
+            var mem = await _memorySvc.ResolveMemoryAsync(ZaidJsonHelper.GetGuid(args, "memory_id", "id"), ZaidJsonHelper.GetStr(args, "query", "key"));
+            if (mem == null) return Fail("لم أجد الذاكرة المطلوب حذفها.");
+            await _memorySvc.DeleteMemoryAsync(mem.Id);
+            return Ok($"تم حذف الذاكرة «{mem.Key}» نهائياً.");
+        }
+
+        return Fail($"عملية غير معروفة في manage_memory: {action}");
+    }
+
+    private async Task<ZaidToolExecutionResult> ManageContractTemplatesAsync(JsonElement args, bool confirmed)
+    {
+        var action = ZaidJsonHelper.GetStr(args, "action").ToLowerInvariant();
+        var exts = await _db.AgencyCustomExtensions.AsNoTracking().Where(e => e.IsEnabled).ToListAsync();
+        var allTemplates = AgencyOperationsHelper.GetBuiltInContractTemplates()
+            .Concat(AgencyOperationsHelper.ParseSavedContractTemplates(exts))
+            .ToList();
+
+        if (action is "list" or "get")
+        {
+            return Ok($"يوجد {allTemplates.Count} قالب باقة عقد جاهز للاستخدام.", payload: new
+            {
+                count = allTemplates.Count,
+                templates = allTemplates.Select(t => new
+                {
+                    t.Key,
+                    t.Name,
+                    t.Category,
+                    t.ProjectTitle,
+                    total_price = t.TotalPrice,
+                    t.IsRetainer,
+                    t.DefaultDeliveryDays,
+                    t.IsBuiltIn,
+                    items_count = t.Items.Count,
+                    items = t.Items.Select(i => new { i.Title, i.Price, role = i.TargetRole.ToString(), i.EstimatedHours }).ToList()
+                }).ToList()
+            });
+        }
+
+        if (action is "save" or "add" or "create")
+        {
+            var name = ZaidJsonHelper.GetStr(args, "name", "project_title");
+            if (string.IsNullOrWhiteSpace(name)) return Fail("اسم القالب (name) مطلوب.");
+            var category = ZaidJsonHelper.GetStr(args, "category");
+            if (string.IsNullOrWhiteSpace(category)) category = "قالب مخصص";
+            var projectTitle = ZaidJsonHelper.GetStr(args, "project_title");
+            if (string.IsNullOrWhiteSpace(projectTitle)) projectTitle = name;
+            var scope = ZaidJsonHelper.GetStr(args, "project_scope", "scope");
+            var isRetainer = ZaidJsonHelper.GetBool(args, false, "is_retainer");
+            var days = Math.Clamp(ZaidJsonHelper.GetInt(args, 30, "delivery_days"), 1, 365);
+
+            var items = new List<ContractTemplateItem>();
+            if (args.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var it in itemsEl.EnumerateArray())
+                {
+                    var itTitle = ZaidJsonHelper.GetStr(it, "title", "name");
+                    var itPrice = ZaidJsonHelper.GetDecimal(it, "price", "amount");
+                    if (string.IsNullOrWhiteSpace(itTitle)) continue;
+                    var roleRes = await _extSvc.ResolveRoleAssignmentAsync(ZaidJsonHelper.GetStr(it, "role"));
+                    var targetRole = roleRes.BaseRole == RoleType.Admin ? RoleType.Designer : roleRes.BaseRole;
+                    items.Add(new ContractTemplateItem(
+                        itTitle,
+                        ZaidJsonHelper.GetStr(it, "description"),
+                        Math.Max(0m, itPrice),
+                        targetRole,
+                        Math.Max(1, ZaidJsonHelper.GetInt(it, 8, "estimated_hours"))));
+                }
+            }
+            if (items.Count == 0) return Fail("يجب تمرير بند واحد على الأقل داخل items لحفظ قالب الباقة.");
+
+            var rawKey = ZaidJsonHelper.GetStr(args, "template_key", "key");
+            var slug = string.IsNullOrWhiteSpace(rawKey)
+                ? $"tpl_custom_{Guid.NewGuid():N}"[..20]
+                : new string(rawKey.Trim().ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) || c == '_' ? c : '_').ToArray());
+            if (!slug.StartsWith("tpl_", StringComparison.Ordinal)) slug = "tpl_" + slug;
+
+            var tpl = new ContractPackageTemplate(slug, name, category, projectTitle, scope, isRetainer, days, false, items);
+            var jsonPayload = AgencyOperationsHelper.SerializeContractTemplate(tpl);
+            var existingExt = await _db.AgencyCustomExtensions
+                .FirstOrDefaultAsync(e => e.ExtensionType == "ContractTemplate" && e.Key.ToLower() == slug.ToLower());
+            if (existingExt != null)
+            {
+                existingExt.DisplayTitle = name;
+                existingExt.PayloadJson = jsonPayload;
+                existingExt.IsEnabled = true;
+                existingExt.UpdatedAtUtc = DateTime.UtcNow;
+            }
+            else
+            {
+                _db.AgencyCustomExtensions.Add(new AgencyCustomExtension
+                {
+                    ExtensionType = "ContractTemplate",
+                    Key = slug,
+                    DisplayTitle = name,
+                    PayloadJson = jsonPayload,
+                    IsEnabled = true,
+                    CreatedAtUtc = DateTime.UtcNow,
+                    UpdatedAtUtc = DateTime.UtcNow
+                });
+            }
+            await _db.SaveChangesAsync();
+            _extensionNotifier?.NotifyChanged();
+
+            return Ok($"تم حفظ قالب باقة العقد «{name}» ({items.Count} بنود • {CurrencyHelper.FormatIls(tpl.TotalPrice)}).",
+                payload: new { template_key = slug, name, total_price = tpl.TotalPrice, items_count = items.Count });
+        }
+
+        if (action == "delete")
+        {
+            if (!confirmed) return await BuildConfirmationResultAsync("manage_contract_templates", args);
+            var q = ZaidJsonHelper.GetStr(args, "template_key", "key", "name");
+            var customExts = await _db.AgencyCustomExtensions.Where(e => e.ExtensionType == "ContractTemplate").ToListAsync();
+            var target = ZaidPersonaHelper.FuzzyFindBestMatch(q, customExts, e => e.Key, e => e.DisplayTitle, 0.55);
+            if (target == null) return Fail("لم أجد قالب عقد مخصص بهذا الاسم (القوالب المدمجة لا تُحذف).");
+            _db.AgencyCustomExtensions.Remove(target);
+            await _db.SaveChangesAsync();
+            _extensionNotifier?.NotifyChanged();
+            return Ok($"تم حذف قالب باقة العقد المخصص «{target.DisplayTitle}» بنجاح.");
+        }
+
+        if (action is "apply_to_contract" or "apply")
+        {
+            var client = await ResolveClientAsync(args);
+            if (client == null) return Fail("يرجى تحديد العميل (client_name أو client_id) لتطبيق القالب عليه.");
+
+            var q = ZaidJsonHelper.GetStr(args, "template_key", "key", "name");
+            var tpl = ZaidPersonaHelper.FuzzyFindBestMatch(q, allTemplates, t => t.Key, t => t.Name, 0.48);
+            if (tpl == null) return Fail($"لم أجد قالب باقة عقد مطابق لـ «{q}». القوالب المتاحة: {string.Join("، ", allTemplates.Select(t => t.Name))}.");
+
+            var customTitle = ZaidJsonHelper.GetStr(args, "project_title", "title");
+            var customDays = ZaidJsonHelper.GetInt(args, tpl.DefaultDeliveryDays, "delivery_days");
+            var contract = new Contract
+            {
+                ClientId = client.Id,
+                Title = string.IsNullOrWhiteSpace(customTitle) ? tpl.ProjectTitle : customTitle,
+                TotalAmount = tpl.TotalPrice,
+                StartDate = DateTime.Now,
+                DeliveryDeadline = DateTime.Now.AddDays(Math.Clamp(customDays, 1, 365)),
+                Status = ContractStatus.Active,
+                IsRetainer = tpl.IsRetainer,
+                ProjectScope = tpl.ProjectScope
+            };
+            foreach (var it in tpl.Items)
+            {
+                contract.Items.Add(new ContractItem
+                {
+                    ContractId = contract.Id,
+                    Title = it.Title,
+                    Description = it.Description,
+                    Price = it.Price,
+                    TargetRole = it.TargetRole,
+                    EstimatedHours = it.EstimatedHours
+                });
+            }
+            _db.Contracts.Add(contract);
+            await _db.SaveChangesAsync();
+
+            var tasksCreated = 0;
+            if (ZaidJsonHelper.GetBool(args, true, "decompose_to_tasks"))
+            {
+                tasksCreated = await new ContractService(_db).DecomposeContractToTasksAsync(contract.Id);
+            }
+
+            return Ok($"تم تطبيق قالب «{tpl.Name}» وإنشاء العقد «{contract.Title}» ({contract.ContractNumber}) للعميل «{client.FullName}» بقيمة {CurrencyHelper.FormatIls(contract.TotalAmount)} مع {tpl.Items.Count} بنود" +
+                      (tasksCreated > 0 ? $" وتوليد {tasksCreated} مهمة عمل تلقائياً." : "."),
+                new ZaidVisualStep("Contracts", null, null, [], "تم تطبيق الباقة ✅", $"{contract.ContractNumber} • {client.FullName}", contract.Id),
+                new { contract_id = contract.Id, contract.ContractNumber, template_key = tpl.Key, total_amount = contract.TotalAmount, items_count = tpl.Items.Count, tasks_created = tasksCreated });
+        }
+
+        return Fail($"عملية غير معروفة في manage_contract_templates: {action}");
+    }
+
+    private async Task<ZaidToolExecutionResult> GetProjectProfitabilityAsync(JsonElement args)
+    {
+        var allContracts = await _db.Contracts.Include(c => c.Client).AsNoTracking().ToListAsync();
+        var allTasks = await _db.TaskItems.AsNoTracking().ToListAsync();
+        var allMembers = await _db.TeamMembers.AsNoTracking().ToListAsync();
+
+        var list = AgencyOperationsHelper.ComputeProjectProfitabilities(allContracts, allTasks, allMembers, DateTime.UtcNow);
+
+        var contractId = ZaidJsonHelper.GetGuid(args, "contract_id", "id");
+        var contractTitle = ZaidJsonHelper.GetStr(args, "contract_title", "query");
+        var clientName = ZaidJsonHelper.GetStr(args, "client_name");
+        var onlyAtRisk = ZaidJsonHelper.GetBool(args, false, "only_at_risk");
+
+        if (contractId.HasValue)
+        {
+            list = list.Where(p => p.ContractId == contractId.Value).ToList();
+        }
+        else if (!string.IsNullOrWhiteSpace(contractTitle))
+        {
+            var matched = ZaidPersonaHelper.FuzzyFindBestMatch(contractTitle, list, p => p.Title, p => p.ContractNumber, 0.45);
+            list = matched != null ? [matched] : list.Where(p => ZaidPersonaHelper.ContainsNormalized(p.Title, contractTitle) || ZaidPersonaHelper.ContainsNormalized(p.ContractNumber, contractTitle)).ToList();
+        }
+        else if (!string.IsNullOrWhiteSpace(clientName))
+        {
+            list = list.Where(p => ZaidPersonaHelper.ContainsNormalized(p.ClientName, clientName)).ToList();
+        }
+
+        if (onlyAtRisk)
+        {
+            list = list.Where(p => p.ProfitMarginPercent < 25m).ToList();
+        }
+
+        var totalAgreed = list.Sum(p => p.AgreedAmount);
+        var totalLabor = list.Sum(p => p.LaborCost);
+        var totalNet = list.Sum(p => p.NetProfit);
+        var avgMargin = totalAgreed > 0m ? Math.Round((totalNet / totalAgreed) * 100m, 1) : 0m;
+        var atRiskCount = list.Count(p => p.ProfitMarginPercent < 25m);
+
+        return Ok($"تم تحليل ربحية {list.Count} مشروع (صافي الربح الكلي {CurrencyHelper.FormatIls(totalNet)} بهامش {avgMargin:0.#}% • مشاريع بحاجة لانتباه: {atRiskCount}).",
+            payload: new
+            {
+                projects_count = list.Count,
+                total_agreed = totalAgreed,
+                total_labor_cost = totalLabor,
+                total_net_profit = totalNet,
+                overall_margin_percent = avgMargin,
+                at_risk_count = atRiskCount,
+                projects = list.Take(25).Select(p => new
+                {
+                    p.ContractId,
+                    p.ContractNumber,
+                    p.Title,
+                    p.ClientName,
+                    p.AgreedAmount,
+                    p.LoggedHours,
+                    p.LaborCost,
+                    p.NetProfit,
+                    p.ProfitMarginPercent,
+                    p.HealthLabel,
+                    p.TasksCount,
+                    p.IsClientSigned
+                }).ToList()
+            });
+    }
+
+    private async Task<ZaidToolExecutionResult> PrepareWhatsAppMessageAsync(JsonElement args)
+    {
+        var kind = ZaidJsonHelper.GetStr(args, "kind").ToLowerInvariant();
+        var client = await ResolveClientAsync(args);
+        var contract = await ResolveContractAsync(args);
+        if (client == null && contract != null)
+        {
+            client = await _db.Clients.Include(c => c.Contracts).Include(c => c.Payments).FirstOrDefaultAsync(c => c.Id == contract.ClientId);
+        }
+        else if (client != null)
+        {
+            client = await _db.Clients.Include(c => c.Contracts).Include(c => c.Payments).FirstOrDefaultAsync(c => c.Id == client.Id) ?? client;
+        }
+
+        string msgText;
+        string phone = client?.Phone ?? string.Empty;
+
+        switch (kind)
+        {
+            case "contract_summary":
+            {
+                contract ??= client?.Contracts?.OrderByDescending(c => c.CreatedAt).FirstOrDefault();
+                if (contract == null) return Fail("لم أجد عقداً لتجهيز رسالة الملخص له.");
+                var allClients = client != null ? new List<Client> { client } : [];
+                var allCtrs = new List<Contract> { contract };
+                var allPays = await _db.PaymentRecords.AsNoTracking().Where(p => p.ClientId == contract.ClientId && p.IsConfirmed && p.Amount > 0m).ToListAsync();
+                var remaining = FinancialLedgerService.Compute(allClients, allCtrs, allPays).GetContract(contract.Id).RemainingBalance;
+                var trackingUrl = !string.IsNullOrWhiteSpace(contract.TrackingToken)
+                    ? $"https://vivid-pulsee.netlify.app/?track={Uri.EscapeDataString(contract.TrackingToken)}"
+                    : null;
+                msgText = WhatsAppService.GenerateContractSummaryWithTrackingMessage(_agencyInfo.AgencyName, client, contract, trackingUrl, remaining);
+                break;
+            }
+            case "quote_proposal":
+            {
+                var pTitle = ZaidJsonHelper.GetStr(args, "project_title", "title");
+                var amt = ZaidJsonHelper.GetDecimal(args, "amount", "total_amount");
+                var days = ZaidJsonHelper.GetInt(args, 14, "validity_days");
+                var cName = client?.FullName ?? ZaidJsonHelper.GetStr(args, "client_name");
+                if (string.IsNullOrWhiteSpace(pTitle)) pTitle = "المشروع المقترح";
+                msgText = WhatsAppService.GenerateQuoteProposalMessage(_agencyInfo.AgencyName, cName, pTitle, amt, days);
+                break;
+            }
+            case "payment_receipt":
+            {
+                if (client == null) return Fail("يرجى تحديد العميل لتجهيز إيصال الدفعة.");
+                var latestPay = await _db.PaymentRecords.AsNoTracking()
+                    .Where(p => p.ClientId == client.Id && p.IsConfirmed)
+                    .OrderByDescending(p => p.PaymentDate)
+                    .FirstOrDefaultAsync();
+                if (latestPay == null) return Fail($"لا توجد دفعة مؤكدة للعميل «{client.FullName}».");
+                msgText = WhatsAppService.GeneratePaymentReceiptMessage(client, latestPay);
+                break;
+            }
+            case "debt_reminder":
+            {
+                if (client == null) return Fail("يرجى تحديد العميل لتجهيز تذكير الذمة.");
+                msgText = WhatsAppService.GenerateOverdueDebtReminderMessage(client);
+                break;
+            }
+            case "check_due":
+            case "check_bounced":
+            {
+                var chk = await ResolveCheckAsync(args);
+                if (chk == null && client != null)
+                {
+                    chk = await _db.BankChecks.AsNoTracking()
+                        .Where(c => c.ClientId == client.Id && c.Status != CheckStatus.Cleared)
+                        .OrderBy(c => c.DueDate)
+                        .FirstOrDefaultAsync();
+                }
+                if (chk == null) return Fail("لم أجد الشيك المطلوب لتجهيز تنبيه الواتساب.");
+                client ??= await _db.Clients.AsNoTracking().FirstOrDefaultAsync(c => c.Id == chk.ClientId);
+                phone = client?.Phone ?? phone;
+                msgText = kind == "check_bounced"
+                    ? WhatsAppService.GenerateCheckBouncedAlertMessage(client!, chk)
+                    : WhatsAppService.GenerateCheckDueReminderMessage(client!, chk);
+                break;
+            }
+            case "custom":
+            {
+                var custom = ZaidJsonHelper.GetStr(args, "custom_message", "message");
+                if (string.IsNullOrWhiteSpace(custom)) return Fail("يرجى تمرير نص الرسالة في custom_message.");
+                msgText = custom;
+                break;
+            }
+            default:
+                return Fail($"نوع رسالة واتساب غير معروف: {kind}. استخدم contract_summary, quote_proposal, payment_receipt, debt_reminder, check_due, check_bounced, أو custom.");
+        }
+
+        var url = WhatsAppService.CreateWhatsAppUrl(phone, msgText);
+        var label = string.IsNullOrWhiteSpace(client?.FullName) ? "فتح محادثة واتساب" : $"إرسال عبر واتساب إلى {client.FullName}";
+        return Ok($"تم تجهيز رسالة واتساب جاهزة للنقر لـ {(client?.FullName ?? "العميل")}.",
+            payload: new
+            {
+                kind,
+                client_name = client?.FullName ?? "",
+                phone,
+                message_text = msgText,
+                whatsapp_url = url,
+                markdown_link = $"[{label}]({url})"
+            });
     }
 
     private static void ApplyIfNotEmpty(string value, Action<string> setter)

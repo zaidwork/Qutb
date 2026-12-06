@@ -9,7 +9,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace AgencyManager.Infrastructure.Services;
 
-public sealed record ZaidImageInput(string FileName, string ContentType, string Base64Data);
+public sealed record ZaidImageInput(string FileName, string ContentType, string Base64Data, string? PreviewDataUrl = null);
+
+public sealed record ZaidStoredImagePreview(string Name, string? DataUrl = null);
 
 public sealed record ZaidImageValidationResult(bool IsValid, string? Error, List<string> DataUrls);
 
@@ -29,7 +31,8 @@ public sealed record ZaidProxyChatResult(
     bool FallbackUsed,
     JsonElement? MessageElement,
     string ErrorMessage,
-    bool NeedsSecretConfig = false);
+    bool NeedsSecretConfig = false,
+    bool VisionUnavailable = false);
 
 public sealed record ZaidVisualField(string Selector, string Label, string Value, bool IsSelect = false);
 
@@ -81,7 +84,9 @@ public sealed record ZaidChatTurnResult(
     List<ZaidGeneratedPdf> GeneratedPdfs,
     bool NeedsCloudLogin = false,
     bool NeedsSecretConfig = false,
-    string? ErrorDetail = null);
+    string? ErrorDetail = null,
+    bool WasCancelled = false,
+    bool VisionUnavailable = false);
 
 public sealed record InlineToolCallRequest(string Name, string ArgumentsJson);
 
@@ -838,12 +843,17 @@ public static class ZaidPersonaHelper
         sb.AppendLine("  6) في الطلبات المركّبة أو الصور: افهم السياق الكامل واستخرج كل البيانات ونفّذ الأدوات تباعاً حتى الاكتمال التام. ممنوع منعاً باتاً التوقف بعبارة «تم استخراج النص» دون تنفيذ الأدوات!");
         sb.AppendLine("  7) اعتمد المعرّفات الدقيقة والأرصدة الحية من «بيانات النظام الحالية» دون تخمين، واعرض الأرقام بالشيكل (`₪`) بنقاط واضحة وعناوين بارزة (**عنوان**).");
         sb.AppendLine("  8) عند تكليف عضو بمهمة جديدة، راعِ مؤشر ضغط العمل (`متاح` مقابل `مضغوط`) وتخصصه الفعلي (بما فيه المناصب المخصصة) واقترح الأنسب والأقل ضغطاً.");
-        sb.AppendLine("  9) **التعلم المستمر:** إذا علّمك المعلّم قاعدة عمل أو أسلوب تسعير أو تفضيلاً أو صحّح لك إشي، احفظه فوراً عبر `save_memory` وتصرف على أساسه دائماً.");
+        sb.AppendLine("  9) **التعلم والذاكرة الذكية:** إذا علّمك المعلّم قاعدة عمل أو أسلوب تسعير أو تفضيلاً أو صحّح لك إشي، احفظه فوراً عبر `save_memory` وتصرف على أساسه دائماً. وإذا طلب تعديل أو حذف أو استعراض ذكريات قديمة أو متعارضة استخدم `manage_memory`.");
         sb.AppendLine("  10) جميع عمليات الحذف، التراجع عن التطويرات (`rollback_revision`)، صرف/إرجاع/إعادة الشيك لحالة غير مستلم (`manage_check` بأوامر `clear`/`bounce`/`revert`/`in_vault`/`set_status`)، إغلاق/إلغاء العقود، تعيين PIN للعضو، الحسابات السحابية والسلف، والنسخ الاحتياطي تمر دائماً عبر بطاقة تأكيد بضغطة زر. إذا طلب المعلّم إرجاع شيك مصروف إلى غير مستلم أو في الخزنة استخدم `manage_check` مع `action: in_vault` أو `revert` (ولا تستخدم `bounce` إلا إذا ارتجع الشيك من البنك فعلاً).");
         sb.AppendLine("  11) عند عرض كشوفات، قوائم عملاء/شيكات/عقود/مهام، أو مقارنات مالية متعددة الصفوف، نظّمها دائماً في جدول Markdown مرتب (`| العمود 1 | العمود 2 |` متبوعاً بسطر `|---|---|`) فتظهر في الواجهة كجدول حقيقي أنيق.");
         sb.AppendLine("  12) للطلبات المركّبة الكبيرة (حتى 50 أمراً مترابطاً): استخدم أداة `execute_batch_actions` مع ربط المعرّفات الديناميكي (`$ref:0.client_id`, `$ref:1.contract_id`).");
         sb.AppendLine("  13) لتغيير الألوان والمظهر بما فيها ألوان مبتكرة جديدة (بني، ذهبي، عنابي، تركوازي، أو #RRGGBB)، استخدم `manage_theme_and_appearance`.");
         sb.AppendLine("  14) للتحديثات الذرّية الرسمية للنظام: إذا سألك المعلّم عن التحديثات أو فحص وجود إصدار جديد، استدعِ `check_system_updates` مباشرة دون ذكر أي روابط أو أسماء مستودعات داخلية.");
+        sb.AppendLine("  15) **قوالب باقات العقود والربحية وواتساب الذكي (قدرات v3.5):**");
+        sb.AppendLine("      • لإدارة قوالب الباقات الجاهزة أو تطبيق قالب كامل على عميل لإنشاء عقد ببنوده ومهامه بأمر واحد: استدعِ `manage_contract_templates`.");
+        sb.AppendLine("      • لتحليل ربحية كل مشروع بدقة (القيمة المتفق عليها مقابل الساعات الفعلية + المؤقتات الشغّالة × أجر الساعة، وكشف المشاريع الخاسرة أو ذات الهامش المنخفض): استدعِ `get_project_profitability`.");
+        sb.AppendLine("      • لتجهيز رسالة ورابط واتساب احترافي فوري لأي عميل (ملخص عقد + رابط تتبع، عرض سعر، سند قبض، تذكير ذمة، أو تنبيه شيك — بدون أي كلمات مرور أو أسرار): استدعِ `prepare_whatsapp_message`.");
+        sb.AppendLine("      • لمزامنة السحابة فوراً بعد تعديلات مهمة أو عند طلب المعلّم: استدعِ `manage_cloud_portal` مع `action: sync_now`.");
         sb.AppendLine();
         sb.AppendLine("حدود الأمان الصارمة:");
         sb.AppendLine("- يمنع منعاً باتاً الوصول إلى خزنة كلمات المرور (`VaultCredentials`) أو أرقام PIN أو مفاتيح API السرية.");
@@ -860,7 +870,7 @@ public static class ZaidPersonaHelper
         {
             sb.AppendLine();
             sb.AppendLine("ذاكرتك الدائمة (أهم القواعد وتفضيلات المعلّم وما تعلّمته تلقائياً):");
-            foreach (var mem in memories.Take(25))
+            foreach (var mem in memories.Take(40))
             {
                 sb.AppendLine($"- [{mem.Category}] {mem.Key}: {mem.Content}");
             }
@@ -880,6 +890,12 @@ public static class ZaidImageHelper
 {
     public const int MaxImagesPerRequest = 10;
     public const int MaxRawBytesPerImage = 5 * 1024 * 1024;
+    public const int MaxStoredPreviewDataUrlChars = 420_000;
+
+    private static readonly JsonSerializerOptions PreviewJsonOpts = new(JsonSerializerDefaults.Web);
+    private static readonly Regex SafeRasterDataUrlPrefixRegex = new(
+        @"^data:image/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=\r\n]+$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly HashSet<string> AllowedMimeTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -889,6 +905,92 @@ public static class ZaidImageHelper
         "image/webp",
         "image/gif"
     };
+
+    public static bool IsSafeRasterDataUrl(string? dataUrl, int maxChars = MaxStoredPreviewDataUrlChars)
+    {
+        if (string.IsNullOrWhiteSpace(dataUrl)) return false;
+        var trimmed = dataUrl.Trim();
+        if (trimmed.Length > maxChars) return false;
+        if (!SafeRasterDataUrlPrefixRegex.IsMatch(trimmed)) return false;
+        var commaIdx = trimmed.IndexOf(',');
+        if (commaIdx < 0 || commaIdx + 1 >= trimmed.Length) return false;
+        var b64 = trimmed[(commaIdx + 1)..];
+        Span<byte> scratch = b64.Length <= 4096 ? stackalloc byte[3072] : new byte[(b64.Length * 3 / 4) + 4];
+        return Convert.TryFromBase64String(b64, scratch, out var written) && written > 0;
+    }
+
+    public static string BuildStoredPreviewsJson(IReadOnlyList<ZaidImageInput>? attachments)
+    {
+        if (attachments == null || attachments.Count == 0) return "[]";
+        var previews = new List<ZaidStoredImagePreview>(Math.Min(attachments.Count, MaxImagesPerRequest));
+        foreach (var img in attachments.Take(MaxImagesPerRequest))
+        {
+            var safeName = string.IsNullOrWhiteSpace(img.FileName) ? "image.png" : img.FileName.Trim();
+            string? safeDataUrl = null;
+            if (IsSafeRasterDataUrl(img.PreviewDataUrl))
+            {
+                safeDataUrl = img.PreviewDataUrl!.Trim();
+            }
+            else if (!string.IsNullOrWhiteSpace(img.Base64Data))
+            {
+                var mime = (img.ContentType ?? string.Empty).Trim().ToLowerInvariant();
+                if (AllowedMimeTypes.Contains(mime))
+                {
+                    var normalizedMime = mime == "image/jpg" ? "image/jpeg" : mime;
+                    var candidate = $"data:{normalizedMime};base64,{img.Base64Data.Trim()}";
+                    if (IsSafeRasterDataUrl(candidate))
+                    {
+                        safeDataUrl = candidate;
+                    }
+                }
+            }
+            previews.Add(new ZaidStoredImagePreview(safeName, safeDataUrl));
+        }
+        return JsonSerializer.Serialize(previews, PreviewJsonOpts);
+    }
+
+    public static List<ZaidStoredImagePreview> ParseStoredPreviews(string? json)
+    {
+        var result = new List<ZaidStoredImagePreview>();
+        if (string.IsNullOrWhiteSpace(json)) return result;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return result;
+            foreach (var el in doc.RootElement.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.String)
+                {
+                    var str = el.GetString()?.Trim();
+                    if (string.IsNullOrWhiteSpace(str)) continue;
+                    if (IsSafeRasterDataUrl(str))
+                    {
+                        result.Add(new ZaidStoredImagePreview("صورة مرفقة", str));
+                    }
+                    else
+                    {
+                        result.Add(new ZaidStoredImagePreview(str, null));
+                    }
+                }
+                else if (el.ValueKind == JsonValueKind.Object)
+                {
+                    var name = el.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String
+                        ? nEl.GetString()?.Trim() ?? "صورة مرفقة"
+                        : el.TryGetProperty("fileName", out var fnEl) && fnEl.ValueKind == JsonValueKind.String
+                            ? fnEl.GetString()?.Trim() ?? "صورة مرفقة"
+                            : "صورة مرفقة";
+                    var rawUrl = el.TryGetProperty("dataUrl", out var uEl) && uEl.ValueKind == JsonValueKind.String
+                        ? uEl.GetString()
+                        : el.TryGetProperty("data_url", out var u2El) && u2El.ValueKind == JsonValueKind.String
+                            ? u2El.GetString()
+                            : null;
+                    result.Add(new ZaidStoredImagePreview(name, IsSafeRasterDataUrl(rawUrl) ? rawUrl!.Trim() : null));
+                }
+            }
+        }
+        catch { }
+        return result;
+    }
 
     public static ZaidImageValidationResult ValidateAttachments(IReadOnlyList<ZaidImageInput>? attachments)
     {
@@ -1017,7 +1119,7 @@ public class ZaidMemoryService
         return result;
     }
 
-    public async Task<List<ZaidMemoryItem>> RecallRelevantAsync(string? userPrompt, int limit = 25)
+    public async Task<List<ZaidMemoryItem>> RecallRelevantAsync(string? userPrompt, int limit = 40)
     {
         var all = await _db.ZaidMemoryItems.AsNoTracking().ToListAsync();
         if (all.Count == 0) return [];
@@ -1029,9 +1131,10 @@ public class ZaidMemoryService
             .Distinct()
             .ToArray();
 
+        var capped = Math.Clamp(limit, 1, 60);
         if (tokens.Length == 0)
         {
-            return all.OrderByDescending(m => m.Importance).ThenByDescending(m => m.LastUsedAtUtc).Take(Math.Clamp(limit, 1, 50)).ToList();
+            return all.OrderByDescending(m => m.Importance).ThenByDescending(m => m.LastUsedAtUtc).Take(capped).ToList();
         }
 
         return all
@@ -1044,7 +1147,7 @@ public class ZaidMemoryService
             })
             .OrderByDescending(x => x.Score)
             .ThenByDescending(x => x.Item.LastUsedAtUtc)
-            .Take(Math.Clamp(limit, 1, 50))
+            .Take(capped)
             .Select(x => x.Item)
             .ToList();
     }
@@ -1054,6 +1157,47 @@ public class ZaidMemoryService
         if (token.Length > 4 && token.StartsWith("وال", StringComparison.Ordinal)) return token[3..];
         if (token.Length > 3 && (token.StartsWith("ال", StringComparison.Ordinal) || token.StartsWith("لل", StringComparison.Ordinal) || token.StartsWith("بال", StringComparison.Ordinal))) return token[2..];
         return token;
+    }
+
+    public async Task<ZaidMemoryItem?> UpdateMemoryAsync(
+        Guid? id,
+        string? keyQuery,
+        string? newContent = null,
+        string? newCategory = null,
+        int? newImportance = null,
+        string? newKey = null)
+    {
+        ZaidMemoryItem? target = null;
+        if (id.HasValue)
+        {
+            target = await _db.ZaidMemoryItems.FirstOrDefaultAsync(m => m.Id == id.Value);
+        }
+        if (target == null && !string.IsNullOrWhiteSpace(keyQuery))
+        {
+            var all = await _db.ZaidMemoryItems.ToListAsync();
+            target = ZaidPersonaHelper.FuzzyFindBestMatch(keyQuery, all, m => m.Key, m => m.Content, 0.55);
+        }
+        if (target == null) return null;
+
+        if (!string.IsNullOrWhiteSpace(newKey)) target.Key = newKey.Trim();
+        if (!string.IsNullOrWhiteSpace(newContent)) target.Content = newContent.Trim();
+        if (!string.IsNullOrWhiteSpace(newCategory)) target.Category = newCategory.Trim().ToLowerInvariant();
+        if (newImportance.HasValue) target.Importance = Math.Clamp(newImportance.Value, 1, 5);
+        target.LastUsedAtUtc = DateTime.UtcNow;
+        await _db.SaveChangesAsync();
+        return target;
+    }
+
+    public async Task<ZaidMemoryItem?> ResolveMemoryAsync(Guid? id, string? query)
+    {
+        if (id.HasValue)
+        {
+            var exact = await _db.ZaidMemoryItems.FirstOrDefaultAsync(m => m.Id == id.Value);
+            if (exact != null) return exact;
+        }
+        if (string.IsNullOrWhiteSpace(query)) return null;
+        var all = await _db.ZaidMemoryItems.ToListAsync();
+        return ZaidPersonaHelper.FuzzyFindBestMatch(query, all, m => m.Key, m => m.Content, 0.52);
     }
 
     public async Task<bool> DeleteMemoryAsync(Guid id)

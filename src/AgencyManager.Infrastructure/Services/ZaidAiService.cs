@@ -30,7 +30,8 @@ public sealed record ZaidProxyHealthInfo(
     bool NeedsCloudLogin,
     int TotalSlots,
     string SummaryArabic,
-    List<ZaidProviderHealthItem> Providers);
+    List<ZaidProviderHealthItem> Providers,
+    bool VisionConfigured = false);
 
 public sealed record ZaidProviderHealthItem(string Provider, int KeyCount, bool Configured, string Model);
 
@@ -280,7 +281,29 @@ public class ZaidAiService : IDisposable
             sb.AppendLine("• أحدث العقود: " + string.Join(" | ", contracts.Select(c =>
             {
                 var ce = ledger.GetContract(c.Id);
-                return $"{c.ContractNumber}:{c.Title} ({c.Client?.FullName}) [{c.Status}] متبقي={CurrencyHelper.FormatIls(ce.RemainingBalance)} id={c.Id}";
+                var signTag = c.IsClientSigned ? "موقّع_إلكترونياً" : "بانتظار_التوقيع";
+                return $"{c.ContractNumber}:{c.Title} ({c.Client?.FullName}) [{c.Status}|{signTag}] متبقي={CurrencyHelper.FormatIls(ce.RemainingBalance)} id={c.Id}";
+            })));
+        }
+
+        var allTasksForProfit = await db.TaskItems.AsNoTracking().ToListAsync();
+        var profitList = AgencyOperationsHelper.ComputeProjectProfitabilities(allContracts, allTasksForProfit, members, DateTime.UtcNow);
+        if (profitList.Count > 0)
+        {
+            var topProfits = profitList.Take(8).Select(p =>
+                $"{p.ContractNumber}:{p.Title} ربح={CurrencyHelper.FormatIls(p.NetProfit)} ({p.ProfitMarginPercent:0.#}% {p.HealthLabel} | {p.LoggedHours:0.#}س)");
+            sb.AppendLine("• ربحية المشاريع الحية (شامل المؤقتات الجارية): " + string.Join(" | ", topProfits));
+        }
+
+        var runningTimers = allTasksForProfit.Where(t => t.IsTimerRunning && t.TimerStartedAt.HasValue).Take(8).ToList();
+        if (runningTimers.Count > 0)
+        {
+            var memberMap = members.ToDictionary(m => m.Id, m => m.FullName);
+            sb.AppendLine("• مؤقتات عمل شغّالة الآن: " + string.Join(" | ", runningTimers.Select(t =>
+            {
+                var elapsed = Math.Max(0, AgencyOperationsHelper.ComputeLiveElapsed(t, DateTime.UtcNow).TotalMinutes);
+                var assignee = memberMap.TryGetValue(t.AssignedToUserId, out var fn) ? fn : "عضو";
+                return $"{t.Title} ({assignee}) شغّال منذ {elapsed:0} د";
             })));
         }
 
@@ -301,10 +324,18 @@ public class ZaidAiService : IDisposable
             sb.AppendLine("• فرص/عروض أسعار: " + string.Join(" | ", leads.Select(l => $"{l.ProjectTitle} ({l.FullName}) id={l.Id}")));
         }
 
-        var exts = await db.AgencyCustomExtensions.AsNoTracking().Where(e => e.IsEnabled).OrderByDescending(e => e.UpdatedAtUtc).Take(20).ToListAsync();
+        var exts = await db.AgencyCustomExtensions.AsNoTracking().Where(e => e.IsEnabled).OrderByDescending(e => e.UpdatedAtUtc).Take(30).ToListAsync();
+        var templates = AgencyOperationsHelper.GetBuiltInContractTemplates()
+            .Concat(AgencyOperationsHelper.ParseSavedContractTemplates(exts))
+            .ToList();
+        if (templates.Count > 0)
+        {
+            sb.AppendLine("• قوالب باقات العقود الجاهزة: " + string.Join(" | ", templates.Take(10).Select(t => $"{t.Name} [key={t.Key}] {CurrencyHelper.FormatIls(t.TotalPrice)} ({t.Items.Count} بنود)")));
+        }
+
         if (exts.Count > 0)
         {
-            sb.AppendLine("• الإضافات والثيمات والقواعد المخصصة: " + string.Join(" | ", exts.Select(e => $"[{e.ExtensionType}] {e.DisplayTitle} ({e.Key})")));
+            sb.AppendLine("• الإضافات والثيمات والقواعد المخصصة: " + string.Join(" | ", exts.Take(20).Select(e => $"[{e.ExtensionType}] {e.DisplayTitle} ({e.Key})")));
         }
 
         return sb.ToString();
@@ -469,15 +500,22 @@ public class ZaidAiService : IDisposable
 
             var totalSlots = root.TryGetProperty("total_slots", out var ts) ? ts.GetInt32() : 0;
             var needsSecret = root.TryGetProperty("needs_secret_config", out var ns) && ns.GetBoolean();
+            var visionConfigured = root.TryGetProperty("vision_configured", out var vc) && vc.ValueKind == JsonValueKind.True;
             var list = new List<ZaidProviderHealthItem>();
             if (root.TryGetProperty("providers", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in pArr.EnumerateArray())
                 {
+                    var provName = item.GetProperty("provider").GetString() ?? "";
+                    var cfg = item.GetProperty("configured").GetBoolean();
+                    if (!visionConfigured && cfg && (provName.Equals("groq", StringComparison.OrdinalIgnoreCase) || provName.Equals("cloudflare", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        visionConfigured = true;
+                    }
                     list.Add(new ZaidProviderHealthItem(
-                        item.GetProperty("provider").GetString() ?? "",
+                        provName,
                         item.GetProperty("key_count").GetInt32(),
-                        item.GetProperty("configured").GetBoolean(),
+                        cfg,
                         item.GetProperty("model").GetString() ?? ""));
                 }
             }
@@ -486,7 +524,7 @@ public class ZaidAiService : IDisposable
                 ? "بوابة زيد مفعّلة! تبقّى إضافة مفاتيح Cerebras (أو Groq) داخل Supabase Secrets."
                 : $"زيد جاهز أونلاين بـ {totalSlots} قنوات مفاتيح مع التبديل التلقائي!";
 
-            return new ZaidProxyHealthInfo(true, needsSecret, false, totalSlots, summary, list);
+            return new ZaidProxyHealthInfo(true, needsSecret, false, totalSlots, summary, list, visionConfigured);
         }
         catch (Exception ex)
         {
@@ -498,12 +536,14 @@ public class ZaidAiService : IDisposable
         SupabaseCloudService cloud,
         HttpClient http,
         ZaidProxyChatRequest request,
-        string? accessTokenOverride = null)
+        string? accessTokenOverride = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(cloud);
         ArgumentNullException.ThrowIfNull(http);
         ArgumentNullException.ThrowIfNull(request);
 
+        cancellationToken.ThrowIfCancellationRequested();
         var token = !string.IsNullOrWhiteSpace(accessTokenOverride)
             ? accessTokenOverride
             : await cloud.GetValidAccessTokenAsync();
@@ -533,8 +573,8 @@ public class ZaidAiService : IDisposable
         }
 
         httpReq.Content = new StringContent(JsonSerializer.Serialize(payloadObj, JsonOpts), Encoding.UTF8, "application/json");
-        using var resp = await http.SendAsync(httpReq);
-        var text = await resp.Content.ReadAsStringAsync();
+        using var resp = await http.SendAsync(httpReq, cancellationToken);
+        var text = await resp.Content.ReadAsStringAsync(cancellationToken);
 
         try
         {
@@ -554,6 +594,7 @@ public class ZaidAiService : IDisposable
             var slotIdx = root.TryGetProperty("slot_index", out var si) ? si.GetInt32() : 0;
             var totalSlots = root.TryGetProperty("total_slots", out var ts) ? ts.GetInt32() : 1;
             var fb = root.TryGetProperty("fallback_used", out var fbEl) && fbEl.GetBoolean();
+            var visionUnavail = root.TryGetProperty("vision_unavailable", out var vuEl) && vuEl.ValueKind == JsonValueKind.True;
 
             JsonElement? msgClone = null;
             if (root.TryGetProperty("choice", out var choiceEl) && choiceEl.TryGetProperty("message", out var mEl))
@@ -561,7 +602,7 @@ public class ZaidAiService : IDisposable
                 msgClone = mEl.Clone();
             }
 
-            return new ZaidProxyChatResult(true, provider, model, slotIdx, totalSlots, fb, msgClone, string.Empty);
+            return new ZaidProxyChatResult(true, provider, model, slotIdx, totalSlots, fb, msgClone, string.Empty, false, visionUnavail);
         }
         catch (Exception ex)
         {
@@ -575,7 +616,9 @@ public class ZaidAiService : IDisposable
         AgencyDocumentInfo agencyInfo,
         string adminName,
         RoleType callerRole,
-        Guid? threadId = null)
+        Guid? threadId = null,
+        CancellationToken cancellationToken = default,
+        Action<string>? onProgress = null)
     {
         if (callerRole != RoleType.Admin)
         {
@@ -620,7 +663,7 @@ public class ZaidAiService : IDisposable
             : BuildThreadTitleFromContent(cleanPrompt);
         var existingIsPinned = threadMeta?.IsPinned ?? false;
 
-        var imgMeta = attachments?.Select(a => a.FileName).ToList() ?? [];
+        var storedPreviewsJson = ZaidImageHelper.BuildStoredPreviewsJson(attachments);
         var userMsgEntity = new ZaidChatMessage
         {
             ThreadId = effectiveThreadId,
@@ -628,14 +671,15 @@ public class ZaidAiService : IDisposable
             IsPinned = existingIsPinned,
             Role = "user",
             Content = string.IsNullOrWhiteSpace(cleanPrompt) ? "[مرفق صور للتحليل]" : cleanPrompt,
-            ImagePreviewsJson = JsonSerializer.Serialize(imgMeta, JsonOpts),
+            ImagePreviewsJson = storedPreviewsJson,
             CreatedAtUtc = DateTime.UtcNow
         };
         _db.ZaidChatMessages.Add(userMsgEntity);
         await _db.SaveChangesAsync();
 
+        onProgress?.Invoke("جاري قراءة سياق النظام والذاكرة الدائمة...");
         var autoLearned = await ZaidAutoLearningService.LearnFromUserMessageAsync(_db, cleanPrompt);
-        var memories = await new ZaidMemoryService(_db).RecallRelevantAsync(cleanPrompt, 25);
+        var memories = await new ZaidMemoryService(_db).RecallRelevantAsync(cleanPrompt, 40);
         var systemBlueprint = await ZaidSystemBlueprintService.BuildCompactBlueprintForPromptAsync(_db);
         var liveSnapshot = await BuildLiveWorkspaceSnapshotAsync(_db);
         var systemPrompt = ZaidPersonaHelper.BuildSystemPrompt(agencyInfo, adminName, memories, liveSnapshot, effectiveVerbosity, systemBlueprint);
@@ -648,7 +692,7 @@ public class ZaidAiService : IDisposable
         var recentHistory = await _db.ZaidChatMessages
             .Where(m => m.ThreadId == effectiveThreadId)
             .OrderByDescending(m => m.CreatedAtUtc)
-            .Take(10)
+            .Take(20)
             .ToListAsync();
         recentHistory.Reverse();
 
@@ -710,176 +754,199 @@ public class ZaidAiService : IDisposable
         int nudgesUsed = 0;
         int maxRounds = ComputeMaxRoundsForPrompt(cleanPrompt);
         int resolvedMaxTokens = ResolveMaxTokens(cleanPrompt, effectiveVerbosity);
+        bool wasCancelled = false;
+        bool visionUnavailable = false;
 
-        for (int round = 0; round < maxRounds; round++)
+        try
         {
-            var proxyResp = await CallProxyOrLocalFallbackAsync(llmMessages, tools, resolvedMaxTokens);
-            if (!proxyResp.Ok)
+            for (int round = 0; round < maxRounds; round++)
             {
-                var needsLogin = proxyResp.ErrorMessage.Contains("غير متصلة", StringComparison.Ordinal) ||
-                                 proxyResp.ErrorMessage.Contains("Authorization", StringComparison.OrdinalIgnoreCase);
+                cancellationToken.ThrowIfCancellationRequested();
+                onProgress?.Invoke(round == 0
+                    ? "جاري التفكير وتحليل الطلب..."
+                    : $"جاري متابعة التنفيذ والربط الذكي (جولة {round + 1})...");
 
-                var friendlyErr = proxyResp.NeedsSecretConfig
-                    ? "يا معلم كل الكود جاهز والبوابة شغّالة، بس ضايل تحط مفاتيح Cerebras داخل Supabase Edge Function Secrets باسم `CEREBRAS_API_KEYS` (وإذا بدك Groq بـ `GROQ_API_KEYS`) عشان يشتغل الفشل التلقائي!"
-                    : needsLogin
-                        ? "يا معلم سجّل دخولك السحابي أولاً من تبويب «إدارة البوابة والحسابات» عشان أقدر أتصل ببوابة الذكاء الاصطناعي المحمية."
-                        : $"تعذر الوصول للذكاء الاصطناعي حالياً: {proxyResp.ErrorMessage}";
-
-                await SaveAssistantMessageAsync(ack, friendlyErr, providerUsed, modelUsed, actionLogs, pendingConfirmations, effectiveThreadId, existingThreadTitle, existingIsPinned);
-                return new ZaidChatTurnResult(false, ack, friendlyErr, providerUsed, modelUsed, actionLogs, pendingConfirmations, visualSteps, generatedPdfs,
-                    NeedsCloudLogin: needsLogin, NeedsSecretConfig: proxyResp.NeedsSecretConfig, ErrorDetail: proxyResp.ErrorMessage);
-            }
-
-            providerUsed = proxyResp.Provider;
-            modelUsed = proxyResp.Model;
-            ActiveProvider = providerUsed;
-            ActiveModel = modelUsed;
-            if (proxyResp.SlotIndex != LocalSettings.PreferredSlotHint && providerUsed == "cerebras")
-            {
-                LocalSettings.PreferredSlotHint = proxyResp.SlotIndex;
-                SaveSettings(LocalSettings);
-            }
-
-            if (proxyResp.MessageElement == null)
-            {
-                break;
-            }
-
-            var msgEl = proxyResp.MessageElement.Value;
-            var rawContent = msgEl.TryGetProperty("content", out var cEl) && cEl.ValueKind == JsonValueKind.String
-                ? cEl.GetString() ?? string.Empty
-                : string.Empty;
-            var contentStr = ZaidPersonaHelper.StripReasoningTags(rawContent);
-
-            var hasToolCalls = msgEl.TryGetProperty("tool_calls", out var tcEl) &&
-                               tcEl.ValueKind == JsonValueKind.Array &&
-                               tcEl.GetArrayLength() > 0;
-
-            var inlineCalls = ZaidPersonaHelper.TryExtractInlineToolCalls(contentStr, out contentStr);
-
-            if (!hasToolCalls && inlineCalls.Count == 0)
-            {
-                if (ShouldRecoverFromStall(cleanPrompt, contentStr, imgValidation.DataUrls.Count > 0, actionLogs.Count, pendingConfirmations.Count, nudgesUsed))
+                var proxyResp = await CallProxyOrLocalFallbackAsync(llmMessages, tools, resolvedMaxTokens, cancellationToken);
+                if (!proxyResp.Ok)
                 {
-                    nudgesUsed++;
-                    if (!string.IsNullOrWhiteSpace(contentStr))
+                    var needsLogin = proxyResp.ErrorMessage.Contains("غير متصلة", StringComparison.Ordinal) ||
+                                     proxyResp.ErrorMessage.Contains("Authorization", StringComparison.OrdinalIgnoreCase);
+
+                    var friendlyErr = proxyResp.NeedsSecretConfig
+                        ? "يا معلم كل الكود جاهز والبوابة شغّالة، بس ضايل تحط مفاتيح Cerebras داخل Supabase Edge Function Secrets باسم `CEREBRAS_API_KEYS` (وإذا بدك تحليل صور Vision ضيف `GROQ_API_KEYS`) عشان يشتغل الفشل التلقائي!"
+                        : needsLogin
+                            ? "يا معلم سجّل دخولك السحابي أولاً من تبويب «إدارة البوابة والحسابات» عشان أقدر أتصل ببوابة الذكاء الاصطناعي المحمية."
+                            : $"تعذر الوصول للذكاء الاصطناعي حالياً: {proxyResp.ErrorMessage}";
+
+                    await SaveAssistantMessageAsync(ack, friendlyErr, providerUsed, modelUsed, actionLogs, pendingConfirmations, effectiveThreadId, existingThreadTitle, existingIsPinned);
+                    return new ZaidChatTurnResult(false, ack, friendlyErr, providerUsed, modelUsed, actionLogs, pendingConfirmations, visualSteps, generatedPdfs,
+                        NeedsCloudLogin: needsLogin, NeedsSecretConfig: proxyResp.NeedsSecretConfig, ErrorDetail: proxyResp.ErrorMessage);
+                }
+
+                if (proxyResp.VisionUnavailable) visionUnavailable = true;
+                providerUsed = proxyResp.Provider;
+                modelUsed = proxyResp.Model;
+                ActiveProvider = providerUsed;
+                ActiveModel = modelUsed;
+                if (proxyResp.SlotIndex != LocalSettings.PreferredSlotHint && providerUsed == "cerebras")
+                {
+                    LocalSettings.PreferredSlotHint = proxyResp.SlotIndex;
+                    SaveSettings(LocalSettings);
+                }
+
+                if (proxyResp.MessageElement == null)
+                {
+                    break;
+                }
+
+                var msgEl = proxyResp.MessageElement.Value;
+                var rawContent = msgEl.TryGetProperty("content", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                    ? cEl.GetString() ?? string.Empty
+                    : string.Empty;
+                var contentStr = ZaidPersonaHelper.StripReasoningTags(rawContent);
+
+                var hasToolCalls = msgEl.TryGetProperty("tool_calls", out var tcEl) &&
+                                   tcEl.ValueKind == JsonValueKind.Array &&
+                                   tcEl.GetArrayLength() > 0;
+
+                var inlineCalls = ZaidPersonaHelper.TryExtractInlineToolCalls(contentStr, out contentStr);
+
+                if (!hasToolCalls && inlineCalls.Count == 0)
+                {
+                    if (ShouldRecoverFromStall(cleanPrompt, contentStr, imgValidation.DataUrls.Count > 0 && !visionUnavailable, actionLogs.Count, pendingConfirmations.Count, nudgesUsed))
                     {
-                        llmMessages.Add(new { role = "assistant", content = contentStr });
+                        nudgesUsed++;
+                        if (!string.IsNullOrWhiteSpace(contentStr))
+                        {
+                            llmMessages.Add(new { role = "assistant", content = contentStr });
+                        }
+                        var nudgePrompt = actionLogs.Count > 0
+                            ? "أكمل الآن تنفيذ طلب المدير بالكامل بناءً على البيانات التي جلبتها عبر استدعاء الأدوات المناسبة (أو قدّم ردّك التنفيذي الكامل بلهجة شامية واضحة، وممنوع طباعة وسوم XML خام مثل <tool_call>)."
+                            : "تنبيه تنفيذ إلزامي: لا تتوقف عند وصف البيانات أو عبارة «تم استخراج النص»؛ نفّذ الآن الأدوات (Tools) المناسبة لإتمام الطلب كاملاً!";
+                        llmMessages.Add(new
+                        {
+                            role = "user",
+                            content = nudgePrompt
+                        });
+                        continue;
                     }
-                    var nudgePrompt = actionLogs.Count > 0
-                        ? "أكمل الآن تنفيذ طلب المدير بالكامل بناءً على البيانات التي جلبتها عبر استدعاء الأدوات المناسبة (أو قدّم ردّك التنفيذي الكامل بلهجة شامية واضحة، وممنوع طباعة وسوم XML خام مثل <tool_call>)."
-                        : "تنبيه تنفيذ إلزامي: لا تتوقف عند وصف البيانات أو عبارة «تم استخراج النص»؛ نفّذ الآن الأدوات (Tools) المناسبة لإتمام الطلب كاملاً!";
-                    llmMessages.Add(new
+
+                    finalReply = ZaidPersonaHelper.StripToolMarkupForDisplay(contentStr);
+                    break;
+                }
+
+                var toolCallObjs = new List<object>();
+                var toolResponses = new List<object>();
+
+                var invocationList = new List<(string CallId, string Name, string ArgsRaw)>();
+                if (hasToolCalls)
+                {
+                    foreach (var tc in tcEl.EnumerateArray())
                     {
-                        role = "user",
-                        content = nudgePrompt
+                        var callId = tc.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
+                        var fnEl = tc.GetProperty("function");
+                        var fnName = fnEl.GetProperty("name").GetString() ?? "";
+                        var fnArgsRaw = fnEl.TryGetProperty("arguments", out var argsProp)
+                            ? (argsProp.ValueKind == JsonValueKind.String ? argsProp.GetString() ?? "{}" : argsProp.GetRawText())
+                            : "{}";
+                        invocationList.Add((callId, fnName, fnArgsRaw));
+                    }
+                }
+                else
+                {
+                    for (int idx = 0; idx < inlineCalls.Count; idx++)
+                    {
+                        var ic = inlineCalls[idx];
+                        invocationList.Add(($"inline_{round}_{idx}_{Guid.NewGuid():N}"[..18], ic.Name, ic.ArgumentsJson));
+                    }
+                }
+
+                foreach (var (callId, fnName, fnArgsRaw) in invocationList)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    onProgress?.Invoke($"جاري تنفيذ: {DescribeToolActivityArabic(fnName)}...");
+
+                    toolCallObjs.Add(new
+                    {
+                        id = callId,
+                        type = "function",
+                        function = new { name = fnName, arguments = fnArgsRaw }
                     });
-                    continue;
-                }
 
-                finalReply = ZaidPersonaHelper.StripToolMarkupForDisplay(contentStr);
-                break;
-            }
+                    JsonElement parsedArgs;
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(fnArgsRaw) ? "{}" : fnArgsRaw);
+                        parsedArgs = doc.RootElement.Clone();
+                    }
+                    catch
+                    {
+                        using var doc = JsonDocument.Parse("{}");
+                        parsedArgs = doc.RootElement.Clone();
+                    }
 
-            var toolCallObjs = new List<object>();
-            var toolResponses = new List<object>();
+                    var execRes = await executor.ExecuteToolCallAsync(fnName, parsedArgs, callerRole);
+                    if (execRes.Executed) actionLogs.Add(execRes.Message);
+                    if (execRes.RequiresConfirmation && execRes.PendingAction != null) pendingConfirmations.Add(execRes.PendingAction);
+                    if (execRes.ExtraPendingActions != null && execRes.ExtraPendingActions.Count > 0) pendingConfirmations.AddRange(execRes.ExtraPendingActions);
+                    if (execRes.VisualStep != null) visualSteps.Add(execRes.VisualStep);
+                    if (execRes.GeneratedPdf != null) generatedPdfs.Add(execRes.GeneratedPdf);
 
-            var invocationList = new List<(string CallId, string Name, string ArgsRaw)>();
-            if (hasToolCalls)
-            {
-                foreach (var tc in tcEl.EnumerateArray())
-                {
-                    var callId = tc.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
-                    var fnEl = tc.GetProperty("function");
-                    var fnName = fnEl.GetProperty("name").GetString() ?? "";
-                    var fnArgsRaw = fnEl.TryGetProperty("arguments", out var argsProp)
-                        ? (argsProp.ValueKind == JsonValueKind.String ? argsProp.GetString() ?? "{}" : argsProp.GetRawText())
-                        : "{}";
-                    invocationList.Add((callId, fnName, fnArgsRaw));
-                }
-            }
-            else
-            {
-                for (int idx = 0; idx < inlineCalls.Count; idx++)
-                {
-                    var ic = inlineCalls[idx];
-                    invocationList.Add(($"inline_{round}_{idx}_{Guid.NewGuid():N}"[..18], ic.Name, ic.ArgumentsJson));
-                }
-            }
-
-            foreach (var (callId, fnName, fnArgsRaw) in invocationList)
-            {
-                toolCallObjs.Add(new
-                {
-                    id = callId,
-                    type = "function",
-                    function = new { name = fnName, arguments = fnArgsRaw }
-                });
-
-                JsonElement parsedArgs;
-                try
-                {
-                    using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(fnArgsRaw) ? "{}" : fnArgsRaw);
-                    parsedArgs = doc.RootElement.Clone();
-                }
-                catch
-                {
-                    using var doc = JsonDocument.Parse("{}");
-                    parsedArgs = doc.RootElement.Clone();
-                }
-
-                var execRes = await executor.ExecuteToolCallAsync(fnName, parsedArgs, callerRole);
-                if (execRes.Executed) actionLogs.Add(execRes.Message);
-                if (execRes.RequiresConfirmation && execRes.PendingAction != null) pendingConfirmations.Add(execRes.PendingAction);
-                if (execRes.ExtraPendingActions != null && execRes.ExtraPendingActions.Count > 0) pendingConfirmations.AddRange(execRes.ExtraPendingActions);
-                if (execRes.VisualStep != null) visualSteps.Add(execRes.VisualStep);
-                if (execRes.GeneratedPdf != null) generatedPdfs.Add(execRes.GeneratedPdf);
-
-                var toolResultJson = JsonSerializer.Serialize(new
-                {
-                    executed = execRes.Executed,
-                    requires_confirmation = execRes.RequiresConfirmation,
-                    message = execRes.Message,
-                    error = execRes.Error,
-                    payload = execRes.Payload
-                }, JsonOpts);
-
-                if (round >= 6 && toolResultJson.Length > 2400)
-                {
-                    toolResultJson = JsonSerializer.Serialize(new
+                    var toolResultJson = JsonSerializer.Serialize(new
                     {
                         executed = execRes.Executed,
                         requires_confirmation = execRes.RequiresConfirmation,
                         message = execRes.Message,
-                        truncated_for_context = true
+                        error = execRes.Error,
+                        payload = execRes.Payload
                     }, JsonOpts);
+
+                    if (round >= 6 && toolResultJson.Length > 2400)
+                    {
+                        toolResultJson = JsonSerializer.Serialize(new
+                        {
+                            executed = execRes.Executed,
+                            requires_confirmation = execRes.RequiresConfirmation,
+                            message = execRes.Message,
+                            truncated_for_context = true
+                        }, JsonOpts);
+                    }
+
+                    toolResponses.Add(new
+                    {
+                        role = "tool",
+                        tool_call_id = callId,
+                        content = toolResultJson
+                    });
                 }
 
-                toolResponses.Add(new
+                llmMessages.Add(new
                 {
-                    role = "tool",
-                    tool_call_id = callId,
-                    content = toolResultJson
+                    role = "assistant",
+                    content = string.IsNullOrEmpty(contentStr) ? null : contentStr,
+                    tool_calls = toolCallObjs
                 });
+                llmMessages.AddRange(toolResponses);
             }
 
-            llmMessages.Add(new
+            if (string.IsNullOrWhiteSpace(finalReply) && (actionLogs.Count > 0 || pendingConfirmations.Count > 0))
             {
-                role = "assistant",
-                content = string.IsNullOrEmpty(contentStr) ? null : contentStr,
-                tool_calls = toolCallObjs
-            });
-            llmMessages.AddRange(toolResponses);
+                cancellationToken.ThrowIfCancellationRequested();
+                onProgress?.Invoke("جاري صياغة الملخص النهائي...");
+                var summaryResp = await CallProxyOrLocalFallbackAsync(llmMessages, [], resolvedMaxTokens, cancellationToken);
+                if (summaryResp.Ok && summaryResp.MessageElement is { } sumEl &&
+                    sumEl.TryGetProperty("content", out var sc) && sc.ValueKind == JsonValueKind.String)
+                {
+                    finalReply = ZaidPersonaHelper.StripToolMarkupForDisplay(sc.GetString());
+                }
+            }
         }
-
-        if (string.IsNullOrWhiteSpace(finalReply) && (actionLogs.Count > 0 || pendingConfirmations.Count > 0))
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            var summaryResp = await CallProxyOrLocalFallbackAsync(llmMessages, [], resolvedMaxTokens);
-            if (summaryResp.Ok && summaryResp.MessageElement is { } sumEl &&
-                sumEl.TryGetProperty("content", out var sc) && sc.ValueKind == JsonValueKind.String)
-            {
-                finalReply = ZaidPersonaHelper.StripToolMarkupForDisplay(sc.GetString());
-            }
+            wasCancelled = true;
+            finalReply = actionLogs.Count > 0
+                ? $"⏹️ تم إيقاف التوليد بناءً على طلبك بعد تنفيذ {actionLogs.Count} خطوة."
+                : "⏹️ تم إيقاف الرد بناءً على طلبك.";
         }
 
         if (string.IsNullOrWhiteSpace(finalReply))
@@ -889,9 +956,14 @@ public class ZaidAiService : IDisposable
                 : "تم يا معلم! جاهز لأي أمر ثاني.";
         }
 
+        if (visionUnavailable && imgValidation.DataUrls.Count > 0 && !wasCancelled)
+        {
+            finalReply += "\n\n> **ملاحظة حول الرؤية البصرية للصور:** تم حفظ وعرض صورك بوضوح في المحادثة، لكن مزود الذكاء الاصطناعي النشط حالياً نصّي فقط. لتفعيل قراءة الصور والفواتير والشيكات بصرياً تلقائياً، أضف مفتاح `GROQ_API_KEYS` في Supabase Edge Function Secrets.";
+        }
+
         await SaveAssistantMessageAsync(ack, finalReply, providerUsed, modelUsed, actionLogs, pendingConfirmations, effectiveThreadId, existingThreadTitle, existingIsPinned);
 
-        if (LocalSettings.AutoNotifyOnDone && (actionLogs.Count > 0 || pendingConfirmations.Count > 0))
+        if (!wasCancelled && LocalSettings.AutoNotifyOnDone && (actionLogs.Count > 0 || pendingConfirmations.Count > 0))
         {
             var toastMsg = pendingConfirmations.Count > 0
                 ? $"في بطاقة تأكيد بتستنى كبستك ({pendingConfirmations.Count})"
@@ -908,7 +980,71 @@ public class ZaidAiService : IDisposable
             ActionLogs: actionLogs,
             PendingConfirmations: pendingConfirmations,
             VisualSteps: visualSteps,
-            GeneratedPdfs: generatedPdfs);
+            GeneratedPdfs: generatedPdfs,
+            WasCancelled: wasCancelled,
+            VisionUnavailable: visionUnavailable);
+    }
+
+    public static string DescribeToolActivityArabic(string? toolName) => (toolName ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "get_agency_overview" => "قراءة ملخص الوكالة الحي",
+        "get_business_intelligence" => "تحليل الذكاء المالي والتنفيذي",
+        "get_project_profitability" => "تحليل ربحية المشاريع والساعات",
+        "get_client_dossier" => "فتح ملف العميل 360°",
+        "manage_contract_templates" => "إدارة وتطبيق قوالب باقات العقود",
+        "prepare_whatsapp_message" => "تجهيز رسالة ورابط واتساب الذكي",
+        "manage_memory" or "save_memory" or "recall_memory" => "إدارة الذاكرة الدائمة",
+        "execute_batch_actions" => "تنفيذ حزمة أوامر مترابطة",
+        "evolve_system" => "تطوير النظام حياً",
+        "manage_automation_rule" => "إدارة قواعد الأتمتة",
+        "simulate_financial_scenario" => "محاكاة السيناريو المالي",
+        "run_dynamic_analytics" => "تشغيل التحليلات المتقدمة",
+        "manage_client" or "add_client" or "update_client" => "تحديث بيانات العميل",
+        "manage_contract" or "add_contract" or "create_contract" => "إدارة العقود والمشاريع",
+        "manage_task" or "add_task" or "create_task" => "إدارة المهام والمؤقت",
+        "manage_check" or "add_check" => "إدارة الشيكات",
+        "manage_payment" or "add_payment" => "قيد الدفعات والمقبوضات",
+        "manage_expense" or "add_expense" => "إدارة المصاريف والسلف",
+        "manage_team_member" => "إدارة فريق العمل والحسابات",
+        "manage_cloud_portal" => "إدارة ومزامنة البوابة السحابية",
+        "export_document" or "export_pdf" => "توليد المستند الرسمي",
+        "search_records" => "البحث في السجلات",
+        _ => $"تشغيل الأداة ({toolName})"
+    };
+
+    public async Task<(int ExecutedCount, int FailedCount, List<string> Messages)> ExecuteAllPendingCardsAsync(
+        Guid messageId,
+        AgencyDocumentInfo agencyInfo,
+        RoleType callerRole)
+    {
+        if (callerRole != RoleType.Admin)
+        {
+            return (0, 1, ["غير مصرح بتنفيذ بطاقات التأكيد إلا للمدير العام."]);
+        }
+
+        var msg = await _db.ZaidChatMessages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId);
+        if (msg == null) return (0, 0, []);
+        var cards = JsonSerializer.Deserialize<List<ZaidPendingAction>>(msg.PendingConfirmationsJson, JsonOpts) ?? [];
+        var pendingIds = cards.Where(c => c.Status == "pending").Select(c => c.ActionId).ToList();
+
+        int okCount = 0;
+        int failCount = 0;
+        var results = new List<string>();
+        foreach (var aid in pendingIds)
+        {
+            var res = await ExecuteConfirmedCardAsync(messageId, aid, agencyInfo, callerRole);
+            if (res.Executed)
+            {
+                okCount++;
+                results.Add(res.Message);
+            }
+            else
+            {
+                failCount++;
+                results.Add(res.Error ?? res.Message);
+            }
+        }
+        return (okCount, failCount, results);
     }
 
     public async Task<ZaidToolExecutionResult> ExecuteConfirmedCardAsync(
@@ -1172,10 +1308,15 @@ public class ZaidAiService : IDisposable
         }
     }
 
-    private async Task<ZaidProxyChatResult> CallProxyOrLocalFallbackAsync(List<object> messages, List<object> tools, int maxTokens = 4096)
+    private async Task<ZaidProxyChatResult> CallProxyOrLocalFallbackAsync(
+        List<object> messages,
+        List<object> tools,
+        int maxTokens = 4096,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var req = new ZaidProxyChatRequest(messages, tools, LocalSettings.PreferredSlotHint, 0.2, maxTokens);
-        var proxyResult = await SendChatViaProxyAsync(_cloud, _http, req);
+        var proxyResult = await SendChatViaProxyAsync(_cloud, _http, req, null, cancellationToken);
         if (proxyResult.Ok || !IsAllowedLocalEndpoint(LocalSettings.LocalOpenAiEndpoint) || !IsEndpointDnsSafe(LocalSettings.LocalOpenAiEndpoint))
         {
             return proxyResult;
@@ -1204,8 +1345,8 @@ public class ZaidAiService : IDisposable
                 stream = false
             }, JsonOpts), Encoding.UTF8, "application/json");
 
-            using var resp = await _http.SendAsync(httpReq);
-            var text = await resp.Content.ReadAsStringAsync();
+            using var resp = await _http.SendAsync(httpReq, cancellationToken);
+            var text = await resp.Content.ReadAsStringAsync(cancellationToken);
             if (!resp.IsSuccessStatusCode)
             {
                 return proxyResult;
@@ -1215,6 +1356,10 @@ public class ZaidAiService : IDisposable
             var choice = doc.RootElement.GetProperty("choices")[0];
             var msgEl = choice.GetProperty("message").Clone();
             return new ZaidProxyChatResult(true, "local-fallback", model, 0, 1, true, msgEl, string.Empty);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

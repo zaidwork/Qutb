@@ -866,6 +866,49 @@ window.zaidMagic = {
         } catch (e) {
             return false;
         }
+    },
+
+    compressImagePreview: function (dataUrl, maxDim, quality) {
+        return new Promise(function (resolve) {
+            try {
+                if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+                    resolve(null);
+                    return;
+                }
+                if (dataUrl.startsWith('data:image/svg')) {
+                    resolve(null);
+                    return;
+                }
+                var limit = Math.max(240, maxDim || 760);
+                var q = typeof quality === 'number' ? quality : 0.82;
+                var img = new Image();
+                img.onload = function () {
+                    try {
+                        var w = img.naturalWidth || img.width || limit;
+                        var h = img.naturalHeight || img.height || limit;
+                        var scale = Math.min(1, limit / Math.max(w, h));
+                        var cw = Math.max(1, Math.round(w * scale));
+                        var ch = Math.max(1, Math.round(h * scale));
+                        var canvas = document.createElement('canvas');
+                        canvas.width = cw;
+                        canvas.height = ch;
+                        var ctx = canvas.getContext('2d');
+                        if (!ctx) { resolve(null); return; }
+                        ctx.fillStyle = '#FFFFFF';
+                        ctx.fillRect(0, 0, cw, ch);
+                        ctx.drawImage(img, 0, 0, cw, ch);
+                        var out = canvas.toDataURL('image/jpeg', q);
+                        resolve(out && out.length <= 400000 ? out : canvas.toDataURL('image/jpeg', 0.65));
+                    } catch (e) {
+                        resolve(null);
+                    }
+                };
+                img.onerror = function () { resolve(null); };
+                img.src = dataUrl;
+            } catch (e) {
+                resolve(null);
+            }
+        });
     }
 };
 

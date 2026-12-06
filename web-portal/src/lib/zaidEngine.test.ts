@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  buildStoredImagePreviewsJson,
   buildThreadSummaries,
   buildZaidLiveSnapshot,
   buildZaidSystemPrompt,
   extractLearnableFacts,
   fuzzyFindBestMatch,
+  isSafeZaidRasterDataUrl,
   isSensitiveZaidToolInvocation,
   nextZaidAckPhrase,
   normalizeArabic,
+  parseStoredImagePreviews,
   rankRelevantMemories,
   stripReasoningTags,
   stripToolMarkupForDisplay,
@@ -213,5 +216,37 @@ describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
     assert.ok(toolsSrc.includes('assigned_to_user_id: nextAssigneeId'));
     assert.ok(toolsSrc.includes("eq('assigned_to_user_id', m.id)"));
     assert.ok(toolsSrc.includes('Client has financial history'));
+  });
+
+  it('stores/parses safe raster image previews, blocks SVG/XSS, preserves legacy filenames, and uses optimistic UI (v3.5.0)', () => {
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    assert.equal(isSafeZaidRasterDataUrl(tinyPng), true);
+    assert.equal(isSafeZaidRasterDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
+    assert.equal(isSafeZaidRasterDataUrl('javascript:alert(1)'), false);
+
+    const json = buildStoredImagePreviewsJson([{ fileName: 'receipt.png', dataUrl: tinyPng }]);
+    const parsed = parseStoredImagePreviews(json);
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].name, 'receipt.png');
+    assert.equal(parsed[0].dataUrl, tinyPng);
+
+    const legacy = parseStoredImagePreviews('["legacy_check.jpg"]');
+    assert.equal(legacy.length, 1);
+    assert.equal(legacy[0].name, 'legacy_check.jpg');
+    assert.equal(legacy[0].dataUrl, null);
+
+    const hostile = parseStoredImagePreviews(JSON.stringify([{ name: 'x.svg', dataUrl: 'data:image/svg+xml;base64,PHN2Zz4=' }]));
+    assert.equal(hostile.length, 1);
+    assert.equal(hostile[0].dataUrl, null);
+
+    const libDir = path.dirname(new URL(import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1');
+    const uiSrc = fs.readFileSync(path.resolve(libDir, '..', 'components', 'ZaidAiWorkspace.tsx'), 'utf8');
+    const toolsSrc = fs.readFileSync(path.join(libDir, 'zaidTools.ts'), 'utf8');
+    assert.ok(uiSrc.includes('optimisticRow'));
+    assert.ok(uiSrc.includes('parseStoredImagePreviews'));
+    assert.ok(uiSrc.includes('zaid-web-lightbox-overlay'));
+    assert.ok(toolsSrc.includes('buildStoredImagePreviewsJson(attachments)'));
+    assert.ok(toolsSrc.includes('history.slice(-20)'));
+    assert.ok(toolsSrc.includes('rankRelevantMemories(liveCtx.memories, cleanPrompt, 40)'));
   });
 });

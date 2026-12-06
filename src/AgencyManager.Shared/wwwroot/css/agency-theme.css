@@ -4210,4 +4210,210 @@ body.reduce-motion *::after {
     border-color: #86EFAC;
 }
 
+/* ── v3.5.0: Stop Generation Button, Real Image Thumbnails, Lightbox & Batch Confirm ── */
+.zaid-stop-circle {
+    width: 38px;
+    height: 38px;
+    border-radius: 50%;
+    border: none;
+    background: linear-gradient(135deg, #EF4444, #DC2626);
+    color: #FFFFFF;
+    box-shadow: 0 4px 14px rgba(220, 38, 38, 0.34);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.15s ease, box-shadow 0.15s ease, filter 0.15s ease;
+    flex-shrink: 0;
+}
+
+.zaid-stop-circle:hover {
+    transform: scale(1.05);
+    filter: brightness(1.06);
+    box-shadow: 0 6px 18px rgba(220, 38, 38, 0.44);
+}
+
+.zaid-stop-inline-btn {
+    border: 1px solid rgba(220, 38, 38, 0.28);
+    background: rgba(254, 242, 242, 0.92);
+    color: #B91C1C;
+    border-radius: 999px;
+    padding: 3px 11px;
+    font-size: 11px;
+    font-weight: 800;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-inline-start: auto;
+    transition: all 0.15s ease;
+}
+
+.zaid-stop-inline-btn:hover {
+    background: #FEE2E2;
+    border-color: #EF4444;
+}
+
+.zaid-live-progress-line {
+    font-size: 12.5px;
+    color: var(--text-muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+}
+
+.zaid-pulse-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--primary-blue, #2563EB);
+    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45);
+    animation: zaidPulseDot 1.3s infinite ease-in-out;
+    flex-shrink: 0;
+}
+
+@keyframes zaidPulseDot {
+    0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45); }
+    70% { transform: scale(1.1); box-shadow: 0 0 0 7px rgba(37, 99, 235, 0); }
+    100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
+}
+
+.zaid-msg-img-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.zaid-msg-img-card {
+    position: relative;
+    width: 148px;
+    max-width: 100%;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1.5px solid rgba(37, 99, 235, 0.22);
+    background: #FFFFFF;
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+    cursor: zoom-in;
+    padding: 0;
+    text-align: start;
+    transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.zaid-msg-img-card:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 22px rgba(15, 23, 42, 0.14);
+    border-color: var(--primary-blue, #2563EB);
+}
+
+.zaid-msg-img-card img {
+    display: block;
+    width: 100%;
+    height: 112px;
+    object-fit: cover;
+    background: #F1F5F9;
+}
+
+.zaid-msg-img-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 5px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    background: rgba(248, 250, 252, 0.96);
+    border-top: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.zaid-msg-img-caption span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.zaid-confirm-all-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 12px;
+    margin-bottom: 6px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: rgba(37, 99, 235, 0.07);
+    border: 1px solid rgba(37, 99, 235, 0.22);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-primary);
+}
+
+.zaid-lightbox-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: rgba(15, 23, 42, 0.84);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+}
+
+.zaid-lightbox-card {
+    position: relative;
+    max-width: min(92vw, 1040px);
+    max-height: 90vh;
+    background: #0F172A;
+    border-radius: 18px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+}
+
+.zaid-lightbox-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    color: #F8FAFC;
+    font-size: 12.5px;
+    font-weight: 700;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.zaid-lightbox-close {
+    width: 30px;
+    height: 30px;
+    border-radius: 999px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.1);
+    color: #FFFFFF;
+    cursor: pointer;
+    font-size: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.zaid-lightbox-close:hover {
+    background: rgba(239, 68, 68, 0.85);
+}
+
+.zaid-lightbox-img {
+    max-width: 100%;
+    max-height: calc(90vh - 52px);
+    object-fit: contain;
+    display: block;
+    background: #020617;
+}
+
+
 
