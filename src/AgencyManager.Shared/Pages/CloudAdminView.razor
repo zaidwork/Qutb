@@ -211,7 +211,7 @@
                             <div class="apple-row">
                                 <div class="row-info">
                                     <span class="row-title">كلمة المرور (8 أحرف فأكثر)</span>
-                                    <span class="row-desc">مشفرة لدى Supabase Auth للدخول المباشر للويب والديسكتوب</span>
+                                    <span class="row-desc">تشفير سحابي آمن للدخول المباشر من الكمبيوتر والجوال</span>
                                 </div>
                                 <div class="row-control">
                                     <input class="apple-text-input font-mono dir-ltr" style="min-width: 190px;" @bind="BootstrapPassword" />
@@ -219,28 +219,30 @@
                                 </div>
                             </div>
 
-                            <div class="apple-row">
-                                <div class="row-info">
-                                    <span class="row-title">رمز التأسيس السري (Bootstrap Secret)</span>
-                                    <span class="row-desc">
-                                        @if (PortalStatus.Reachable && !PortalStatus.BootstrapSecretConfigured)
-                                        {
-                                            <span style="color:var(--accent-yellow-dark); font-weight:700;">مطلوب أولاً: أضف المتغير <span class="font-mono dir-ltr">AGENCY_BOOTSTRAP_SECRET</span> في Supabase Edge Function Secrets ثم اضغط تحديث.</span>
-                                        }
-                                        else
-                                        {
-                                            <span>الرمز المضبوط في <span class="font-mono dir-ltr">AGENCY_BOOTSTRAP_SECRET</span> لحماية التأسيس الأول فقط.</span>
-                                        }
-                                    </span>
+                            @if (PortalStatus.BootstrapSecretConfigured)
+                            {
+                                <div class="apple-row">
+                                    <div class="row-info">
+                                        <span class="row-title">رمز التفعيل الإضافي</span>
+                                        <span class="row-desc">رمز حماية إضافي مفعل على الخادم لحماية التأسيس الأول فقط.</span>
+                                    </div>
+                                    <div class="row-control">
+                                        <input type="password" class="apple-text-input font-mono dir-ltr" style="min-width: 210px;" @bind="BootstrapSecret" placeholder="أدخل رمز التفعيل" />
+                                    </div>
                                 </div>
-                                <div class="row-control">
-                                    <input type="password" class="apple-text-input font-mono dir-ltr" style="min-width: 210px;" @bind="BootstrapSecret" placeholder="أدخل رمز التأسيس السري" />
-                                    @if (PortalStatus.Reachable && !PortalStatus.BootstrapSecretConfigured)
-                                    {
-                                        <button type="button" class="btn-apple-secondary btn-xs" @onclick="RefreshCloudData">فحص الحالة</button>
-                                    }
+                            }
+                            else
+                            {
+                                <div class="apple-row" style="background: rgba(16, 185, 129, 0.06);">
+                                    <div class="row-info">
+                                        <span class="row-title" style="color: #047857;">🛡️ حماية التأسيس التلقائي المربوطة داخلياً</span>
+                                        <span class="row-desc">لا حاجة لأي رمز تقني — الربط السحابي جاهز تلقائياً، وسيُغلق التأسيس نهائياً بمجرد إنشاء حساب المدير الأول.</span>
+                                    </div>
+                                    <div class="row-control">
+                                        <span class="badge badge-green">✓ جاهز ومربوط تلقائياً</span>
+                                    </div>
                                 </div>
-                            </div>
+                            }
                         </div>
 
                         <div class="save-bar" style="margin-bottom: 18px;">
@@ -1501,6 +1503,13 @@
                 BootstrapSecret = "";
                 BootstrapPassword = "";
                 PortalStatus = await CloudSvc.GetCloudPortalStatusAsync();
+                try
+                {
+                    using var bootScope = ScopeFactory.CreateScope();
+                    var bootSyncDb = bootScope.ServiceProvider.GetRequiredService<AppDbContext>();
+                    await CloudSvc.SyncWithCloudAsync(bootSyncDb);
+                }
+                catch { }
                 AuditSvc.LogEvent("CloudFirstAdminBootstrapped", State.AdminGreetingName, State.CurrentRole, $"تأسيس الأدمن السحابي الأول: {AdminEmailInput}", "Info");
                 BannerSuccess = res.Message;
                 State.ShowNotification(res.Message);

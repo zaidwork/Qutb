@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.4.0" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.4.1" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.4.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.4.1, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -893,6 +893,47 @@ public static class AuditHardeningTests
                     assert(profOk && tplOk && waOk && cloudEsignOk,
                         "D15b Live project profitability (actual + running stopwatch hours), contract package templates round-trip, smart WhatsApp templates, and cloud E-Sign/deliverable RPCs verified",
                         $"prof={profOk}, tpl={tplOk}, wa={waOk}, cloudEsign={cloudEsignOk}");
+                }
+
+                // D16 (v3.4.1 regression): Zero broken v@ Razor interpolations across all .razor files, zero GitHub/repo leaks in UI or Zaid output, and seamless first-owner cloud bootstrap without developer secret prompt
+                {
+                    var razorFiles = Directory.GetFiles(Path.Combine(rootDir, "src"), "*.razor", SearchOption.AllDirectories);
+                    var brokenRazorRx = new System.Text.RegularExpressions.Regex(@"\bv@[A-Za-z_]", System.Text.RegularExpressions.RegexOptions.Compiled);
+                    var brokenHits = new List<string>();
+                    foreach (var rf in razorFiles)
+                    {
+                        var content = File.ReadAllText(rf);
+                        if (brokenRazorRx.IsMatch(content))
+                        {
+                            brokenHits.Add(Path.GetFileName(rf));
+                        }
+                    }
+
+                    var settingsSrc16 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "SettingsView.razor"));
+                    var mainLayoutSrc16 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Layout", "MainLayout.razor"));
+                    var cloudAdminSrc16 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "CloudAdminView.razor"));
+                    var zaidToolSrc16 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Infrastructure", "Services", "ZaidToolExecutor.cs"));
+
+                    var updatePrivacyOk = !settingsSrc16.Contains("zaidwork/Qutb", StringComparison.OrdinalIgnoreCase) &&
+                                          !settingsSrc16.Contains("HtmlReleaseUrl", StringComparison.Ordinal) &&
+                                          !settingsSrc16.Contains("ModelGitHubRepo", StringComparison.Ordinal) &&
+                                          !settingsSrc16.Contains("صفحة الإصدار على GitHub", StringComparison.Ordinal) &&
+                                          settingsSrc16.Contains("v@(AppVersionInfo.GetCurrentVersion())") &&
+                                          !mainLayoutSrc16.Contains("SourceRepository", StringComparison.Ordinal) &&
+                                          !mainLayoutSrc16.Contains("HtmlReleaseUrl", StringComparison.Ordinal) &&
+                                          !mainLayoutSrc16.Contains("صفحة الإصدار على GitHub", StringComparison.Ordinal) &&
+                                          mainLayoutSrc16.Contains("v@(upd.CurrentVersion)") &&
+                                          mainLayoutSrc16.Contains("v@(AvailableUpdate.LatestVersion)") &&
+                                          !zaidToolSrc16.Contains("release_url = check.HtmlReleaseUrl", StringComparison.Ordinal);
+
+                    var seamlessBootstrapOk = cloudAdminSrc16.Contains("@if (PortalStatus.BootstrapSecretConfigured)") &&
+                                              !cloudAdminSrc16.Contains("مطلوب أولاً: أضف المتغير", StringComparison.Ordinal) &&
+                                              cloudAdminSrc16.Contains("حماية التأسيس التلقائي المربوطة داخلياً") &&
+                                              cloudAdminSrc16.Contains("SyncWithCloudAsync(bootSyncDb)");
+
+                    assert(brokenHits.Count == 0 && updatePrivacyOk && seamlessBootstrapOk,
+                        "D16 Zero broken v@ Razor interpolations across all views, zero GitHub/repo UI leaks in Settings/Modal/Zaid, and seamless 1-click first-owner cloud bootstrap verified",
+                        $"brokenRazor=[{string.Join(",", brokenHits)}], privacy={updatePrivacyOk}, bootstrap={seamlessBootstrapOk}");
                 }
             }
         }

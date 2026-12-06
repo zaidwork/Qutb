@@ -137,7 +137,7 @@
                 </button>
             }
 
-            @if (MatchesSearch("about", "حول Vivid Pulse Qutb Agency OS الإصدار النظام .NET التحديثات github release"))
+            @if (MatchesSearch("about", "حول Vivid Pulse Qutb Agency OS الإصدار النظام .NET التحديثات"))
             {
                 <button type="button" class="nav-item @(ActiveCategory == "about" ? "active" : "")" @onclick="@(() => ActiveCategory = "about")">
                     <div class="apple-icon-squircle icon-gray">
@@ -1076,60 +1076,91 @@
                     break;
 
                 /* -----------------------------------------------------------
-                   8. حول المنظومة
+                   8. حول المنظومة والتحديثات
                    ----------------------------------------------------------- */
                 case "about":
                     <header class="section-header">
                         <div class="section-title-row">
-                            <div class="apple-icon-squircle icon-gray large">
+                            <div class="apple-icon-squircle icon-blue large">
                                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <circle cx="12" cy="12" r="10"></circle>
-                                    <line x1="12" y1="16" x2="12" y2="12"></line>
-                                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                                    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path>
+                                    <path d="M21 3v5h-5"></path>
                                 </svg>
                             </div>
                             <div>
-                                <h2>حول Vivid Pulse</h2>
-                                <p>معلومات الإصدار، بيئة التشغيل، وحالة الأمان والتحديثات</p>
+                                <h2>التحديثات وحول Vivid Pulse</h2>
+                                <p>حالة الإصدار المثبّت، فحص التحديثات السحابية الموثّقة، ومواصفات الأمان</p>
                             </div>
                         </div>
                     </header>
 
-                    <!-- بطاقة الشعار الفخمة بنظام أبل -->
-                    <div class="apple-inset-group" style="padding: 28px; text-align: center; display: flex; flex-direction: column; align-items: center;">
-                        <div class="apple-logo-badge">
-                            <img src="_content/AgencyManager.Shared/brand/vivid-pulse-mark.png" alt="Vivid Pulse" />
-                        </div>
-                        <h3 style="font-size: 22px; font-weight: 800; margin: 12px 0 4px 0; color: #1E3A8A;">Qutb / Vivid Pulse</h3>
-                        <p style="font-size: 13px; color: #D97706; font-weight: 700; margin: 0 0 6px 0;">Brand. Strategy. Digital.</p>
-                        <p style="font-size: 13.5px; color: var(--text-muted); margin: 0 0 16px 0;">نظام الإدارة المركزي المتكامل ومحرك التحديثات الذرّي عبر GitHub</p>
-                        <span class="badge badge-blue font-mono dir-ltr">v@AppVersionInfo.GetCurrentVersion() • Qutb Atomic OS</span>
-                    </div>
-
-                    <div class="apple-group-label">مركز التحديثات الذرّية عبر GitHub (استبدال كامل آمن عند إعادة التشغيل)</div>
-                    <div class="apple-inset-group">
-                        <div class="apple-row">
-                            <div class="row-info">
-                                <span class="row-title">مستودع GitHub المعتمد للتحديثات</span>
-                                <span class="row-desc">أي إصدار (Release) جديد على هذا المستودع يظهر تلقائياً لجميع المستخدمين</span>
+                    <!-- بطاقة الهوية التنفيذية ومؤشر حالة الإصدار الحي -->
+                    <div class="apple-inset-group" style="padding: 26px 24px; background: linear-gradient(135deg, rgba(255,255,255,0.96) 0%, rgba(239,246,255,0.88) 100%); border: 1px solid rgba(37, 99, 235, 0.16);">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;">
+                            <div style="display: flex; align-items: center; gap: 16px;">
+                                <div class="apple-logo-badge" style="width: 68px; height: 68px; border-radius: 18px; box-shadow: 0 10px 26px rgba(30, 58, 138, 0.14);">
+                                    <img src="_content/AgencyManager.Shared/brand/vivid-pulse-mark.png" alt="Vivid Pulse" />
+                                </div>
+                                <div>
+                                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                        <h3 style="font-size: 22px; font-weight: 900; margin: 0; color: #0F172A;">Vivid Pulse</h3>
+                                        <span class="badge badge-blue font-mono dir-ltr" style="font-size: 12px; padding: 4px 10px;">
+                                            v@(AppVersionInfo.GetCurrentVersion())
+                                        </span>
+                                        @if (LatestUpdateCheck?.UpdateAvailable == true)
+                                        {
+                                            <span class="badge badge-green" style="font-size: 11.5px;">⚡ تحديث v@(LatestUpdateCheck.LatestVersion) متاح</span>
+                                        }
+                                        else if (LatestUpdateCheck?.Ok == true)
+                                        {
+                                            <span class="badge badge-green" style="font-size: 11.5px;">✓ محدّث على أحدث إصدار</span>
+                                        }
+                                    </div>
+                                    <p style="font-size: 12.5px; color: #D97706; font-weight: 800; margin: 4px 0 3px 0; letter-spacing: 0.3px;">Brand. Strategy. Digital.</p>
+                                    <p style="font-size: 12.5px; color: var(--text-muted); margin: 0;">نظام إدارة الوكالات المتكامل — Qutb Enterprise OS</p>
+                                </div>
                             </div>
-                            <div class="row-control" style="display: flex; gap: 8px; align-items: center;">
-                                @if (State.IsAdmin)
+
+                            <button type="button" class="btn-apple-primary" style="padding: 10px 20px; border-radius: 999px; font-weight: 800; display: inline-flex; align-items: center; gap: 8px;" disabled="@(IsCheckingUpdates || IsApplyingSettingsUpdate)" @onclick="CheckUpdatesAsync">
+                                @if (IsCheckingUpdates)
                                 {
-                                    <input type="text" class="apple-text-input font-mono dir-ltr" style="width: 190px;" placeholder="zaidwork/Qutb" @bind="ModelGitHubRepo" />
-                                    <button type="button" class="btn-apple-secondary" @onclick="SaveUpdateRepo">حفظ</button>
+                                    <span class="apple-spinner" style="width: 14px; height: 14px; border-width: 2px;"></span>
+                                    <span>جاري الفحص السحابي...</span>
                                 }
                                 else
                                 {
-                                    <span class="badge badge-blue font-mono dir-ltr">@State.Preferences.GitHubUpdateRepo</span>
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path></svg>
+                                    <span>فحص التحديثات الآن</span>
                                 }
-                            </div>
+                            </button>
                         </div>
 
+                        <!-- شريط الثقة والحماية الذرّية (3 مؤشرات تنفيذية) -->
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(203, 213, 225, 0.55);">
+                            <div style="background: rgba(255,255,255,0.82); border: 1px solid rgba(226,232,240,0.9); border-radius: 14px; padding: 11px 14px;">
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">قناة التحديثات</div>
+                                <div style="font-size: 13px; font-weight: 800; color: #0F172A; margin-top: 3px;">سحابة Vivid Pulse الرسمية</div>
+                                <div style="font-size: 11px; color: #059669; margin-top: 2px;">🔒 مشفّرة ومغلقة داخلياً</div>
+                            </div>
+                            <div style="background: rgba(255,255,255,0.82); border: 1px solid rgba(226,232,240,0.9); border-radius: 14px; padding: 11px 14px;">
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">التحقق من السلامة</div>
+                                <div style="font-size: 13px; font-weight: 800; color: #0F172A; margin-top: 3px;">توقيع رقمي SHA-256</div>
+                                <div style="font-size: 11px; color: var(--primary-blue); margin-top: 2px;">فحص تلقائي قبل التثبيت</div>
+                            </div>
+                            <div style="background: rgba(255,255,255,0.82); border: 1px solid rgba(226,232,240,0.9); border-radius: 14px; padding: 11px 14px;">
+                                <div style="font-size: 11px; color: var(--text-muted); font-weight: 700;">سلامة البيانات</div>
+                                <div style="font-size: 13px; font-weight: 800; color: #0F172A; margin-top: 3px;">تبديل ذرّي + استعادة آلية</div>
+                                <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">نسخة احتياطية مشفّرة تلقائياً</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="apple-group-label">مركز التحديثات الذرّية الآمنة</div>
+                    <div class="apple-inset-group">
                         <div class="apple-row">
                             <div class="row-info">
                                 <span class="row-title">الفحص التلقائي عند الدخول للنظام</span>
-                                <span class="row-desc">إظهار نافذة التحديث مباشرة على الشاشة فور رصد إصدار جديد على GitHub</span>
+                                <span class="row-desc">إظهار إشعار التحديث تلقائياً فور توفر إصدار جديد معتمد من خادم التحديثات الرسمي</span>
                             </div>
                             <div class="row-control">
                                 <label class="apple-switch">
@@ -1141,49 +1172,53 @@
 
                         <div class="apple-row">
                             <div class="row-info">
-                                <span class="row-title">حالة التحديثات الحالية</span>
-                                <span class="row-desc">@(LatestUpdateCheck?.Message ?? $"الإصدار المثبّت حالياً: v{AppVersionInfo.GetCurrentVersion()} • اضغط للفحص الفوري من GitHub")</span>
+                                <span class="row-title">حالة الإصدار الحالي</span>
+                                <span class="row-desc">@(LatestUpdateCheck?.Message ?? $"الإصدار المثبّت حالياً: v{AppVersionInfo.GetCurrentVersion()} • اضغط «فحص التحديثات الآن» للتحقق من توفر إصدار أحدث")</span>
                             </div>
-                            <div class="row-control" style="display: flex; gap: 8px; align-items: center;">
-                                <button type="button" class="btn-apple-primary" disabled="@(IsCheckingUpdates || IsApplyingSettingsUpdate)" @onclick="CheckUpdatesAsync">
-                                    <span>@(IsCheckingUpdates ? "جاري الفحص..." : "فحص التحديثات الآن ↻")</span>
-                                </button>
+                            <div class="row-control">
+                                <span class="badge @(LatestUpdateCheck?.UpdateAvailable == true ? "badge-green" : "badge-blue") font-mono dir-ltr">
+                                    v@(AppVersionInfo.GetCurrentVersion())
+                                </span>
                             </div>
                         </div>
 
                         @if (LatestUpdateCheck != null)
                         {
-                            <div class="apple-row" style="flex-direction: column; align-items: stretch; gap: 10px; background: @(LatestUpdateCheck.UpdateAvailable ? "rgba(16, 185, 129, 0.06)" : "rgba(248, 250, 252, 0.85)");">
-                                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                            <div class="apple-row" style="flex-direction: column; align-items: stretch; gap: 12px; padding: 18px 20px; background: @(LatestUpdateCheck.UpdateAvailable ? "linear-gradient(135deg, rgba(16, 185, 129, 0.08), rgba(37, 99, 235, 0.05))" : "rgba(248, 250, 252, 0.92)");">
+                                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
                                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                                        <strong>@(LatestUpdateCheck.UpdateAvailable ? $"🚀 تحديث جديد متاح: {LatestUpdateCheck.ReleaseTitle}" : LatestUpdateCheck.ReleaseTitle)</strong>
-                                        <span class="badge @(LatestUpdateCheck.UpdateAvailable ? "badge-green" : "badge-blue") font-mono dir-ltr">
-                                            v@LatestUpdateCheck.CurrentVersion → v@LatestUpdateCheck.LatestVersion
+                                        <strong style="font-size: 14.5px; color: #0F172A;">
+                                            @(LatestUpdateCheck.UpdateAvailable ? $"🚀 تحديث جديد متاح: {LatestUpdateCheck.ReleaseTitle}" : $"✓ {LatestUpdateCheck.ReleaseTitle}")
+                                        </strong>
+                                        <span class="badge @(LatestUpdateCheck.UpdateAvailable ? "badge-green" : "badge-blue") font-mono dir-ltr" style="font-size: 11.5px;">
+                                            @(LatestUpdateCheck.UpdateAvailable
+                                                ? $"v{LatestUpdateCheck.CurrentVersion} → v{LatestUpdateCheck.LatestVersion}"
+                                                : $"v{LatestUpdateCheck.LatestVersion}")
                                         </span>
                                         @if (!string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))
                                         {
                                             <span class="badge badge-green">🛡️ SHA-256 موثّق</span>
                                         }
                                     </div>
-                                    @if (GitHubAutoUpdateService.IsAllowedGitHubUrl(LatestUpdateCheck.HtmlReleaseUrl))
+                                    @if (LatestUpdateCheck.SizeBytes > 0)
                                     {
-                                        <a href="@LatestUpdateCheck.HtmlReleaseUrl" target="_blank" rel="noopener noreferrer" style="font-size: 12px; font-weight: 700; color: var(--primary-blue); text-decoration: none;">
-                                            صفحة الإصدار على GitHub ↗
-                                        </a>
+                                        <span class="badge badge-gray font-mono dir-ltr" style="font-size: 11px;">
+                                            @($"{LatestUpdateCheck.SizeBytes / 1024.0 / 1024.0:F1} MB")
+                                        </span>
                                     }
                                 </div>
 
                                 @if (!string.IsNullOrWhiteSpace(LatestUpdateCheck.ReleaseNotes))
                                 {
-                                    <div style="font-size: 12.5px; color: var(--text-secondary); white-space: pre-wrap; background: rgba(255,255,255,0.85); border: 1px solid #E2E8F0; border-radius: 10px; padding: 10px 12px; max-height: 160px; overflow-y: auto;">
+                                    <div style="font-size: 12.5px; color: var(--text-secondary); line-height: 1.7; white-space: pre-wrap; background: rgba(255,255,255,0.92); border: 1px solid #E2E8F0; border-radius: 12px; padding: 12px 14px; max-height: 180px; overflow-y: auto;">
                                         @LatestUpdateCheck.ReleaseNotes
                                     </div>
                                 }
 
                                 @if (IsApplyingSettingsUpdate && SettingsUpdateProgress != null)
                                 {
-                                    <div>
-                                        <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 5px;">
+                                    <div style="background: rgba(255,255,255,0.9); border: 1px solid #DBEAFE; border-radius: 12px; padding: 12px 14px;">
+                                        <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700; margin-bottom: 6px; color: #1E3A8A;">
                                             <span>@SettingsUpdateProgress.StageArabic</span>
                                             <span class="font-mono dir-ltr">@SettingsUpdateProgress.Percent%</span>
                                         </div>
@@ -1195,23 +1230,23 @@
 
                                 @if (LatestUpdateCheck.UpdateAvailable)
                                 {
-                                    <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                                    <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;">
                                         @if (ShutdownSvc.CanRestartSelf && State.IsAdmin)
                                         {
-                                            <button type="button" class="btn-apple-primary" disabled="@(IsApplyingSettingsUpdate || string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))" @onclick="ApplySettingsUpdateAsync">
-                                                <span>@(IsApplyingSettingsUpdate ? "جاري التنزيل والتبديل..." : "تحديث وإعادة التشغيل الآن 🚀")</span>
+                                            <button type="button" class="btn-apple-primary" style="border-radius: 999px; padding: 10px 22px; font-weight: 800;" disabled="@(IsApplyingSettingsUpdate || string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))" @onclick="ApplySettingsUpdateAsync">
+                                                <span>@(IsApplyingSettingsUpdate ? "جاري التنزيل والتبديل الذرّي..." : "تحديث وإعادة التشغيل الآن 🚀")</span>
                                             </button>
+                                        }
+                                        else if (!State.IsAdmin)
+                                        {
+                                            <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">
+                                                تطبيق التحديثات متاح لحساب المدير العام فقط.
+                                            </span>
                                         }
                                         @if (string.IsNullOrWhiteSpace(LatestUpdateCheck.ExpectedSha256))
                                         {
                                             <span style="font-size: 11.5px; color: #B45309; font-weight: 700;">
-                                                🔒 بانتظار إرفاق update-manifest.json أو .sha256 بالإصدار للتحقق الأمني
-                                            </span>
-                                        }
-                                        @if (!string.IsNullOrWhiteSpace(LatestUpdateCheck.PackageFileName))
-                                        {
-                                            <span style="font-size: 11.5px; color: var(--text-muted);" class="font-mono dir-ltr">
-                                                @LatestUpdateCheck.PackageFileName • @(LatestUpdateCheck.SizeBytes > 0 ? $"{LatestUpdateCheck.SizeBytes / 1024.0 / 1024.0:F1} MB" : "")
+                                                🔒 التثبيت التلقائي بانتظار اكتمال التوقيع الرقمي SHA-256 للحزمة على الخادم الرسمي.
                                             </span>
                                         }
                                     </div>
@@ -1220,12 +1255,12 @@
                         }
                     </div>
 
-                    <div class="apple-group-label">المواصفات التقنية والبيئة</div>
+                    <div class="apple-group-label">المواصفات التقنية والأمان</div>
                     <div class="apple-inset-group">
                         <div class="apple-row">
                             <div class="row-info">
                                 <span class="row-title">بيئة التشغيل (Runtime)</span>
-                                <span class="row-desc">مايكروسوفت دوت نت 10 مع Blazor Hybrid & Web</span>
+                                <span class="row-desc">مايكروسوفت دوت نت 10 مع واجهة Blazor Hybrid الأصلية</span>
                             </div>
                             <div class="row-control">
                                 <span class="badge font-mono dir-ltr">.NET 10.0 • Blazor Hybrid</span>
@@ -1245,7 +1280,7 @@
                         <div class="apple-row">
                             <div class="row-info">
                                 <span class="row-title">بروتوكول التحديث الذرّي الآمن</span>
-                                <span class="row-desc">تحقق SHA-256 بوقت ثابت + حظر Zip Slip + نسخة احتياطية مشفّرة + Auto-Rollback</span>
+                                <span class="row-desc">تحقق SHA-256 بوقت ثابت + حظر Zip Slip + نسخة احتياطية مشفّرة + استعادة آلية</span>
                             </div>
                             <div class="row-control">
                                 <span class="badge badge-blue font-mono dir-ltr">Atomic Swap + Auto-Rollback</span>
@@ -1292,8 +1327,7 @@
     private string HealthCheckSummary = "";
     private bool IsBusy = false;
 
-    // حقول التحديثات الذرّية عبر GitHub
-    private string ModelGitHubRepo = "zaidwork/Qutb";
+    // حالة مركز التحديثات الذرّية الرسمي
     private bool IsCheckingUpdates = false;
     private bool IsApplyingSettingsUpdate = false;
     private UpdateCheckResult? LatestUpdateCheck;
@@ -1331,9 +1365,6 @@
         ModelAgencyPhone = State.Preferences.AgencyPhone;
         ModelAgencyTax = State.Preferences.AgencyTaxNumber;
         ModelAgencyAddress = State.Preferences.AgencyAddress;
-        ModelGitHubRepo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
-            ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
-            : State.Preferences.GitHubUpdateRepo;
         LatestUpdateCheck = UpdateSvc.LastCheckResult;
 
         if (State.ConsumeQuickAction("Updates") != null)
@@ -1378,7 +1409,7 @@
         || (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "notifications") && MatchesSearch("notifications", "الإشعارات والتنبيهات الشيكات الديون الصوت"))
         || MatchesSearch("services", "الخدمات ومراحل المشاريع البرمجة التصميم التسويق")
         || (RbacAuthorizationService.CanAccessSettingsSection(State.CurrentRole, "database") && MatchesSearch("database", "قاعدة البيانات والتخزين النسخ الاحتياطي VACUUM SQLite"))
-        || MatchesSearch("about", "حول Vivid Pulse Qutb Agency OS الإصدار النظام .NET التحديثات github release");
+        || MatchesSearch("about", "حول Vivid Pulse Qutb Agency OS الإصدار النظام .NET التحديثات");
 
     private async Task LoadStorageCounts()
     {
@@ -1762,23 +1793,6 @@
         finally { IsBusy = false; }
     }
 
-    private void SaveUpdateRepo()
-    {
-        if (!State.IsAdmin) return;
-        if (!GitHubAutoUpdateService.TryParseOwnerRepo(ModelGitHubRepo, out var owner, out var repo) ||
-            !GitHubAutoUpdateService.IsAllowedRepository(owner, repo))
-        {
-            State.ShowNotification($"لأسباب أمنية، مستودع التحديثات مثبّت حصرياً على المصدر الرسمي {AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}", "warning");
-            ModelGitHubRepo = $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}";
-            return;
-        }
-        State.Preferences.GitHubUpdateRepo = $"{owner}/{repo}";
-        ModelGitHubRepo = State.Preferences.GitHubUpdateRepo;
-        State.SavePreferences();
-        SuccessMessage = $"تم ربط مصدر التحديثات الذرّية بالمستودع الرسمي: {ModelGitHubRepo}";
-        State.ShowNotification($"تم حفظ مستودع التحديثات: {ModelGitHubRepo}");
-    }
-
     private async Task CheckUpdatesAsync()
     {
         if (IsCheckingUpdates) return;
@@ -1786,10 +1800,8 @@
         StateHasChanged();
         try
         {
-            var repo = string.IsNullOrWhiteSpace(State.Preferences.GitHubUpdateRepo)
-                ? $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
-                : State.Preferences.GitHubUpdateRepo;
-            LatestUpdateCheck = await UpdateSvc.CheckForUpdatesAsync(repo);
+            var officialChannel = $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}";
+            LatestUpdateCheck = await UpdateSvc.CheckForUpdatesAsync(officialChannel);
             State.ShowNotification(LatestUpdateCheck.Message, LatestUpdateCheck.Ok ? (LatestUpdateCheck.UpdateAvailable ? "success" : "info") : "warning");
         }
         finally

@@ -380,9 +380,9 @@ public static class ZaidToolCatalog
             magic_cursor_enabled = Prop("boolean", "تفعيل المؤشر السحري"),
             keyboard_sound_enabled = Prop("boolean", "صوت الكيبورد")
         }, ["action"]),
-        Fn("check_system_updates", "فحص التحديثات الذرّية للنظام مباشرة من مستودع GitHub (الافتراضي zaidwork/Qutb) ومعرفة الإصدار الحالي والإصدار الأحدث وملاحظات الإصدار وحجم الحزمة وحالة بصمة SHA-256.", new
+        Fn("check_system_updates", "فحص التحديثات الذرّية للنظام مباشرة من قناة تحديثات Vivid Pulse الرسمية ومعرفة الإصدار الحالي والإصدار الأحدث وملاحظات الإصدار وحجم الحزمة وحالة بصمة SHA-256.", new
         {
-            repo = Prop("string", "اسم مستودع GitHub بصيغة owner/repo (اختياري، الافتراضي zaidwork/Qutb)")
+            repo = Prop("string", "معرّف قناة التحديث (اختياري؛ يُترك فارغاً لاستخدام القناة الرسمية المقفلة)")
         }, []),
         Fn("delete_record", "حذف سجل من أي قسم (يتطلب دائماً بطاقة تأكيد سريعة بضغطة زر).", new
         {
@@ -715,7 +715,7 @@ public class ZaidToolExecutor
         }
         else if (fn == "check_system_updates")
         {
-            return Fail($"تم حظر الفحص أمنياً: لا يُسمح إلا بمستودع التحديثات الرسمي المعتمد ({AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}).");
+            return Fail("تم حظر الفحص أمنياً: لا يُسمح إلا بقناة التحديثات الرسمية المعتمدة.");
         }
         else if (fn is "bounce_bank_check" || (fn == "manage_check" && action == "bounce"))
         {
@@ -3552,7 +3552,7 @@ public class ZaidToolExecutor
             (!GitHubAutoUpdateService.TryParseOwnerRepo(requestedRepo, out var o, out var r) ||
              !GitHubAutoUpdateService.IsAllowedRepository(o, r)))
         {
-            return Fail($"تم حظر الفحص أمنياً: لا يُسمح إلا بمستودع التحديثات الرسمي المعتمد ({officialRepo}).");
+            return Fail("تم حظر الفحص أمنياً: لا يُسمح إلا بقناة التحديثات الرسمية المعتمدة.");
         }
         var repo = officialRepo;
 
@@ -3570,7 +3570,7 @@ public class ZaidToolExecutor
         var payload = new
         {
             ok = check.Ok,
-            repo,
+            channel = "vivid_pulse_official",
             current_version = check.CurrentVersion,
             latest_version = check.LatestVersion,
             update_available = check.UpdateAvailable,
@@ -3578,11 +3578,9 @@ public class ZaidToolExecutor
             release_notes = check.ReleaseNotes,
             package_file = check.PackageFileName,
             package_type = check.PackageType,
-            entry_executable = check.EntryExecutable,
             size_mb = check.SizeBytes > 0 ? Math.Round(check.SizeBytes / 1024d / 1024d, 2) : 0d,
             sha256_ready = !string.IsNullOrWhiteSpace(check.ExpectedSha256),
-            mandatory = check.IsMandatory,
-            release_url = check.HtmlReleaseUrl
+            mandatory = check.IsMandatory
         };
 
         if (!check.Ok)

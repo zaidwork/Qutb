@@ -148,7 +148,7 @@
                     <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة مرور الحساب السحابي (8+ أحرف)" @bind="BootstrapPassword" disabled="@IsValidating" />
                     @if (CloudStatus.BootstrapSecretConfigured)
                     {
-                        <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="رمز التأسيس السري (AGENCY_BOOTSTRAP_SECRET)" @bind="BootstrapSecret" disabled="@IsValidating" />
+                        <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="رمز التفعيل الإضافي" @bind="BootstrapSecret" disabled="@IsValidating" />
                     }
                     <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="رمز PIN السريع لهذا الجهاز (6 أرقام)" @bind="SetupPin" disabled="@IsValidating" />
                     <input type="password" maxlength="6" inputmode="numeric" class="apple-setup-input font-mono dir-ltr" placeholder="تأكيد رمز PIN السريع" @bind="ConfirmSetupPin" disabled="@IsValidating" />

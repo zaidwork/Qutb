@@ -502,7 +502,7 @@ else
                     {
                         <button type="button" class="apple-update-pill animate-fade-in" title="يتوفر إصدار جديد جاهز للتطبيق الفوري" @onclick="@(() => { UpdateError = null; ShowUpdateModal = true; })">
                             <span class="update-pulse-dot"></span>
-                            <span>تحديث v@AvailableUpdate.LatestVersion</span>
+                            <span>تحديث v@(AvailableUpdate.LatestVersion)</span>
                         </button>
                     }
                     @if (State.CanAccessTab("Contracts"))
@@ -741,7 +741,7 @@ else
     </div>
 }
 
-<!-- نافذة التحديث الذرّي الحي من GitHub (Apple Liquid Glass Update Modal) -->
+<!-- نافذة التحديث الذرّي الرسمي (Apple Liquid Glass Update Modal) -->
 @if (ShowUpdateModal && AvailableUpdate is { UpdateAvailable: true } upd)
 {
     <div class="update-modal-backdrop animate-fade-in">
@@ -751,14 +751,14 @@ else
                 <div style="flex: 1; min-width: 0;">
                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                         <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: var(--text-primary);">يتوفر تحديث جديد للنظام</h3>
-                        <span class="badge badge-blue font-mono dir-ltr">v@upd.CurrentVersion → v@upd.LatestVersion</span>
+                        <span class="badge badge-blue font-mono dir-ltr">v@(upd.CurrentVersion) → v@(upd.LatestVersion)</span>
                         @if (upd.IsMandatory)
                         {
                             <span class="badge" style="background: #FEE2E2; color: #B91C1C; border: 1px solid #FECACA;">تحديث إجباري</span>
                         }
                     </div>
                     <div style="font-size: 12px; color: var(--text-muted); margin-top: 3px;">
-                        @upd.ReleaseTitle • المصدر الفعلي: <span class="font-mono dir-ltr">@upd.SourceRepository</span>
+                        @upd.ReleaseTitle • سحابة تحديثات Vivid Pulse الرسمية الموثّقة
                     </div>
                 </div>
                 @if (!upd.IsMandatory && !IsApplyingUpdate)
@@ -797,7 +797,7 @@ else
             @if (string.IsNullOrWhiteSpace(upd.ExpectedSha256))
             {
                 <div style="background: #FFFBEB; border: 1px solid #FDE68A; color: #92400E; border-radius: 12px; padding: 9px 12px; font-size: 12px; font-weight: 600;">
-                    🔒 زر التثبيت التلقائي معطّل أمنياً لأن هذا الإصدار على GitHub لم يُرفق معه <span class="font-mono dir-ltr">update-manifest.json</span> أو ملف <span class="font-mono dir-ltr">.sha256</span>. انشره عبر <span class="font-mono dir-ltr">GitHub Actions</span> أو <span class="font-mono dir-ltr">publish-release.ps1</span> لتفعيل التحديث الفوري.
+                    🔒 زر التثبيت التلقائي بانتظار اكتمال التوقيع الرقمي <span class="font-mono dir-ltr">SHA-256</span> لحزمة الإصدار على خادم التحديثات الرسمي.
                 </div>
             }
 
@@ -828,11 +828,11 @@ else
                         @(IsApplyingUpdate ? "جاري التحميل والتجهيز..." : "تحديث وإعادة التشغيل الآن 🚀")
                     </button>
                 }
-                else if (GitHubAutoUpdateService.IsAllowedGitHubUrl(upd.HtmlReleaseUrl))
+                else
                 {
-                    <a class="btn btn-primary" href="@upd.HtmlReleaseUrl" target="_blank" rel="noopener noreferrer">
-                        فتح صفحة الإصدار على GitHub ↗
-                    </a>
+                    <span style="font-size: 12px; color: var(--text-muted); font-weight: 600;">
+                        يرجى إبلاغ المدير العام لتطبيق هذا التحديث.
+                    </span>
                 }
 
                 @if (!upd.IsMandatory && !IsApplyingUpdate)
@@ -2026,7 +2026,7 @@ else
             new() { Category = "Nav", KindLabel = "قسم", Title = "خزنة البيانات المشفرة", Subtitle = "كلمات السر والسيرفرات AES-256-GCM", TargetTab = "Vault", ColorClass = "gray" },
             new() { Category = "Nav", KindLabel = "قسم", Title = "المالية والاشتراكات", Subtitle = "الأدوات والرواتب وسجل المصروفات", TargetTab = "Finance", ColorClass = "gray" },
             new() { Category = "Nav", KindLabel = "أرشيف", Title = "الملفات والمستندات الرسمية", Subtitle = "العقود والفواتير وكشوف الحسابات المحفوظة", TargetTab = "Files", ColorClass = "blue" },
-            new() { Category = "Action", KindLabel = "تحديثات", Title = "التحديثات الذرّية للنظام (GitHub — Qutb)", Subtitle = "فحص وتثبيت أحدث إصدارات النظام من مستودع GitHub", TargetTab = "Settings", QuickAction = "Updates", ColorClass = "green" }
+            new() { Category = "Action", KindLabel = "تحديثات", Title = "تحديثات النظام الرسمية (Vivid Pulse)", Subtitle = "فحص وتثبيت أحدث إصدارات النظام تلقائياً بأمان", TargetTab = "Settings", QuickAction = "Updates", ColorClass = "green" }
         }.Where(r => State.CanAccessTab(r.TargetTab)).ToList();
     }
 

@@ -13,7 +13,7 @@ namespace AgencyManager.Infrastructure.Services;
 /// </summary>
 public static class ZaidSystemBlueprintService
 {
-    public static string SystemVersion => $"Qutb / Vivid Pulse OS v{AppVersionInfo.GetCurrentVersion()} (Dynamic Evolution & GitHub Atomic Updater)";
+    public static string SystemVersion => $"Qutb / Vivid Pulse OS v{AppVersionInfo.GetCurrentVersion()} (Dynamic Evolution & Secure Atomic Updater)";
 
     public static async Task<string> BuildCompactBlueprintForPromptAsync(AppDbContext db)
     {
@@ -38,7 +38,7 @@ public static class ZaidSystemBlueprintService
         sb.AppendLine("  * `simulate_financial_scenario`: محاكي سيناريوهات مالية «ماذا لو؟» للتوقعات من 1 إلى 12 شهراً.");
         sb.AppendLine("  * `run_dynamic_analytics`: تحليلات حرة مقارنة بين المناصب وربحية العملاء بالساعة والتدفق النقدي والحقول المخصصة.");
         sb.AppendLine("  * `inspect_system_blueprint`: فحص ذاتي شامل لحالتك الحالية وكل التطويرات وسجل التعديلات.");
-        sb.AppendLine($"  * `check_system_updates`: فحص التحديثات الذرّية الشاملة للنظام من مستودع GitHub (`{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}`) — أي إصدار جديد يقدر يطوّر أو يبدّل النظام بالكامل عند إعادة التشغيل بأمان (تحقق SHA-256 + نسخة احتياطية مشفّرة + استعادة تلقائية Auto-Rollback).");
+        sb.AppendLine("  * `check_system_updates`: فحص التحديثات الذرّية الرسمية للنظام من سحابة Vivid Pulse الموثّقة — أي إصدار جديد يبدّل النظام بأمان عند إعادة التشغيل (تحقق SHA-256 + نسخة احتياطية مشفّرة + استعادة تلقائية Auto-Rollback).");
 
         if (customRoles.Count > 0)
         {

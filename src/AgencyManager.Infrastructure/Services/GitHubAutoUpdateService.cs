@@ -319,14 +319,14 @@ public sealed class GitHubAutoUpdateService : IDisposable
             repo = string.IsNullOrWhiteSpace(repoName) ? AppVersionInfo.DefaultGitHubRepo : repoName.Trim();
             if (!RepoSegmentRegex.IsMatch(owner) || !RepoSegmentRegex.IsMatch(repo))
             {
-                return FailCheck(currentVersion, "اسم المالك أو المستودع في GitHub غير صالح.");
+                return FailCheck(currentVersion, "معرّف قناة التحديثات الرسمية غير صالح.");
             }
         }
 
         if (!IsAllowedRepository(owner, repo))
         {
             _auditSvc?.LogEvent("BlockedUntrustedUpdateRepo", "AutoUpdater", RoleType.Admin, $"Repo={owner}/{repo}", "Critical");
-            return FailCheck(currentVersion, $"تم حظر التحديث أمنياً: المستودع ({owner}/{repo}) غير مدرج ضمن المصادر الرسمية المعتمدة ({AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}).");
+            return FailCheck(currentVersion, "تم حظر التحديث أمنياً: مصدر التحديث المطلوب خارج القناة الرسمية المعتمدة.");
         }
 
         var sourceRepoSlug = $"{owner}/{repo}";
@@ -346,8 +346,8 @@ public sealed class GitHubAutoUpdateService : IDisposable
                     CurrentVersion: currentVersion,
                     LatestVersion: currentVersion,
                     ReleaseTag: $"v{currentVersion}",
-                    ReleaseTitle: "لا توجد إصدارات منشورة بعد",
-                    ReleaseNotes: $"المستودع {owner}/{repo} متصل بنجاح، ولم يُنشر عليه أي Release بعد. عند نشر أول إصدار سيظهر التحديث تلقائياً هنا.",
+                    ReleaseTitle: "لا توجد إصدارات أحدث بعد",
+                    ReleaseNotes: "قناة التحديثات الرسمية متصلة بنجاح؛ فور توفر إصدار أحدث سيظهر هنا تلقائياً.",
                     HtmlReleaseUrl: $"https://github.com/{owner}/{repo}/releases",
                     DownloadUrl: string.Empty,
                     ExpectedSha256: string.Empty,
@@ -356,7 +356,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
                     EntryExecutable: "AgencyManager.Desktop.exe",
                     SizeBytes: 0,
                     IsMandatory: false,
-                    Message: $"أنت على أحدث إصدار متاح (v{currentVersion}) — لم يُنشر Release أحدث بعد على {owner}/{repo}.",
+                    Message: $"أنت على أحدث إصدار متاح (v{currentVersion}).",
                     SourceRepository: sourceRepoSlug);
                 LastCheckResult = noRel;
                 return noRel;
@@ -365,7 +365,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
             var body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
             {
-                return FailCheck(currentVersion, $"تعذر الاتصال بـ GitHub Releases (HTTP {(int)resp.StatusCode}).", body);
+                return FailCheck(currentVersion, $"تعذر الاتصال بخادم التحديثات الرسمي (HTTP {(int)resp.StatusCode}).", body);
             }
 
             using var doc = JsonDocument.Parse(body);
@@ -469,7 +469,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
                 Message: isNewer && hasPackage
                     ? $"يتوفر تحديث جديد v{latestVersion} جاهز للتنزيل والتطبيق (الإصدار الحالي v{currentVersion})."
                     : isNewer
-                        ? $"تم رصد الإصدار v{latestVersion} على GitHub لكن لم تُرفع حزمة التشغيل (.zip/.exe) بعد."
+                        ? $"تم رصد الإصدار v{latestVersion} وجارٍ تجهيز حزمة التشغيل الآمنة على خادم التحديثات الرسمي."
                         : $"النظام محدّث بالكامل على أحدث إصدار (v{currentVersion}).",
                 SourceRepository: sourceRepoSlug);
 
@@ -528,14 +528,14 @@ public sealed class GitHubAutoUpdateService : IDisposable
         ArgumentNullException.ThrowIfNull(check);
         if (!check.UpdateAvailable || !IsAllowedGitHubUrl(check.DownloadUrl))
         {
-            return new UpdateStageResult(false, "رابط التحديث غير صالح أو خارج نطاقات GitHub HTTPS المسموحة.");
+            return new UpdateStageResult(false, "رابط التحديث غير صالح أو خارج قناة التحديثات الرسمية المعتمدة.");
         }
 
         if (!TryParseOwnerRepo(check.SourceRepository, out var srcOwner, out var srcRepo) ||
             !IsAllowedRepository(srcOwner, srcRepo))
         {
             _auditSvc?.LogEvent("BlockedUntrustedUpdateStage", "AutoUpdater", RoleType.Admin, $"Repo={check.SourceRepository}", "Critical");
-            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: مصدر الحزمة خارج المستودع الرسمي المعتمد.");
+            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: مصدر الحزمة خارج قناة التحديثات الرسمية المعتمدة.");
         }
 
         if (Uri.TryCreate(check.DownloadUrl, UriKind.Absolute, out var dlUri) &&
@@ -543,12 +543,12 @@ public sealed class GitHubAutoUpdateService : IDisposable
             !dlUri.AbsolutePath.StartsWith($"/{srcOwner}/{srcRepo}/", StringComparison.OrdinalIgnoreCase))
         {
             _auditSvc?.LogEvent("BlockedCrossRepoDownload", "AutoUpdater", RoleType.Admin, $"Url={check.DownloadUrl}", "Critical");
-            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: رابط التنزيل لا ينتمي إلى المستودع الرسمي المعتمد.");
+            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: حزمة التنزيل لا تنتمي إلى القناة الرسمية المعتمدة.");
         }
 
         if (!Sha256HexRegex.IsMatch((check.ExpectedSha256 ?? string.Empty).Trim()))
         {
-            return new UpdateStageResult(false, "تم رفض التحديث أمنياً: ملف التحديث لا يحتوي على بصمة تحقق SHA-256 صالحة (update-manifest.json أو .sha256).");
+            return new UpdateStageResult(false, "تم رفض التحديث أمنياً: حزمة التحديث لا تحتوي على بصمة تحقق SHA-256 صالحة.");
         }
 
         var rootDataDir = _storageOptions?.PrimaryDirectory ?? Path.Combine(
@@ -583,7 +583,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
         // 2) تنزيل الحزمة من GitHub HTTPS مع شريط تقدم وحد أقصى للحجم
         var safeFileName = Path.GetFileName(string.IsNullOrWhiteSpace(check.PackageFileName) ? "update_package.zip" : check.PackageFileName);
         var downloadedPath = Path.Combine(stageDir, safeFileName);
-        progress?.Report(new UpdateProgressInfo($"جاري تنزيل الإصدار v{check.LatestVersion} من GitHub...", 10, 0, check.SizeBytes));
+        progress?.Report(new UpdateProgressInfo($"جاري تنزيل الإصدار v{check.LatestVersion} من خادم التحديثات الرسمي...", 10, 0, check.SizeBytes));
 
         using (var resp = await _http.GetAsync(check.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct))
         {
@@ -595,7 +595,7 @@ public sealed class GitHubAutoUpdateService : IDisposable
             var finalUri = resp.RequestMessage?.RequestUri?.AbsoluteUri;
             if (!string.IsNullOrWhiteSpace(finalUri) && !IsAllowedGitHubUrl(finalUri))
             {
-                return new UpdateStageResult(false, "تم حظر التحديث: تحوّل رابط التنزيل إلى نطاق غير معتمد خارج GitHub.");
+                return new UpdateStageResult(false, "تم حظر التحديث: تحوّل رابط التنزيل إلى نطاق غير معتمد.");
             }
 
             var total = resp.Content.Headers.ContentLength ?? check.SizeBytes;
