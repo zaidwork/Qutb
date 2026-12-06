@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.3.0" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.4.0" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.3.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.4.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -790,6 +790,109 @@ public static class AuditHardeningTests
                             "D14b Persistent wall-clock UTC stopwatch survives restart with zero timezone drift, auto-switches active task, enforces Team Workstation PIN/RBAC isolation, pulls contract_items, and wires First-User Owner vs Subsequent Install onboarding",
                             $"utc={utcPreserved}, elapsed={liveElapsed.TotalMinutes:0.0}m, autoPaused={autoPausedA}, runB={runningB}, empPin={empPinOk}, blockAdmin={adminPinBlocked}, auth={empAuthOk}, rbac={teamRbacOk}, ui={unifiedUiWired}");
                     }
+                }
+
+                // D15 (v3.4.0 regression): Unified Zero-Clipping PDF/Print Engine with prominent logo, E-Signature stamp, Live Project Profitability, Contract Package Templates, and Smart WhatsApp templates
+                {
+                    var pdfSvc = new PdfReportService();
+                    var docInfo = new AgencyDocumentInfo
+                    {
+                        AgencyName = "Vivid Pulse",
+                        AgencySlogan = "Brand. Strategy. Digital.",
+                        AgencyPhone = "059-9001122",
+                        AgencyAddress = "رام الله - فلسطين"
+                    };
+                    var client15 = new Client { FullName = "شركة أفق الرقمية", CompanyName = "أفق", Phone = "0599123456" };
+                    var signedCtr = new Contract
+                    {
+                        ContractNumber = "CNT-2026-099",
+                        Title = "تطوير هوية وموقع متكامل",
+                        ClientId = client15.Id,
+                        Client = client15,
+                        TotalAmount = 5000m,
+                        Status = ContractStatus.Active,
+                        ClientSignedName = "طارق العلي",
+                        ClientSignedAtUtc = DateTime.UtcNow,
+                        ClientSignatureCode = "VP-SIG-TEST1234",
+                        Items = new List<ContractItem>
+                        {
+                            new() { Title = "تصميم الهوية", Description = "شعار ودليل ألوان", Price = 2000m, TargetRole = RoleType.Designer, EstimatedHours = 16 },
+                            new() { Title = "برمجة الموقع", Description = "تطوير متجاوب ولوحة تحكم", Price = 3000m, TargetRole = RoleType.Developer, EstimatedHours = 24 }
+                        }
+                    };
+                    var pay15 = new PaymentRecord { ClientId = client15.Id, Client = client15, ContractId = signedCtr.Id, Contract = signedCtr, Amount = 2500m, Method = PaymentMethod.BankTransfer, ReferenceNumber = "INV-15", IsConfirmed = true };
+
+                    var logoBytes = PdfReportService.GetEmbeddedPlatformLogoBytes();
+                    var invBytes = pdfSvc.GeneratePaymentInvoicePdf(docInfo, pay15);
+                    var quoteBytes = pdfSvc.GenerateQuoteProposalPdf(docInfo, client15.FullName, "عرض باقة متكاملة",
+                        [("بند 1", 1000m), ("بند 2", 1500m), ("بند 3", 800m), ("بند 4", 700m)], 14, "يشمل جولتي تعديل مجانيتين.");
+                    var ctrBytes = pdfSvc.GenerateContractPdf(docInfo, signedCtr, DocumentLanguage.Arabic);
+
+                    int invPages, quotePages, ctrPages;
+                    using (var r1 = new iTextSharp.text.pdf.PdfReader(invBytes)) invPages = r1.NumberOfPages;
+                    using (var r2 = new iTextSharp.text.pdf.PdfReader(quoteBytes)) quotePages = r2.NumberOfPages;
+                    using (var r3 = new iTextSharp.text.pdf.PdfReader(ctrBytes)) ctrPages = r3.NumberOfPages;
+
+                    var db15Path = Path.Combine(tempDir, "d15_html.db");
+                    using var db15 = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={db15Path}").Options);
+                    var ctrSvc15 = new ContractService(db15);
+                    var html15 = ctrSvc15.GenerateContractHtml(signedCtr, docInfo.AgencyName, docInfo.AgencySlogan, docInfo.AgencyPhone, docInfo.AgencyAddress);
+                    var htmlPrintReady = html15.Contains("data:image/png;base64,") &&
+                                         html15.Contains("break-inside: avoid") &&
+                                         html15.Contains("display: table-header-group") &&
+                                         html15.Contains("VP-SIG-TEST1234");
+
+                    var pdfSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Infrastructure", "Services", "PdfReportService.cs"));
+                    var ctrViewSrc = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "ContractsView.razor"));
+                    var pdfAntiSplit = pdfSrc.Contains("SplitRows = false") &&
+                                       pdfSrc.Contains("SplitLate = true") &&
+                                       pdfSrc.Contains("EnsureVerticalSpace") &&
+                                       ctrViewSrc.Contains("agencyInterop.printPdfFromBase64");
+
+                    assert(logoBytes != null && logoBytes.Length > 1000 && invPages == 1 && quotePages == 1 && ctrPages >= 1 && ctrPages <= 2 && htmlPrintReady && pdfAntiSplit,
+                        "D15a Unified Print/PDF engine embeds prominent Vivid Pulse logo, fits Invoice & Quote cleanly on 1 A4 page with anti-split pagination & E-Signature proof, and unifies HTML/PDF printing",
+                        $"logo={logoBytes?.Length ?? 0}, invPages={invPages}, quotePages={quotePages}, ctrPages={ctrPages}, htmlReady={htmlPrintReady}, antiSplit={pdfAntiSplit}");
+
+                    // D15b: Live Project Profitability (including running stopwatch), Package Templates round-trip, WhatsApp templates, and E-Sign sync/migration
+                    var dev15 = new TeamMember { FullName = "سالم", Username = "salem", Role = RoleType.Developer, MonthlyRateOrSalary = 8000m, IsActive = true }; // 50 ILS/hr
+                    var nowUtc15 = DateTime.UtcNow;
+                    var tDone15 = new TaskItem { Title = "مهمة مكتملة", ContractId = signedCtr.Id, AssignedToUserId = dev15.Id, ActualHoursSpent = 10m };
+                    var tLive15 = new TaskItem { Title = "مهمة جارية", ContractId = signedCtr.Id, AssignedToUserId = dev15.Id, ActualHoursSpent = 2m, IsTimerRunning = true, TimerStartedAt = nowUtc15.AddHours(-2) };
+                    var profList = AgencyOperationsHelper.ComputeProjectProfitabilities([signedCtr], [tDone15, tLive15], [dev15], nowUtc15);
+                    var profOk = profList.Count == 1 &&
+                                 profList[0].LoggedHours == 14m &&
+                                 profList[0].LaborCost == 700m &&
+                                 profList[0].NetProfit == 4300m &&
+                                 profList[0].ProfitMarginPercent == 86.0m &&
+                                 profList[0].IsClientSigned;
+
+                    var builtInTpls = AgencyOperationsHelper.GetBuiltInContractTemplates();
+                    var customTpl = new ContractPackageTemplate("tpl_test", "باقة اختبار", "مخصص", "مشروع اختبار", "نطاق اختبار", false, 15, false,
+                        [new ContractTemplateItem("بند مخصص", "وصف", 1250m, RoleType.Designer, 10)]);
+                    var serialized = AgencyOperationsHelper.SerializeContractTemplate(customTpl);
+                    var parsedTpls = AgencyOperationsHelper.ParseSavedContractTemplates([
+                        new AgencyCustomExtension { ExtensionType = "ContractTemplate", Key = "tpl_test", DisplayTitle = "باقة اختبار", PayloadJson = serialized, IsEnabled = true }
+                    ]);
+                    var tplOk = builtInTpls.Count >= 4 && builtInTpls.All(t => t.TotalPrice > 0m && t.Items.Count > 0) &&
+                                parsedTpls.Count == 1 && parsedTpls[0].TotalPrice == 1250m && parsedTpls[0].Items[0].Title == "بند مخصص";
+
+                    var waCtrMsg = WhatsAppService.GenerateContractSummaryWithTrackingMessage("Vivid Pulse", client15, signedCtr, "https://vivid-pulsee.netlify.app/?track=abc123");
+                    var waQuoteMsg = WhatsAppService.GenerateQuoteProposalMessage("Vivid Pulse", "خالد", "باقة سوشيال", 3600m, 14);
+                    var waOk = waCtrMsg.Contains("CNT-2026-099") && waCtrMsg.Contains("VP-SIG-TEST1234") &&
+                               waCtrMsg.Contains("https://vivid-pulsee.netlify.app/?track=abc123") &&
+                               waQuoteMsg.Contains("3,600") && !waCtrMsg.Contains("password", StringComparison.OrdinalIgnoreCase);
+
+                    var mig15Path = Path.Combine(rootDir, "supabase", "migrations", "20261206_contracts_esign_and_deliverable_approvals.sql");
+                    var mig15Sql = File.Exists(mig15Path) ? File.ReadAllText(mig15Path) : string.Empty;
+                    var cloudEsignOk = cloudSrc.Contains("client_signed_name") &&
+                                       cloudSrc.Contains("client_signed_at") &&
+                                       cloudSrc.Contains("client_signature_code") &&
+                                       mig15Sql.Contains("sign_client_contract_atomic") &&
+                                       mig15Sql.Contains("review_client_deliverable_atomic");
+
+                    assert(profOk && tplOk && waOk && cloudEsignOk,
+                        "D15b Live project profitability (actual + running stopwatch hours), contract package templates round-trip, smart WhatsApp templates, and cloud E-Sign/deliverable RPCs verified",
+                        $"prof={profOk}, tpl={tplOk}, wa={waOk}, cloudEsign={cloudEsignOk}");
                 }
             }
         }

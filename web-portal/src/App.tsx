@@ -447,7 +447,7 @@ export function App() {
 
             <div style={{ textAlign: 'center', fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}>
               <ShieldCheck size={14} color="#059669" />
-              <span>محمي بسياسات عزل الصلاحيات RLS • v3.3.0</span>
+              <span>محمي بسياسات عزل الصلاحيات RLS • v3.4.0</span>
             </div>
           </form>
         </div>
@@ -536,7 +536,7 @@ export function App() {
 
           {swUpdateReady && (
             <div className="pwa-banner-card">
-              <div style={{ fontSize: 12.5, fontWeight: 700 }}>يتوفر تحديث جديد لتطبيق Vivid Pulse v3.3.0</div>
+              <div style={{ fontSize: 12.5, fontWeight: 700 }}>يتوفر تحديث جديد لتطبيق Vivid Pulse v3.4.0</div>
               <button type="button" className="btn-primary" style={{ padding: '6px 12px', fontSize: 12, minHeight: 34 }} onClick={() => void applyPwaUpdate()}>
                 <RefreshCw size={13} />
                 <span>تحديث فوري</span>

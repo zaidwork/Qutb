@@ -28,6 +28,12 @@ public class Contract
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
 
+    // التوقيع الإلكتروني الموثّق للعميل عبر البوابة
+    public string ClientSignedName { get; set; } = string.Empty;
+    public DateTime? ClientSignedAtUtc { get; set; }
+    public string ClientSignatureCode { get; set; } = string.Empty;
+    public bool IsClientSigned => ClientSignedAtUtc.HasValue && !string.IsNullOrWhiteSpace(ClientSignedName);
+
     public string TrackingToken { get; set; } = GenerateSecureTrackingToken();
     public ICollection<ContractItem> Items { get; set; } = new List<ContractItem>();
     public ICollection<PaymentRecord> Payments { get; set; } = new List<PaymentRecord>();

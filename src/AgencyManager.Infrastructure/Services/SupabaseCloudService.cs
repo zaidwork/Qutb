@@ -1826,6 +1826,10 @@ public class SupabaseCloudService : IDisposable
                         IsRetainer = cctr.TryGetProperty("is_retainer", out var irEl) && irEl.ValueKind == JsonValueKind.True,
                         BillingDay = Math.Clamp(GetIntSafe(cctr, "billing_day", 1), 1, 28),
                         NextBillingDate = cctr.TryGetProperty("next_billing_date", out var nbEl) && nbEl.ValueKind == JsonValueKind.String && nbEl.TryGetDateTime(out var nbdt) ? nbdt.ToLocalTime() : null,
+                        ClientSignedName = GetStringSafe(cctr, "client_signed_name"),
+                        ClientSignedAtUtc = cctr.TryGetProperty("client_signed_at", out var csaEl) && csaEl.ValueKind == JsonValueKind.String && csaEl.TryGetDateTime(out var csadt)
+                            ? DateTime.SpecifyKind(csadt.ToUniversalTime(), DateTimeKind.Utc) : null,
+                        ClientSignatureCode = GetStringSafe(cctr, "client_signature_code"),
                         CreatedAt = cctr.TryGetProperty("created_at", out var caEl) && caEl.ValueKind == JsonValueKind.String && caEl.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
                     };
                     db.Contracts.Add(addedCtr);
@@ -1859,6 +1863,28 @@ public class SupabaseCloudService : IDisposable
                         if (cctr.TryGetProperty("total_amount", out var amUpEl) && amUpEl.ValueKind == JsonValueKind.Number && amUpEl.TryGetDecimal(out var newAmt) && newAmt >= 0m && lctr.TotalAmount != newAmt)
                         {
                             lctr.TotalAmount = newAmt;
+                            pulled++;
+                        }
+                    }
+
+                    // التوقيع الإلكتروني من العميل غير قابل للعكس: يُعتمد دائماً عند وصوله من السحابة
+                    var cloudSignedName = GetStringSafe(cctr, "client_signed_name");
+                    DateTime? cloudSignedAt = cctr.TryGetProperty("client_signed_at", out var csaUpEl) && csaUpEl.ValueKind == JsonValueKind.String && csaUpEl.TryGetDateTime(out var csaUpDt)
+                        ? DateTime.SpecifyKind(csaUpDt.ToUniversalTime(), DateTimeKind.Utc) : null;
+                    var cloudSigCode = GetStringSafe(cctr, "client_signature_code");
+                    if (cloudSignedAt.HasValue && !string.IsNullOrWhiteSpace(cloudSignedName))
+                    {
+                        if (!string.Equals(lctr.ClientSignedName, cloudSignedName, StringComparison.Ordinal) ||
+                            lctr.ClientSignedAtUtc != cloudSignedAt ||
+                            !string.Equals(lctr.ClientSignatureCode, cloudSigCode, StringComparison.Ordinal))
+                        {
+                            lctr.ClientSignedName = cloudSignedName;
+                            lctr.ClientSignedAtUtc = cloudSignedAt;
+                            lctr.ClientSignatureCode = cloudSigCode;
+                            if (lctr.Status == ContractStatus.Draft)
+                            {
+                                lctr.Status = ContractStatus.Active;
+                            }
                             pulled++;
                         }
                     }
@@ -2487,6 +2513,9 @@ public class SupabaseCloudService : IDisposable
                 project_scope = c.ProjectScope,
                 terms_and_conditions = c.TermsAndConditions,
                 tracking_token = c.TrackingToken,
+                client_signed_name = c.ClientSignedName,
+                client_signed_at = AgencyOperationsHelper.NormalizeUtc(c.ClientSignedAtUtc),
+                client_signature_code = c.ClientSignatureCode,
                 created_at = c.CreatedAt.ToUniversalTime()
             }).ToList();
             var contracts = rawContracts.Select(c => new
@@ -2505,6 +2534,9 @@ public class SupabaseCloudService : IDisposable
                 project_scope = c.ProjectScope,
                 terms_and_conditions = c.TermsAndConditions,
                 tracking_token = c.TrackingToken,
+                client_signed_name = c.ClientSignedName,
+                client_signed_at = AgencyOperationsHelper.NormalizeUtc(c.ClientSignedAtUtc),
+                client_signature_code = c.ClientSignatureCode,
                 created_at = c.CreatedAt.ToUniversalTime(),
                 updated_at = DateTime.UtcNow
             }).ToList();

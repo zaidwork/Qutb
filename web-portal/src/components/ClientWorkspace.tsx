@@ -9,6 +9,8 @@ import {
   Copy,
   Home,
   Wallet,
+  PenTool,
+  ShieldCheck,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import {
@@ -55,6 +57,9 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
   const [brandKit, setBrandKit] = useState<ClientBrandKitRow | null>(null);
   const [feedbackModalTask, setFeedbackModalTask] = useState<TaskItemRow | null>(null);
   const [feedbackText, setFeedbackText] = useState('');
+  const [signModalContract, setSignModalContract] = useState<ContractRow | null>(null);
+  const [signerFullName, setSignerFullName] = useState(profile.full_name || '');
+  const [signAgreementChecked, setSignAgreementChecked] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
 
   const feedbackDraftKey = feedbackModalTask ? `vp_client_feedback_${profile.id}_${feedbackModalTask.id}` : '';
@@ -116,6 +121,7 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
       totalDeals: financials.totalAgreed,
       totalPaid: financials.totalPaid,
       remainingBalance: financials.remainingBalance,
+      logoUrl: `${window.location.origin}/brand/vivid-pulse-full.png`,
       tasks: tasks.map((t) => ({
         title: t.title,
         statusLabel: taskStatusLabel(t.status),
@@ -139,14 +145,52 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
     if (actionBusy) return;
     setActionBusy(true);
     try {
-      const { error } = await supabase
-        .from('task_items')
-        .update({ client_approved: true, client_feedback: 'معتمد من العميل' })
-        .eq('id', task.id);
+      const { data: res, error } = await supabase.rpc('review_client_deliverable_atomic', {
+        p_task_id: task.id,
+        p_approve: true,
+        p_feedback: 'معتمد من العميل',
+      });
 
+      const payload = res as { ok?: boolean; error?: string } | null;
       if (error) onNotify(error.message, 'error');
+      else if (payload && payload.ok === false) onNotify(payload.error || 'تعذر اعتماد المرحلة.', 'error');
       else {
-        onNotify(`تم اعتماد مرحلة "${task.title}" بنجاح.`);
+        onNotify(`تم اعتماد مرحلة "${task.title}" وإغلاقها بنجاح.`);
+        await loadData();
+      }
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const submitContractSignature = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!signModalContract || actionBusy) return;
+    const cleanName = signerFullName.trim();
+    if (cleanName.length < 2) {
+      onNotify('يرجى إدخال الاسم الكامل للموقّع قبل الاعتماد.', 'error');
+      return;
+    }
+    if (!signAgreementChecked) {
+      onNotify('يرجى تأكيد الموافقة على بنود العقد والشروط.', 'error');
+      return;
+    }
+
+    setActionBusy(true);
+    try {
+      const { data: res, error } = await supabase.rpc('sign_client_contract_atomic', {
+        p_contract_id: signModalContract.id,
+        p_signer_name: cleanName,
+      });
+      const payload = res as { ok?: boolean; error?: string; signature_code?: string } | null;
+      if (error) {
+        onNotify(error.message, 'error');
+      } else if (payload && payload.ok === false) {
+        onNotify(payload.error || 'تعذر توقيع العقد إلكترونياً.', 'error');
+      } else {
+        onNotify(`تم توقيع واعتماد العقد إلكترونياً بنجاح (${payload?.signature_code || 'معتمد'}).`);
+        setSignModalContract(null);
+        setSignAgreementChecked(false);
         await loadData();
       }
     } finally {
@@ -174,17 +218,15 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
 
     setActionBusy(true);
     try {
-      const { error } = await supabase
-        .from('task_items')
-        .update({
-          client_approved: false,
-          client_feedback: feedbackText.trim(),
-          current_revisions_count: feedbackModalTask.current_revisions_count + 1,
-        })
-        .eq('id', feedbackModalTask.id)
-        .eq('current_revisions_count', feedbackModalTask.current_revisions_count);
+      const { data: res, error } = await supabase.rpc('review_client_deliverable_atomic', {
+        p_task_id: feedbackModalTask.id,
+        p_approve: false,
+        p_feedback: feedbackText.trim(),
+      });
 
+      const payload = res as { ok?: boolean; error?: string } | null;
       if (error) onNotify(error.message, 'error');
+      else if (payload && payload.ok === false) onNotify(payload.error || 'تعذر تسجيل طلب التعديل.', 'error');
       else {
         clearLocalDraft(feedbackDraftKey);
         onNotify('تم إرسال ملاحظة التعديل لفريق Vivid Pulse بنجاح.');
@@ -216,9 +258,31 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
                     <span className="badge badge-blue font-mono dir-ltr">{c.contract_number}</span>
                     {c.is_retainer && <span className="badge badge-green">باقة شهرية</span>}
                     {c.status === 4 && <span className="badge badge-red">ملغي</span>}
+                    {c.client_signed_at && c.client_signed_name ? (
+                      <span className="badge badge-green" title={`رمز التحقق: ${c.client_signature_code || ''}`}>
+                        <ShieldCheck size={12} />
+                        <span>موقّع إلكترونياً</span>
+                      </span>
+                    ) : (
+                      (c.status === 1 || c.status === 2) && (
+                        <button
+                          type="button"
+                          className="btn-primary no-print"
+                          style={{ padding: '4px 10px', fontSize: 11, minHeight: 28 }}
+                          onClick={() => {
+                            setSignModalContract(c);
+                            setSignerFullName(profile.full_name || '');
+                            setSignAgreementChecked(false);
+                          }}
+                        >
+                          <PenTool size={11} />
+                          <span>توقيع واعتماد العقد</span>
+                        </button>
+                      )
+                    )}
                     <button
                       type="button"
-                      className="btn-secondary"
+                      className="btn-secondary no-print"
                       style={{ padding: '4px 9px', fontSize: 11, minHeight: 28 }}
                       onClick={async () => {
                         await navigator.clipboard.writeText(`${window.location.origin}/?track=${c.tracking_token}`);
@@ -232,6 +296,12 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
                   <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
                     {contractStatusLabel(c.status)} • التسليم: <span className="font-mono dir-ltr">{safeDateSlice(c.delivery_deadline)}</span>
                   </div>
+                  {c.client_signed_at && c.client_signed_name && (
+                    <div style={{ marginTop: 6, padding: '6px 10px', borderRadius: 10, background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.35)', fontSize: 11.5, color: '#065f46', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                      <span>✓ موقّع ومعتمد إلكترونياً باسم: <strong>{c.client_signed_name}</strong></span>
+                      <span className="font-mono dir-ltr">{safeDateSlice(c.client_signed_at)} • {c.client_signature_code}</span>
+                    </div>
+                  )}
                   {c.status !== 4 && cFin && (
                     <div style={{ fontSize: 12, marginTop: 6, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                       <span>القيمة: <strong className="font-mono dir-ltr">{formatIls(cFin.agreedAmount)}</strong></span>
@@ -504,6 +574,51 @@ export function ClientWorkspace({ profile, onNotify }: ClientWorkspaceProps) {
             <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginTop: 12 }}>
               <button type="button" className="btn-secondary" onClick={() => setFeedbackModalTask(null)}>إلغاء</button>
               <button type="submit" className="btn-primary" disabled={actionBusy}>إرسال طلب التعديل</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {signModalContract && (
+        <div className="modal-backdrop" onClick={() => setSignModalContract(null)}>
+          <form noValidate className="modal-card" onSubmit={submitContractSignature} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+              <ShieldCheck size={20} color="#059669" />
+              <h3 style={{ margin: 0 }}>توقيع واعتماد العقد إلكترونياً</h3>
+            </div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>
+              العقد رقم <strong className="font-mono dir-ltr">{signModalContract.contract_number}</strong> — {signModalContract.title}
+              <br />
+              القيمة الإجمالية: <strong className="font-mono dir-ltr">{formatIls(signModalContract.total_amount)}</strong>
+            </div>
+            {signModalContract.terms_and_conditions && (
+              <div style={{ padding: 10, borderRadius: 12, background: '#f8fafc', border: '1px solid #e2e8f0', fontSize: 12, maxHeight: 120, overflowY: 'auto', whiteSpace: 'pre-line', marginBottom: 12 }}>
+                {signModalContract.terms_and_conditions}
+              </div>
+            )}
+            <label style={{ display: 'block', fontSize: 12.5, fontWeight: 700, marginBottom: 5 }}>الاسم الكامل للموقّع (العميل المفوض)</label>
+            <input
+              type="text"
+              className="apple-input"
+              placeholder="اكتب اسمك الكامل لتوثيق التوقيع..."
+              value={signerFullName}
+              onChange={(e) => setSignerFullName(e.target.value)}
+              style={{ marginBottom: 10 }}
+            />
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, cursor: 'pointer', marginBottom: 12 }}>
+              <input
+                type="checkbox"
+                checked={signAgreementChecked}
+                onChange={(e) => setSignAgreementChecked(e.target.checked)}
+              />
+              <span>أقر بموافقتي واعتمادي الإلكتروني الرسمي على نطاق العمل والشروط أعلاه.</span>
+            </label>
+            <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              <button type="button" className="btn-secondary" onClick={() => setSignModalContract(null)}>إلغاء</button>
+              <button type="submit" className="btn-primary" disabled={actionBusy || !signAgreementChecked || signerFullName.trim().length < 2}>
+                <PenTool size={14} />
+                <span>تأكيد التوقيع الإلكتروني</span>
+              </button>
             </div>
           </form>
         </div>

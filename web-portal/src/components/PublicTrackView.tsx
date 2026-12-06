@@ -46,15 +46,15 @@ export function PublicTrackView({ token, onExitToLogin }: PublicTrackViewProps) 
   return (
     <div className="safe-viewport-center">
       <div className="glass-panel card-pad" style={{ width: '100%', maxWidth: 680, display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-            <div className="brand-logo-box"><img src="/brand/vivid-pulse-mark.png" alt="VP" /></div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, paddingBottom: 12, borderBottom: '1px solid var(--border-subtle)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <img src="/brand/vivid-pulse-full.png" alt="Vivid Pulse" style={{ height: 48, width: 'auto', objectFit: 'contain', display: 'block' }} />
             <div>
               <div style={{ fontWeight: 900, fontSize: 16 }}>Vivid Pulse</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>متابعة حالة المشروع المباشرة</div>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="no-print" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             {data?.found && (
               <button type="button" className="btn-secondary" onClick={() => window.print()}>
                 <Printer size={14} />
@@ -62,9 +62,9 @@ export function PublicTrackView({ token, onExitToLogin }: PublicTrackViewProps) 
               </button>
             )}
             <button type="button" className="btn-secondary" onClick={onExitToLogin}>
-            <LogIn size={14} />
-            <span>دخول البوابة الكاملة</span>
-          </button>
+              <LogIn size={14} />
+              <span>دخول البوابة الكاملة</span>
+            </button>
           </div>
         </div>
 
@@ -129,7 +129,7 @@ export function PublicTrackView({ token, onExitToLogin }: PublicTrackViewProps) 
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {(data.tasks || []).map((t, idx) => (
-                  <div key={idx} style={{ padding: 12, borderRadius: 14, background: 'rgba(255,255,255,0.68)', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div key={idx} className="print-keep" style={{ padding: 12, borderRadius: 14, background: 'rgba(255,255,255,0.68)', border: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                     <div>
                       <strong style={{ fontSize: 13.5 }}>{t.title}</strong>
                       <div style={{ fontSize: 11.5, color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 5, marginTop: 2 }}>

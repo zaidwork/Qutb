@@ -135,6 +135,16 @@ public class AppDbContext : DbContext
             .HasForeignKey(c => c.ClientId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        modelBuilder.Entity<Contract>()
+            .Property(c => c.ClientSignedAtUtc)
+            .HasConversion(
+                v => v.HasValue
+                    ? (v.Value.Kind == DateTimeKind.Unspecified
+                        ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc)
+                        : v.Value.ToUniversalTime())
+                    : (DateTime?)null,
+                v => v.HasValue ? DateTime.SpecifyKind(v.Value, DateTimeKind.Utc) : (DateTime?)null);
+
         // ضبط علاقة بنود العقد
         modelBuilder.Entity<ContractItem>()
             .HasOne(ci => ci.Contract)

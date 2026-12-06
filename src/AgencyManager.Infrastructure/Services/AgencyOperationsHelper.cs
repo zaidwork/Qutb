@@ -1,3 +1,4 @@
+using System.Text.Json;
 using AgencyManager.Core.Common;
 using AgencyManager.Core.Entities;
 using AgencyManager.Core.Enums;
@@ -6,6 +7,42 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace AgencyManager.Infrastructure.Services;
+
+public sealed record ProjectProfitabilitySummary(
+    Guid ContractId,
+    string ContractNumber,
+    string Title,
+    string ClientName,
+    decimal AgreedAmount,
+    decimal LoggedHours,
+    decimal LaborCost,
+    decimal NetProfit,
+    decimal ProfitMarginPercent,
+    string HealthLabel,
+    string HealthTone,
+    int TasksCount,
+    bool IsClientSigned);
+
+public sealed record ContractTemplateItem(
+    string Title,
+    string Description,
+    decimal Price,
+    RoleType TargetRole,
+    int EstimatedHours);
+
+public sealed record ContractPackageTemplate(
+    string Key,
+    string Name,
+    string Category,
+    string ProjectTitle,
+    string ProjectScope,
+    bool IsRetainer,
+    int DefaultDeliveryDays,
+    bool IsBuiltIn,
+    List<ContractTemplateItem> Items)
+{
+    public decimal TotalPrice => Items.Sum(i => Math.Max(0m, i.Price));
+}
 
 public sealed record MemberWorkloadSummary(
     Guid MemberId,
@@ -695,6 +732,227 @@ public static class AgencyOperationsHelper
             .ToList();
     }
 
+    /// <summary>
+    /// حساب الربحية الفعلية لكل عقد بربط قيمة العقد بساعات التنفيذ المسجلة (بما فيها العدادات النشطة لحظياً) × تكلفة الساعة الفعلية لأعضاء الفريق.
+    /// </summary>
+    public static List<ProjectProfitabilitySummary> ComputeProjectProfitabilities(
+        IEnumerable<Contract> contracts,
+        IEnumerable<TaskItem> tasks,
+        IEnumerable<TeamMember> members,
+        DateTime? nowUtc = null)
+    {
+        var utc = NormalizeUtc(nowUtc ?? DateTime.UtcNow);
+        var rateByMember = members.ToDictionary(m => m.Id, m => m.HourlyRate);
+        var tasksByContract = tasks
+            .Where(t => t.ContractId.HasValue)
+            .GroupBy(t => t.ContractId!.Value)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var results = new List<ProjectProfitabilitySummary>();
+        foreach (var c in contracts.Where(x => x.Status != ContractStatus.Cancelled))
+        {
+            var agreed = Math.Round(Math.Max(0m, c.TotalAmount), 2, MidpointRounding.AwayFromZero);
+            var cTasks = tasksByContract.GetValueOrDefault(c.Id) ?? [];
+
+            decimal totalHours = 0m;
+            decimal laborCost = 0m;
+            foreach (var t in cTasks)
+            {
+                var baseHours = Math.Max(0m, t.ActualHoursSpent);
+                var liveHours = t.IsTimerRunning && t.TimerStartedAt.HasValue
+                    ? (decimal)ComputeLiveElapsed(t, utc).TotalHours
+                    : 0m;
+                var effHours = baseHours + liveHours;
+                var rate = rateByMember.TryGetValue(t.AssignedToUserId, out var r)
+                    ? r
+                    : (t.AssignedToUser?.HourlyRate ?? 50m);
+                totalHours += effHours;
+                laborCost += effHours * rate;
+            }
+
+            totalHours = Math.Round(totalHours, 2, MidpointRounding.AwayFromZero);
+            laborCost = Math.Round(laborCost, 2, MidpointRounding.AwayFromZero);
+            var netProfit = Math.Round(agreed - laborCost, 2, MidpointRounding.AwayFromZero);
+            var marginPct = agreed > 0m
+                ? Math.Round((netProfit / agreed) * 100m, 1, MidpointRounding.AwayFromZero)
+                : (laborCost > 0m ? -100m : 0m);
+
+            var (healthLabel, healthTone) = marginPct >= 50m
+                ? ("مربح ممتاز", "green")
+                : marginPct >= 25m
+                    ? ("ربحية متوازنة", "blue")
+                    : marginPct >= 0m
+                        ? ("هامش ضيق", "amber")
+                        : ("مرتفع التكلفة / خسارة", "red");
+
+            results.Add(new ProjectProfitabilitySummary(
+                c.Id,
+                c.ContractNumber,
+                c.Title,
+                c.Client?.FullName ?? "عميل",
+                agreed,
+                totalHours,
+                laborCost,
+                netProfit,
+                marginPct,
+                healthLabel,
+                healthTone,
+                cTasks.Count,
+                c.IsClientSigned));
+        }
+
+        return results
+            .OrderByDescending(r => r.LoggedHours > 0m)
+            .ThenBy(r => r.ProfitMarginPercent)
+            .ThenByDescending(r => r.AgreedAmount)
+            .ToList();
+    }
+
+    public static IReadOnlyList<ContractPackageTemplate> GetBuiltInContractTemplates() =>
+    [
+        new ContractPackageTemplate(
+            "tpl_social_monthly",
+            "باقة إدارة سوشيال ميديا شهرية",
+            "تسويق ومحتوى",
+            "إدارة حسابات السوشيال ميديا الشهرية وإنتاج المحتوى",
+            "إدارة شاملة لحسابات التواصل الاجتماعي تشمل خطة محتوى شهرية، تصاميم إبداعية، ريلز احترافية وتقرير أداء شهري.",
+            IsRetainer: true,
+            DefaultDeliveryDays: 30,
+            IsBuiltIn: true,
+            Items:
+            [
+                new("خطة المحتوى الشهرية وكتابة النصوص", "جدولة 12 منشوراً + كتابة نصوص تسويقية مخصصة للهوية", 800m, RoleType.ProjectManager, 8),
+                new("تصميم 12 بوست + 10 ستوري", "تصاميم جرافيك متوافقة مع الهوية البصرية للمنصات", 1200m, RoleType.Designer, 14),
+                new("مونتاج 4 فيديوهات ريلز احترافية", "مونتاج ديناميكي مع مؤثرات صوتية ونصوص متحركة", 1000m, RoleType.VideoEditor, 10),
+                new("إدارة الحملات الممولة وتقرير الأداء", "متابعة الإعلانات وتقديم تقرير نتائج شهري مفصل", 600m, RoleType.ProjectManager, 6)
+            ]),
+        new ContractPackageTemplate(
+            "tpl_brand_identity",
+            "باقة بناء هوية بصرية كاملة",
+            "تصميم وهوية",
+            "تصميم الهوية البصرية الشاملة ودليل العلامة التجارية",
+            "تطوير هوية بصرية متكاملة تشمل الشعار الرئيسي والثانوي، لوحة الألوان والخطوط، القرطاسية، ودليل الاستخدام الرسمي (Brand Guidelines).",
+            IsRetainer: false,
+            DefaultDeliveryDays: 21,
+            IsBuiltIn: true,
+            Items:
+            [
+                new("تصميم الشعار (3 مقترحات أولية)", "دراسة العلامة وتقديم 3 أفكار مبتكرة مع جولتي تعديل", 1500m, RoleType.Designer, 14),
+                new("نظام الألوان والخطوط والأنماط", "تحديد لوحة الألوان الرقمية والطباعية والخطوط المعتمدة", 700m, RoleType.Designer, 6),
+                new("تطبيقات الهوية والقرطاسية والسوشيال", "بطاقات عمل، ورق رسمي، أختام، وقوالب منصات التواصل", 900m, RoleType.Designer, 8),
+                new("كتيّب دليل الهوية (Brand Book PDF)", "ملف مرجعي شامل للاستخدام المستقبلي + الملفات المصدرية", 600m, RoleType.Designer, 6)
+            ]),
+        new ContractPackageTemplate(
+            "tpl_web_store",
+            "باقة موقع / متجر إلكتروني متكامل",
+            "برمجة وتطوير",
+            "تصميم وتطوير موقع إلكتروني احترافي متجاوب",
+            "تصميم واجهات UX/UI حديثة، تطوير متجاوب سريع الأداء، ربط لوحة تحكم ونماذج تواصل وتحسين أولي لمحركات البحث (SEO).",
+            IsRetainer: false,
+            DefaultDeliveryDays: 35,
+            IsBuiltIn: true,
+            Items:
+            [
+                new("تصميم واجهات المستخدم (UI/UX)", "تصميم الصفحات الرئيسية والداخلية لسطح المكتب والجوال", 1800m, RoleType.Designer, 16),
+                new("التطوير البرمجي ولوحة التحكم", "بناء الموقع بجميع الصفحات والنماذج ولوحة إدارة المحتوى", 3500m, RoleType.Developer, 36),
+                new("الربط التقني والسرعة وSEO الأساسي", "ربط الدومين، شهادة SSL، تحسين السرعة وتجربة الأداء", 700m, RoleType.Developer, 8)
+            ]),
+        new ContractPackageTemplate(
+            "tpl_reels_production",
+            "باقة إنتاج ومونتاج ريلز احترافية",
+            "فيديو وموشن",
+            "إنتاج ومونتاج حزمة فيديوهات ريلز تسويقية",
+            "كتابة سكريبتات قصيرة جذابة ومونتاج احترافي مع تلوين ومؤثرات بصرية وصوتية مخصصة لزيادة الوصول والتحويل.",
+            IsRetainer: false,
+            DefaultDeliveryDays: 14,
+            IsBuiltIn: true,
+            Items:
+            [
+                new("كتابة 8 سكريبتات ريلز إبداعية", "أفكار خطافية (Hooks) وسيناريو قصير لكل فيديو", 600m, RoleType.ProjectManager, 6),
+                new("مونتاج 8 فيديوهات ريلز + تلوين", "مونتاج سريع الإيقاع مع ترجمة نصية ومؤثرات صوتية", 1800m, RoleType.VideoEditor, 18),
+                new("تصميم أغلفة (Covers) احترافية", "تصميم 8 أغلفة متناسقة لصفحة الانستغرام وتيك توك", 400m, RoleType.Designer, 4)
+            ])
+    ];
+
+    private static readonly JsonSerializerOptions TemplateJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    public static string SerializeContractTemplate(ContractPackageTemplate template)
+    {
+        ArgumentNullException.ThrowIfNull(template);
+        return JsonSerializer.Serialize(new
+        {
+            name = template.Name,
+            category = template.Category,
+            projectTitle = template.ProjectTitle,
+            projectScope = template.ProjectScope,
+            isRetainer = template.IsRetainer,
+            defaultDeliveryDays = Math.Clamp(template.DefaultDeliveryDays, 1, 365),
+            items = template.Items.Select(i => new
+            {
+                title = i.Title,
+                description = i.Description,
+                price = Math.Max(0m, i.Price),
+                targetRole = (int)i.TargetRole,
+                estimatedHours = Math.Max(1, i.EstimatedHours)
+            }).ToList()
+        }, TemplateJsonOptions);
+    }
+
+    public static List<ContractPackageTemplate> ParseSavedContractTemplates(IEnumerable<AgencyCustomExtension> extensions)
+    {
+        var list = new List<ContractPackageTemplate>();
+        foreach (var ext in extensions.Where(e =>
+                     e.IsEnabled &&
+                     string.Equals(e.ExtensionType, "ContractTemplate", StringComparison.OrdinalIgnoreCase) &&
+                     !string.IsNullOrWhiteSpace(e.PayloadJson)))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(ext.PayloadJson);
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) continue;
+
+                var name = root.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String
+                    ? nEl.GetString() ?? ext.DisplayTitle : ext.DisplayTitle;
+                var category = root.TryGetProperty("category", out var cEl) && cEl.ValueKind == JsonValueKind.String
+                    ? cEl.GetString() ?? "قالب محفوظ" : "قالب محفوظ";
+                var projTitle = root.TryGetProperty("projectTitle", out var ptEl) && ptEl.ValueKind == JsonValueKind.String
+                    ? ptEl.GetString() ?? name : name;
+                var scope = root.TryGetProperty("projectScope", out var scEl) && scEl.ValueKind == JsonValueKind.String
+                    ? scEl.GetString() ?? string.Empty : string.Empty;
+                var isRetainer = root.TryGetProperty("isRetainer", out var rEl) && rEl.ValueKind == JsonValueKind.True;
+                var days = root.TryGetProperty("defaultDeliveryDays", out var dEl) && dEl.TryGetInt32(out var dVal)
+                    ? Math.Clamp(dVal, 1, 365) : 30;
+
+                var items = new List<ContractTemplateItem>();
+                if (root.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var it in itemsEl.EnumerateArray())
+                    {
+                        var title = it.TryGetProperty("title", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() ?? string.Empty : string.Empty;
+                        if (string.IsNullOrWhiteSpace(title)) continue;
+                        var desc = it.TryGetProperty("description", out var deEl) && deEl.ValueKind == JsonValueKind.String ? deEl.GetString() ?? string.Empty : string.Empty;
+                        var price = it.TryGetProperty("price", out var pEl) && pEl.TryGetDecimal(out var pVal) ? Math.Max(0m, pVal) : 0m;
+                        var roleRaw = it.TryGetProperty("targetRole", out var roEl) && roEl.TryGetInt32(out var roVal) ? roVal : (int)RoleType.Designer;
+                        var role = Enum.IsDefined(typeof(RoleType), roleRaw) ? (RoleType)roleRaw : RoleType.Designer;
+                        var hrs = it.TryGetProperty("estimatedHours", out var hEl) && hEl.TryGetInt32(out var hVal) ? Math.Max(1, hVal) : 8;
+                        items.Add(new ContractTemplateItem(title, desc, price, role, hrs));
+                    }
+                }
+
+                if (items.Count > 0)
+                {
+                    list.Add(new ContractPackageTemplate(ext.Key, name, category, projTitle, scope, isRetainer, days, false, items));
+                }
+            }
+            catch { }
+        }
+        return list;
+    }
+
     public static void AdvanceRetainerBillingDate(Contract contract)
     {
         ArgumentNullException.ThrowIfNull(contract);
@@ -839,6 +1097,9 @@ public static class AgencyOperationsHelper
         EnsureColumn(conn, "Contracts", "IsRetainer", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(conn, "Contracts", "BillingDay", "INTEGER NOT NULL DEFAULT 1");
         EnsureColumn(conn, "Contracts", "NextBillingDate", "TEXT NULL");
+        EnsureColumn(conn, "Contracts", "ClientSignedName", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(conn, "Contracts", "ClientSignedAtUtc", "TEXT NULL");
+        EnsureColumn(conn, "Contracts", "ClientSignatureCode", "TEXT NOT NULL DEFAULT ''");
 
         EnsureColumn(conn, "PaymentRecords", "BankCheckId", "TEXT NULL");
 

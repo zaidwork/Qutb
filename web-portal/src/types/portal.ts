@@ -87,6 +87,9 @@ export interface ContractRow {
   is_retainer?: boolean;
   billing_day?: number;
   next_billing_date?: string | null;
+  client_signed_name?: string;
+  client_signed_at?: string | null;
+  client_signature_code?: string;
 }
 
 export interface TaskItemRow {

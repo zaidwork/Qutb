@@ -109,17 +109,19 @@ public static class ContractAndArchiveTests
                                  (biPdf.AllText.Contains("הסכם", StringComparison.Ordinal) ||
                                   biPdf.AllText.Contains("םכסה", StringComparison.Ordinal));
 
+                var arHasVivid = arPdf.AllText.Contains("Vivid Pulse", StringComparison.OrdinalIgnoreCase);
+                var arHasQutb = arPdf.AllText.Contains("Qutb Enterprise OS", StringComparison.OrdinalIgnoreCase);
                 assert(arPdf.IsValidPdf && arPdf.ImageXObjectCount >= 2 && arHasText &&
-                       arPdf.AllText.Contains("Vivid Pulse", StringComparison.OrdinalIgnoreCase) &&
-                       arPdf.AllText.Contains("Qutb Enterprise OS", StringComparison.OrdinalIgnoreCase),
+                       arHasVivid && arHasQutb,
                     "C01a Arabic contract PDF embeds both platform & app brand logos with Qutb seal and Arabic contract content",
-                    $"valid={arPdf.IsValidPdf}, imgs={arPdf.ImageXObjectCount}, arChars={CountArabic(arPdf.AllText)}");
+                    $"valid={arPdf.IsValidPdf}, imgs={arPdf.ImageXObjectCount}, arChars={CountArabic(arPdf.AllText)}, hasVivid={arHasVivid}, hasQutb={arHasQutb}");
 
+                var heHasVivid = hePdf.AllText.Contains("Vivid Pulse", StringComparison.OrdinalIgnoreCase);
+                var heHasQutb = hePdf.AllText.Contains("Qutb Enterprise OS", StringComparison.OrdinalIgnoreCase);
                 assert(hePdf.IsValidPdf && hePdf.ImageXObjectCount >= 2 && heHasText &&
-                       hePdf.AllText.Contains("Vivid Pulse", StringComparison.OrdinalIgnoreCase) &&
-                       hePdf.AllText.Contains("Qutb Enterprise OS", StringComparison.OrdinalIgnoreCase),
+                       heHasVivid && heHasQutb,
                     "C01b Hebrew contract PDF renders clean RTL Hebrew legal contract with embedded brand logos",
-                    $"valid={hePdf.IsValidPdf}, imgs={hePdf.ImageXObjectCount}, heChars={CountHebrew(hePdf.AllText)}");
+                    $"valid={hePdf.IsValidPdf}, imgs={hePdf.ImageXObjectCount}, heChars={CountHebrew(hePdf.AllText)}, hasVivid={heHasVivid}, hasQutb={heHasQutb}");
 
                 assert(biPdf.IsValidPdf && biPdf.ImageXObjectCount >= 2 && biHasBoth,
                     "C01c Bilingual AR+HE contract PDF renders side-by-side Arabic and Hebrew clauses cleanly",

@@ -558,4 +558,45 @@ describe('Agency OS Web Portal Logic', () => {
       true
     );
   });
+
+  it('generates branded zero-clipping A4 print reports and wires atomic e-sign and deliverable approval RPCs', () => {
+    const html = buildPrintableMonthlyReportHtml({
+      clientName: 'عميل اختبار',
+      monthLabel: 'ديسمبر 2026',
+      totalDeals: 5000,
+      totalPaid: 2500,
+      remainingBalance: 2500,
+      tasks: [{ title: 'تصميم شعار', statusLabel: 'مكتملة', progress_percentage: 100 }],
+      payments: [{ payment_date: '2026-12-01', amount: 2500, methodLabel: 'تحويل بنكي' }],
+      logoUrl: 'https://vivid-pulsee.netlify.app/brand/vivid-pulse-full.png',
+    });
+
+    assert.equal(html.includes('https://vivid-pulsee.netlify.app/brand/vivid-pulse-full.png'), true);
+    assert.equal(html.includes('@page { size: A4; margin: 12mm; }'), true);
+    assert.equal(html.includes('break-inside: avoid'), true);
+    assert.equal(html.includes('display: table-header-group'), true);
+
+    // Unsafe logoUrl falls back to local /brand/vivid-pulse-full.png
+    const fallbackHtml = buildPrintableMonthlyReportHtml({
+      clientName: 'عميل',
+      monthLabel: 'ديسمبر 2026',
+      totalDeals: 1000,
+      totalPaid: 0,
+      remainingBalance: 1000,
+      tasks: [],
+      payments: [],
+      logoUrl: 'javascript:alert(1)',
+    });
+    assert.equal(fallbackHtml.includes('javascript:'), false);
+    assert.equal(fallbackHtml.includes('/brand/vivid-pulse-full.png'), true);
+
+    const portalRoot = path.resolve(import.meta.dirname, '..', '..');
+    const css = fs.readFileSync(path.join(portalRoot, 'src', 'index.css'), 'utf-8');
+    const clientWs = fs.readFileSync(path.join(portalRoot, 'src', 'components', 'ClientWorkspace.tsx'), 'utf-8');
+    const publicTrack = fs.readFileSync(path.join(portalRoot, 'src', 'components', 'PublicTrackView.tsx'), 'utf-8');
+
+    assert.equal(css.includes('@media print') && css.includes('break-inside: avoid'), true);
+    assert.equal(clientWs.includes('sign_client_contract_atomic') && clientWs.includes('review_client_deliverable_atomic'), true);
+    assert.equal(publicTrack.includes('/brand/vivid-pulse-full.png') && publicTrack.includes('no-print'), true);
+  });
 });

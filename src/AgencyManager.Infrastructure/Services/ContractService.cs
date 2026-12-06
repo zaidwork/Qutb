@@ -112,6 +112,19 @@ public class ContractService
         var contractTitle = WebUtility.HtmlEncode(contract.Title);
         var terms = WebUtility.HtmlEncode(contract.TermsAndConditions);
 
+        var logoBytes = PdfReportService.GetEmbeddedPlatformLogoBytes();
+        var brandVisualHtml = logoBytes != null && logoBytes.Length > 0
+            ? $@"<img class=""brand-logo-img"" src=""data:image/png;base64,{Convert.ToBase64String(logoBytes)}"" alt=""{providerName}"" />"
+            : $@"<div class=""brand-mark"">VP</div>";
+
+        var clientSigHtml = contract.IsClientSigned
+            ? $@"<div class=""esign-verified"">
+                    <div class=""esign-badge"">✓ موقّع ومعتمد إلكترونياً</div>
+                    <div class=""esign-signer"">{WebUtility.HtmlEncode(contract.ClientSignedName)}</div>
+                    <div class=""esign-meta"">{(contract.ClientSignedAtUtc.HasValue ? contract.ClientSignedAtUtc.Value.ToLocalTime().ToString("yyyy/MM/dd HH:mm") : "")}{(string.IsNullOrWhiteSpace(contract.ClientSignatureCode) ? "" : " • " + WebUtility.HtmlEncode(contract.ClientSignatureCode))}</div>
+                </div>"
+            : $@"<div class=""sig-space""></div>";
+
         var sb = new StringBuilder();
         sb.Append($@"<!DOCTYPE html>
 <html lang=""ar"" dir=""rtl"">
@@ -119,32 +132,45 @@ public class ContractService
     <meta charset=""UTF-8"">
     <title>عقد اتفاق وتقديم خدمات - {contractNumber}</title>
     <style>
-        @page {{ size: A4; margin: 14mm; }}
+        @page {{ size: A4; margin: 12mm; }}
+        * {{ box-sizing: border-box; }}
         body {{
             font-family: 'IBM Plex Sans Arabic', -apple-system, BlinkMacSystemFont, 'Segoe UI', Tahoma, sans-serif;
             color: #0F172A;
             background: #FFFFFF;
             margin: 0;
-            padding: 18px;
+            padding: 16px;
             direction: rtl;
-            line-height: 1.6;
+            line-height: 1.58;
+            -webkit-print-color-adjust: exact;
+            print-color-adjust: exact;
         }}
         .header {{
             display: flex;
             justify-content: space-between;
             align-items: center;
-            border-bottom: 2px solid #E2E8F0;
-            padding-bottom: 16px;
-            margin-bottom: 22px;
+            border-bottom: 2px solid #2563EB;
+            padding-bottom: 14px;
+            margin-bottom: 18px;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .brand-row {{
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 14px;
+        }}
+        .brand-logo-img {{
+            max-height: 68px;
+            max-width: 155px;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+            display: block;
         }}
         .brand-mark {{
-            width: 42px;
-            height: 42px;
+            width: 44px;
+            height: 44px;
             border-radius: 12px;
             background: #2563EB;
             color: #FFFFFF;
@@ -152,18 +178,19 @@ public class ContractService
             align-items: center;
             justify-content: center;
             font-weight: 900;
-            font-size: 20px;
+            font-size: 18px;
         }}
         .logo-area h1 {{
             margin: 0;
             color: #0F172A;
-            font-size: 20px;
+            font-size: 19px;
             font-weight: 800;
         }}
         .contract-meta {{
             text-align: left;
-            font-size: 13px;
+            font-size: 12.5px;
             color: #475569;
+            line-height: 1.7;
         }}
         .contract-meta span {{
             font-weight: 700;
@@ -171,70 +198,87 @@ public class ContractService
         }}
         .title-banner {{
             background: #F8FAFC;
-            padding: 14px 18px;
-            border-radius: 14px;
+            padding: 12px 16px;
+            border-radius: 12px;
             border: 1px solid #E2E8F0;
             border-right: 4px solid #2563EB;
-            margin-bottom: 22px;
+            margin-bottom: 16px;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .title-banner h2 {{
             margin: 0;
-            font-size: 17px;
+            font-size: 16.5px;
             color: #0F172A;
         }}
         .parties-box {{
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 16px;
-            margin-bottom: 22px;
+            gap: 14px;
+            margin-bottom: 16px;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .party-card {{
             border: 1px solid #E2E8F0;
-            padding: 14px 16px;
-            border-radius: 14px;
+            padding: 12px 14px;
+            border-radius: 12px;
             background: #F8FAFC;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .party-card h3 {{
-            margin: 0 0 8px 0;
+            margin: 0 0 6px 0;
             color: #2563EB;
-            font-size: 14px;
+            font-size: 13.5px;
             border-bottom: 1px solid #E2E8F0;
-            padding-bottom: 6px;
+            padding-bottom: 5px;
         }}
         .party-card p {{
-            margin: 4px 0;
-            font-size: 13px;
+            margin: 3px 0;
+            font-size: 12.5px;
             color: #334155;
+        }}
+        h3, h4 {{
+            break-after: avoid;
+            page-break-after: avoid;
         }}
         table {{
             width: 100%;
             border-collapse: collapse;
-            margin: 16px 0;
-            border-radius: 12px;
-            overflow: hidden;
+            margin: 12px 0 14px 0;
+        }}
+        thead {{
+            display: table-header-group;
+        }}
+        tr {{
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         th, td {{
             border: 1px solid #E2E8F0;
-            padding: 10px 14px;
+            padding: 9px 12px;
             text-align: right;
-            font-size: 13.5px;
+            font-size: 13px;
         }}
         th {{
-            background-color: #F1F5F9;
-            color: #334155;
+            background-color: #1E293B;
+            color: #FFFFFF;
             font-weight: 700;
         }}
         .total-box {{
-            margin-top: 14px;
-            padding: 14px 18px;
+            margin-top: 12px;
+            padding: 12px 16px;
             background: #EFF6FF;
             border: 1px solid #BFDBFE;
-            border-radius: 14px;
+            border-radius: 12px;
             text-align: left;
-            font-size: 15px;
+            font-size: 14.5px;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .total-box .amount {{
-            font-size: 20px;
+            font-size: 19px;
             font-weight: 800;
             color: #1D4ED8;
         }}
@@ -242,35 +286,65 @@ public class ContractService
             display: inline-block;
             padding: 3px 9px;
             border-radius: 999px;
-            font-size: 11.5px;
+            font-size: 11px;
             font-weight: 700;
             background: #EFF6FF;
             color: #1D4ED8;
         }}
         .terms-section {{
-            margin-top: 22px;
-            font-size: 13px;
+            margin-top: 16px;
+            font-size: 12.5px;
             color: #475569;
-            line-height: 1.8;
+            line-height: 1.75;
             white-space: pre-line;
             border-top: 1px solid #E2E8F0;
-            padding-top: 14px;
+            padding-top: 12px;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .signature-section {{
-            margin-top: 34px;
+            margin-top: 24px;
             display: flex;
             justify-content: space-between;
+            gap: 16px;
+            break-inside: avoid;
             page-break-inside: avoid;
         }}
         .sig-box {{
-            width: 45%;
+            width: 48%;
             border: 1px dashed #94A3B8;
-            border-radius: 14px;
-            padding: 18px;
+            border-radius: 12px;
+            padding: 14px;
             text-align: center;
+            break-inside: avoid;
+            page-break-inside: avoid;
         }}
         .sig-space {{
-            height: 64px;
+            height: 56px;
+        }}
+        .esign-verified {{
+            margin: 10px 0 6px 0;
+            padding: 8px 10px;
+            background: #ECFDF5;
+            border: 1px solid #10B981;
+            border-radius: 10px;
+        }}
+        .esign-badge {{
+            color: #047857;
+            font-weight: 800;
+            font-size: 12px;
+        }}
+        .esign-signer {{
+            color: #0F172A;
+            font-weight: 800;
+            font-size: 13.5px;
+            margin-top: 2px;
+        }}
+        .esign-meta {{
+            color: #047857;
+            font-size: 11px;
+            margin-top: 2px;
+            direction: ltr;
         }}
         @media print {{
             body {{ padding: 0; }}
@@ -280,7 +354,7 @@ public class ContractService
 <body>
     <div class=""header"">
         <div class=""brand-row"">
-            <div class=""brand-mark"">A</div>
+            {brandVisualHtml}
             <div class=""logo-area"">
                 <h1>{providerName}</h1>
                 <p style=""margin: 2px 0 0 0; color: #64748B; font-size: 12px;"">{providerSlogan}</p>
@@ -370,7 +444,7 @@ public class ContractService
         </div>
         <div class=""sig-box"">
             <strong>توقيع الطرف الثاني (العميل)</strong>
-            <div class=""sig-space""></div>
+            {clientSigHtml}
             <span style=""font-size: 12px; color: #64748B;"">{clientName}</span>
         </div>
     </div>

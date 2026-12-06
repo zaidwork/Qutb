@@ -894,7 +894,13 @@ export function buildPrintableMonthlyReportHtml(input: {
   remainingBalance: number;
   tasks: Array<{ title: string; statusLabel: string; progress_percentage: number }>;
   payments: Array<{ payment_date: string; amount: number; methodLabel: string }>;
+  logoUrl?: string;
 }): string {
+  const safeLogoUrl = escapeHtml(
+    input.logoUrl && /^https?:\/\/|^\/brand\//i.test(input.logoUrl.trim())
+      ? input.logoUrl.trim()
+      : '/brand/vivid-pulse-full.png'
+  );
   const tasksHtml =
     input.tasks.length === 0
       ? '<tr><td colspan="3">لا توجد مهام مسجلة لهذه الفترة</td></tr>'
@@ -921,28 +927,89 @@ export function buildPrintableMonthlyReportHtml(input: {
   <meta charset="utf-8" />
   <title>Vivid Pulse — ${escapeHtml(input.monthLabel)} — ${escapeHtml(input.clientName)}</title>
   <style>
-    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0f172a; padding: 28px; direction: rtl; background: #fff; }
-    .head { display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #1e40af; padding-bottom:14px; margin-bottom:18px; }
-    .brand { font-size:22px; font-weight:900; color:#1e40af; }
-    .tag { font-size:12px; color:#d97706; font-weight:700; }
-    .grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-bottom:20px; }
-    .box { border:1px solid #e2e8f0; border-radius:12px; padding:12px; background:#f8fafc; }
-    .lbl { font-size:12px; color:#64748b; }
-    .val { font-size:18px; font-weight:800; margin-top:4px; }
-    h3 { margin:18px 0 8px 0; font-size:15px; color:#1e3a8a; }
-    table { width:100%; border-collapse:collapse; margin-bottom:16px; }
-    th, td { border:1px solid #e2e8f0; padding:8px 10px; text-align:right; font-size:13px; }
-    th { background:#1e293b; color:#fff; }
-    @media print { .no-print { display:none; } }
+    @page { size: A4; margin: 12mm; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Cairo', system-ui, -apple-system, 'Segoe UI', sans-serif;
+      color: #0f172a;
+      padding: 20px;
+      margin: 0;
+      direction: rtl;
+      background: #fff;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      border-bottom: 2px solid #1e40af;
+      padding-bottom: 14px;
+      margin-bottom: 18px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .brand-lockup { display: flex; align-items: center; gap: 12px; }
+    .brand-logo { max-height: 64px; max-width: 150px; width: auto; height: auto; object-fit: contain; display: block; }
+    .brand { font-size: 20px; font-weight: 900; color: #1e40af; }
+    .tag { font-size: 11.5px; color: #d97706; font-weight: 700; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 12px;
+      margin-bottom: 18px;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .box {
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      padding: 12px;
+      background: #f8fafc;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .lbl { font-size: 12px; color: #64748b; }
+    .val { font-size: 18px; font-weight: 800; margin-top: 4px; direction: ltr; display: inline-block; }
+    h3 {
+      margin: 16px 0 8px 0;
+      font-size: 14.5px;
+      color: #1e3a8a;
+      break-after: avoid;
+      page-break-after: avoid;
+    }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+    thead { display: table-header-group; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+    th, td { border: 1px solid #e2e8f0; padding: 8px 10px; text-align: right; font-size: 12.5px; }
+    th { background: #1e293b; color: #fff; }
+    .report-footer {
+      margin-top: 18px;
+      padding-top: 10px;
+      border-top: 1px solid #e2e8f0;
+      font-size: 11px;
+      color: #64748b;
+      text-align: center;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    @media print {
+      body { padding: 0; }
+      .no-print { display: none !important; }
+    }
   </style>
 </head>
 <body>
   <div class="head">
-    <div>
-      <div class="brand">Vivid Pulse</div>
-      <div class="tag">Brand. Strategy. Digital.</div>
+    <div class="brand-lockup">
+      <img class="brand-logo" src="${safeLogoUrl}" alt="Vivid Pulse" />
+      <div>
+        <div class="brand">Vivid Pulse</div>
+        <div class="tag">Brand. Strategy. Digital.</div>
+      </div>
     </div>
-    <div style="text-align:left;">
+    <div style="text-align:left; font-size:13px;">
       <strong>التقرير الشهري وكشف الحساب</strong><br />
       <span>${escapeHtml(input.clientName)} • ${escapeHtml(input.monthLabel)}</span>
     </div>
@@ -956,9 +1023,9 @@ export function buildPrintableMonthlyReportHtml(input: {
   <table><thead><tr><th>المرحلة</th><th>الحالة</th><th>الإنجاز</th></tr></thead><tbody>${tasksHtml}</tbody></table>
   <h3>الدفعات المالية المؤكدة</h3>
   <table><thead><tr><th>التاريخ</th><th>المبلغ</th><th>طريقة الدفع</th></tr></thead><tbody>${paymentsHtml}</tbody></table>
-  <div style="margin-top:20px; font-size:11px; color:#64748b; text-align:center;">صادر إلكترونياً عبر بوابة Vivid Pulse السحابية</div>
+  <div class="report-footer">صادر وموثق إلكترونياً عبر منظومة Vivid Pulse السحابية</div>
   <div class="no-print" style="margin-top:16px; text-align:center;">
-    <button onclick="window.print()" style="padding:10px 20px; background:#1e40af; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:700;">حفظ كـ PDF / طباعة</button>
+    <button onclick="window.print()" style="padding:10px 22px; background:#1e40af; color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:700;">حفظ كـ PDF / طباعة A4</button>
   </div>
 </body>
 </html>`;

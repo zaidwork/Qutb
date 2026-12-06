@@ -60,11 +60,11 @@ public class PdfReportService
 
         var vat = CalculateVatBreakdown(payment.Amount, agency.VatRatePercent);
 
-        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, fonts) =>
+        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, writer, fonts) =>
         {
             AddExecutiveHeader(doc, agency, "فاتورة ضريبية / سند قبض رسمي", invNo, DocumentLanguage.Arabic, fonts);
 
-            var metaTable = CreateRtlTable(2);
+            var metaTable = CreateRtlTable(2, keepTogether: true);
             AddKvCell(metaTable, "اسم العميل:", payment.Client?.FullName ?? "-", fonts);
             AddKvCell(metaTable, "الشركة / الجهة:", string.IsNullOrWhiteSpace(payment.Client?.CompanyName) ? "-" : payment.Client.CompanyName, fonts);
             AddKvCell(metaTable, "تاريخ الإصدار:", payment.PaymentDate.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture), fonts);
@@ -73,9 +73,9 @@ public class PdfReportService
             AddKvCell(metaTable, "المشروع المرتبط:", payment.Contract?.Title ?? "دفعة عامة", fonts);
             doc.Add(metaTable);
 
-            AddSpacer(doc, 12f);
+            AddSpacer(doc, 10f);
 
-            var itemsTable = CreateRtlTable(3, [46f, 26f, 28f]);
+            var itemsTable = CreateRtlTable(3, [46f, 26f, 28f], keepTogether: true, headerRows: 1);
             AddHeaderCell(itemsTable, "البيان", fonts);
             AddHeaderCell(itemsTable, "النسبة / التفصيل", fonts);
             AddHeaderCell(itemsTable, "المبلغ", fonts);
@@ -92,8 +92,6 @@ public class PdfReportService
             AddHeaderCell(itemsTable, "مؤكد ومقيد", fonts, NavyDark);
             AddHeaderCell(itemsTable, CurrencyHelper.FormatIls(payment.Amount, includeDecimals: true), fonts, NavyPrimary);
             doc.Add(itemsTable);
-
-            AddFooterNote(doc, agency, fonts, DocumentLanguage.Arabic);
         });
     }
 
@@ -111,7 +109,7 @@ public class PdfReportService
         var confirmedPaid = (contract.Payments ?? []).Where(p => p.IsConfirmed && p.Amount > 0m).Sum(p => p.Amount);
         var remainingEst = Math.Max(0m, contract.TotalAmount - confirmedPaid);
 
-        return RenderDocument(agency, language, (doc, fonts) =>
+        return RenderDocument(agency, language, (doc, writer, fonts) =>
         {
             var docTitle = language switch
             {
@@ -124,12 +122,13 @@ public class PdfReportService
             AddContractHeroBanner(doc, contract, language, fonts);
 
             // بطاقة الطرفين الرسمية
+            EnsureVerticalSpace(doc, writer, 130f);
             AddSectionTitle(doc, BiText(language,
                 "أولاً: أطراف التعاقد والبيانات الرسمية",
                 "א. הצדדים להסכם ופרטי התקשרות",
                 "أولاً: أطراف التعاقد  |  א. הצדדים להסכם"), fonts);
 
-            var partiesTable = CreateRtlTable(2, [50f, 50f]);
+            var partiesTable = CreateRtlTable(2, [50f, 50f], keepTogether: true);
             AddPartyCardCell(
                 partiesTable,
                 BiText(language, "الطرف الأول (مقدم الخدمة)", "צד א׳ (נותן השירות)", "الطرف الأول  |  צד א׳"),
@@ -156,10 +155,11 @@ public class PdfReportService
                 fonts);
             doc.Add(partiesTable);
 
-            AddSpacer(doc, 10f);
+            AddSpacer(doc, 7f);
 
             // شريط الملخص المالي والزمني (4 بطاقات)
-            var kpiTable = CreateRtlTable(4, [25f, 25f, 25f, 25f]);
+            EnsureVerticalSpace(doc, writer, 58f);
+            var kpiTable = CreateRtlTable(4, [25f, 25f, 25f, 25f], keepTogether: true);
             AddKpiCard(kpiTable,
                 BiText(language, "قيمة العقد الإجمالية", "תמורה כוללת (כולל מע״מ)", "قيمة العقد / תמורה"),
                 CurrencyHelper.FormatIls(contract.TotalAmount),
@@ -189,6 +189,7 @@ public class PdfReportService
             doc.Add(kpiTable);
 
             // التمهيد ونطاق العمل
+            EnsureVerticalSpace(doc, writer, 110f);
             AddSectionTitle(doc, BiText(language,
                 "ثانياً: التمهيد ونطاق المشروع",
                 "ב. מבוא והיקף הפרויקט",
@@ -208,7 +209,7 @@ public class PdfReportService
                     $"أبرم هذا العقد بتوافق الطرفين لتنفيذ مشروع «{contract.Title}» وفق المخرجات والجداول الزمنية المحددة في هذه الوثيقة، وتعتبر جميع البيانات والبنود المذكورة جزءاً لا يتجزأ من العقد.",
                     $"הסכם זה נערך ונחתם בהסכמת שני הצדדים לביצוע פרויקט «{contract.Title}» בהתאם לתוצרים, לוחות הזמנים והתנאים המפורטים במסמך זה.",
                     fonts);
-                AddSpacer(doc, 6f);
+                AddSpacer(doc, 5f);
                 AddHighlightedScopeBox(doc, "تفاصيل ونطاق العمل (Project Scope / היקף העבודה):", scopeText, fonts);
             }
             else if (language == DocumentLanguage.Hebrew)
@@ -226,12 +227,13 @@ public class PdfReportService
 
             // جدول البنود والمخرجات
             var items = contract.Items?.ToList() ?? [];
+            EnsureVerticalSpace(doc, writer, 105f);
             AddSectionTitle(doc, BiText(language,
                 $"ثالثاً: جدول البنود والمخرجات والتكلفة ({items.Count})",
                 $"ג. פירוט תוצרים, שירותים ותמחור ({items.Count})",
                 $"ثالثاً: جدول البنود والمخرجات  |  ג. פירוט תוצרים ותמחור ({items.Count})"), fonts);
 
-            var itemsTable = CreateRtlTable(5, [8f, 40f, 22f, 12f, 18f]);
+            var itemsTable = CreateRtlTable(5, [8f, 40f, 22f, 12f, 18f], keepTogether: false, headerRows: 1);
             AddHeaderCell(itemsTable, "#", fonts, NavyDark);
             AddHeaderCell(itemsTable, BiText(language, "البند / المخرج", "תיאור השירות / תוצר", "البند / תיאור השירות"), fonts, NavyDark);
             AddHeaderCell(itemsTable, BiText(language, "التخصص", "תחום מקצועי", "التخصص / תחום"), fonts, NavyDark);
@@ -271,8 +273,9 @@ public class PdfReportService
             doc.Add(itemsTable);
 
             // ملخص الضريبة والإجمالي
-            AddSpacer(doc, 8f);
-            var finSum = CreateRtlTable(2, [65f, 35f]);
+            AddSpacer(doc, 7f);
+            EnsureVerticalSpace(doc, writer, 95f);
+            var finSum = CreateRtlTable(2, [65f, 35f], keepTogether: true);
             AddKvCell(finSum,
                 BiText(language, "الصافي قبل ضريبة القيمة المضافة:", "סכום נטו לפני מע״מ:", "الصافي قبل الضريبة / לפני מע״מ:"),
                 CurrencyHelper.FormatIls(vat.NetAmount, includeDecimals: true),
@@ -297,17 +300,17 @@ public class PdfReportService
             doc.Add(finSum);
 
             // البنود القانونية القياسية
+            EnsureVerticalSpace(doc, writer, 145f);
             AddSectionTitle(doc, BiText(language,
                 "رابعاً: الشروط والأحكام القانونية والتنفيذية",
                 "ד. תנאים משפטיים וביצועיים מחייבים",
                 "رابعاً: الشروط والأحكام القانونية  |  ד. תנאים משפטיים מחייבים"), fonts);
 
-            RenderContractLegalArticles(doc, contract, language, fonts);
+            RenderContractLegalArticles(doc, writer, contract, language, fonts);
 
-            // قسم التواقيع والأختام الرسمية
+            // قسم التواقيع والأختام الرسمية (لا ينقسم أبداً بين صفحتين)
+            EnsureVerticalSpace(doc, writer, 140f);
             AddContractSignaturesSection(doc, agency, agencyName, programName, contract, language, fonts);
-
-            AddFooterNote(doc, agency, fonts, language);
         });
     }
 
@@ -316,7 +319,7 @@ public class PdfReportService
         ArgumentNullException.ThrowIfNull(client);
         agency ??= new AgencyDocumentInfo();
 
-        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, fonts) =>
+        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, writer, fonts) =>
         {
             AddExecutiveHeader(doc, agency, "كشف حساب مالي للعميل", $"STMT-{DateTime.Now:yyyyMMdd}", DocumentLanguage.Arabic, fonts);
 
@@ -324,7 +327,7 @@ public class PdfReportService
             var ledger = FinancialLedgerService.Compute([client], clientContracts, client.Payments ?? []);
             var clientSum = ledger.GetClient(client.Id);
 
-            var summaryTable = CreateRtlTable(2);
+            var summaryTable = CreateRtlTable(2, keepTogether: true);
             AddKvCell(summaryTable, "العميل:", client.FullName, fonts);
             AddKvCell(summaryTable, "الشركة:", string.IsNullOrWhiteSpace(client.CompanyName) ? "-" : client.CompanyName, fonts);
             AddKvCell(summaryTable, "إجمالي العقود السارية:", CurrencyHelper.FormatIls(clientSum.TotalAgreedDeals), fonts);
@@ -334,8 +337,9 @@ public class PdfReportService
             AddKvCell(summaryTable, "رقم الهاتف:", client.Phone, fonts);
             doc.Add(summaryTable);
 
+            EnsureVerticalSpace(doc, writer, 95f);
             AddSectionTitle(doc, $"العقود المرتبطة ({clientContracts.Count})", fonts);
-            var cTable = CreateRtlTable(4, [40f, 20f, 20f, 20f]);
+            var cTable = CreateRtlTable(4, [40f, 20f, 20f, 20f], headerRows: 1);
             AddHeaderCell(cTable, "المشروع", fonts);
             AddHeaderCell(cTable, "الإجمالي", fonts);
             AddHeaderCell(cTable, "المدفوع", fonts);
@@ -361,8 +365,9 @@ public class PdfReportService
             doc.Add(cTable);
 
             var confirmedPays = (client.Payments ?? []).Where(p => p.IsConfirmed).OrderByDescending(x => x.PaymentDate).ToList();
+            EnsureVerticalSpace(doc, writer, 95f);
             AddSectionTitle(doc, $"الدفعات المستلمة المؤكدة ({confirmedPays.Count})", fonts);
-            var pTable = CreateRtlTable(4, [20f, 25f, 25f, 30f]);
+            var pTable = CreateRtlTable(4, [20f, 25f, 25f, 30f], headerRows: 1);
             AddHeaderCell(pTable, "التاريخ", fonts);
             AddHeaderCell(pTable, "المبلغ", fonts);
             AddHeaderCell(pTable, "الطريقة", fonts);
@@ -384,8 +389,6 @@ public class PdfReportService
                 AddBodyCell(pTable, "-", fonts);
             }
             doc.Add(pTable);
-
-            AddFooterNote(doc, agency, fonts, DocumentLanguage.Arabic);
         });
     }
 
@@ -410,11 +413,11 @@ public class PdfReportService
             client.Payments ?? []).GetClient(client.Id);
         var periodLabel = $"{year:0000}/{month:00}";
 
-        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, fonts) =>
+        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, writer, fonts) =>
         {
             AddExecutiveHeader(doc, agency, $"التقرير الشهري التنفيذي للعميل ({periodLabel})", $"DIGEST-{year:0000}{month:00}", DocumentLanguage.Arabic, fonts);
 
-            var summaryTable = CreateRtlTable(2);
+            var summaryTable = CreateRtlTable(2, keepTogether: true);
             AddKvCell(summaryTable, "العميل:", client.FullName, fonts);
             AddKvCell(summaryTable, "الشركة:", string.IsNullOrWhiteSpace(client.CompanyName) ? "-" : client.CompanyName, fonts);
             AddKvCell(summaryTable, "فترة التقرير:", periodLabel, fonts);
@@ -427,8 +430,9 @@ public class PdfReportService
                 fonts);
             doc.Add(summaryTable);
 
+            EnsureVerticalSpace(doc, writer, 95f);
             AddSectionTitle(doc, $"المخرجات والإنجازات خلال الشهر ({taskList.Count})", fonts);
-            var tTable = CreateRtlTable(3, [50f, 25f, 25f]);
+            var tTable = CreateRtlTable(3, [50f, 25f, 25f], headerRows: 1);
             AddHeaderCell(tTable, "المهمة / المخرج", fonts);
             AddHeaderCell(tTable, "الحالة والإنجاز", fonts);
             AddHeaderCell(tTable, "الساعات / الملاحظات", fonts);
@@ -448,8 +452,9 @@ public class PdfReportService
             }
             doc.Add(tTable);
 
+            EnsureVerticalSpace(doc, writer, 95f);
             AddSectionTitle(doc, $"الدفعات المستلمة خلال {periodLabel} ({payList.Count})", fonts);
-            var pTable = CreateRtlTable(3, [25f, 35f, 40f]);
+            var pTable = CreateRtlTable(3, [25f, 35f, 40f], headerRows: 1);
             AddHeaderCell(pTable, "التاريخ", fonts);
             AddHeaderCell(pTable, "المبلغ", fonts);
             AddHeaderCell(pTable, "البيان / الطريقة", fonts);
@@ -468,8 +473,6 @@ public class PdfReportService
                 AddBodyCell(pTable, "-", fonts);
             }
             doc.Add(pTable);
-
-            AddFooterNote(doc, agency, fonts, DocumentLanguage.Arabic);
         });
     }
 
@@ -487,21 +490,22 @@ public class PdfReportService
         var vat = CalculateVatBreakdown(total, agency.VatRatePercent);
         var quoteNo = $"QTE-{DateTime.Now:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..4].ToUpperInvariant()}";
 
-        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, fonts) =>
+        return RenderDocument(agency, DocumentLanguage.Arabic, (doc, writer, fonts) =>
         {
             AddExecutiveHeader(doc, agency, "عرض سعر احترافي ومقترح مشروع", quoteNo, DocumentLanguage.Arabic, fonts);
 
-            var meta = CreateRtlTable(2);
+            var meta = CreateRtlTable(2, keepTogether: true);
             AddKvCell(meta, "العميل / الجهة:", string.IsNullOrWhiteSpace(clientOrCompanyName) ? "عميل محتمل" : clientOrCompanyName, fonts);
             AddKvCell(meta, "عنوان المشروع:", string.IsNullOrWhiteSpace(projectTitle) ? "باقة خدمات رقمية" : projectTitle, fonts);
             AddKvCell(meta, "تاريخ الإصدار:", DateTime.Now.ToString("yyyy/MM/dd", CultureInfo.InvariantCulture), fonts);
             AddKvCell(meta, "صلاحية العرض:", $"{Math.Max(1, validityDays)} يوماً من تاريخه", fonts);
             doc.Add(meta);
 
-            AddSpacer(doc, 12f);
+            AddSpacer(doc, 8f);
+            EnsureVerticalSpace(doc, writer, 95f);
             AddSectionTitle(doc, "بنود العرض والتكلفة التفصيلية:", fonts);
 
-            var t = CreateRtlTable(3, [15f, 55f, 30f]);
+            var t = CreateRtlTable(3, [15f, 55f, 30f], headerRows: 1);
             AddHeaderCell(t, "#", fonts);
             AddHeaderCell(t, "البند / الخدمة المقترحة", fonts);
             AddHeaderCell(t, "التكلفة", fonts);
@@ -522,8 +526,9 @@ public class PdfReportService
             }
             doc.Add(t);
 
-            AddSpacer(doc, 10f);
-            var sumTable = CreateRtlTable(2, [65f, 35f]);
+            AddSpacer(doc, 7f);
+            EnsureVerticalSpace(doc, writer, 85f);
+            var sumTable = CreateRtlTable(2, [65f, 35f], keepTogether: true);
             AddKvCell(sumTable, "الصافي قبل الضريبة:", CurrencyHelper.FormatIls(vat.NetAmount, includeDecimals: true), fonts);
             AddKvCell(sumTable, $"ضريبة القيمة المضافة ({agency.VatRatePercent:0.##}%):", CurrencyHelper.FormatIls(vat.VatAmount, includeDecimals: true), fonts);
             AddHeaderCell(sumTable, "الإجمالي النهائي للعرض:", fonts, NavyDark);
@@ -532,11 +537,10 @@ public class PdfReportService
 
             if (!string.IsNullOrWhiteSpace(notes))
             {
+                EnsureVerticalSpace(doc, writer, 80f);
                 AddSectionTitle(doc, "نطاق العمل والملاحظات:", fonts);
-                AddRtlParagraphBlock(doc, new Paragraph(notes.Trim(), fonts.Body));
+                AddHighlightedScopeBox(doc, "تفاصيل إضافية:", notes.Trim(), fonts);
             }
-
-            AddFooterNote(doc, agency, fonts, DocumentLanguage.Arabic);
         });
     }
 
@@ -554,20 +558,29 @@ public class PdfReportService
     private static byte[] RenderDocument(
         AgencyDocumentInfo agency,
         DocumentLanguage language,
-        Action<Document, PdfFonts> buildContent)
+        Action<Document, PdfWriter, PdfFonts> buildContent)
     {
         var fonts = CreateDocumentFonts();
         using var ms = new MemoryStream();
-        using var doc = new Document(PageSize.A4, 34f, 34f, 30f, 52f);
+        using var doc = new Document(PageSize.A4, 32f, 32f, 24f, 54f);
         using var writer = PdfWriter.GetInstance(doc, ms);
 
         var appLogo = ResolveAppLogoBytes(agency);
         writer.PageEvent = new BrandDocumentPageEvent(agency, fonts, appLogo, language);
 
         doc.Open();
-        buildContent(doc, fonts);
+        buildContent(doc, writer, fonts);
         doc.Close();
         return ms.ToArray();
+    }
+
+    private static void EnsureVerticalSpace(Document doc, PdfWriter writer, float requiredPoints)
+    {
+        var available = writer.GetVerticalPosition(true) - doc.BottomMargin;
+        if (available < requiredPoints)
+        {
+            doc.NewPage();
+        }
     }
 
     private sealed class BrandDocumentPageEvent : PdfPageEventHelper
@@ -616,18 +629,18 @@ public class PdfReportService
                 var wmImg = CreateSafeImage(_appMarkBytes);
                 if (wmImg != null)
                 {
-                    wmImg.ScaleToFit(210f, 210f);
+                    wmImg.ScaleToFit(220f, 220f);
                     wmImg.SetAbsolutePosition(
                         (pageWidth - wmImg.ScaledWidth) / 2f,
                         (pageHeight - wmImg.ScaledHeight) / 2f);
                     cbUnder.SaveState();
-                    cbUnder.SetGState(new PdfGState { FillOpacity = 0.045f, StrokeOpacity = 0.045f });
+                    cbUnder.SetGState(new PdfGState { FillOpacity = 0.055f, StrokeOpacity = 0.055f });
                     cbUnder.AddImage(wmImg);
                     cbUnder.RestoreState();
                 }
             }
 
-            // تذييل كل صفحة مع شعار البرنامج ورقم الصفحة
+            // تذييل كل صفحة مع شعار البرنامج ورقم الصفحة الموحّد على نفس السطر
             var agencyName = string.IsNullOrWhiteSpace(_agency.AgencyName) ? "Vivid Pulse" : _agency.AgencyName;
             var programName = string.IsNullOrWhiteSpace(_agency.ProgramName) ? "Qutb Enterprise OS" : _agency.ProgramName;
 
@@ -636,22 +649,23 @@ public class PdfReportService
                 TotalWidth = pageWidth - document.LeftMargin - document.RightMargin,
                 RunDirection = PdfWriter.RUN_DIRECTION_RTL
             };
-            footerTbl.SetWidths([36f, 44f, 20f]);
+            // SetWidths is visual left-to-right while RTL cells are added right-to-left (Cell 0 -> rightmost 46%)
+            footerTbl.SetWidths([18f, 36f, 46f]);
 
             var rightFooter = new PdfPCell
             {
                 Border = Rectangle.TOP_BORDER,
                 BorderColorTop = GoldAccent,
-                BorderWidthTop = 1.2f,
+                BorderWidthTop = 1.4f,
                 PaddingTop = 6f,
                 RunDirection = PdfWriter.RUN_DIRECTION_RTL,
                 VerticalAlignment = Element.ALIGN_MIDDLE
             };
-            var innerMarkTbl = CreateRtlTable(2, [14f, 86f]);
+            var innerMarkTbl = CreateRtlTable(2, [12f, 88f]);
             var markImg = _appMarkBytes != null ? CreateSafeImage(_appMarkBytes) : null;
             if (markImg != null)
             {
-                markImg.ScaleToFit(14f, 14f);
+                markImg.ScaleToFit(15f, 15f);
                 innerMarkTbl.AddCell(new PdfPCell(markImg)
                 {
                     Border = Rectangle.NO_BORDER,
@@ -666,13 +680,14 @@ public class PdfReportService
             innerMarkTbl.AddCell(new PdfPCell(new Phrase($"{agencyName} • {programName}", _fonts.SmallMuted))
             {
                 Border = Rectangle.NO_BORDER,
-                RunDirection = PdfWriter.RUN_DIRECTION_RTL,
+                RunDirection = PdfWriter.RUN_DIRECTION_LTR,
+                HorizontalAlignment = Element.ALIGN_RIGHT,
                 VerticalAlignment = Element.ALIGN_MIDDLE
             });
             rightFooter.AddElement(innerMarkTbl);
 
             var centerText = string.IsNullOrWhiteSpace(_agency.AgencyPhone)
-                ? agencyName
+                ? $"{agencyName} — مستند إلكتروني رسمي"
                 : $"{_agency.AgencyPhone}  •  {_agency.AgencyAddress}";
             var centerFooter = new PdfPCell(new Phrase(centerText, _fonts.SmallMuted))
             {
@@ -691,12 +706,13 @@ public class PdfReportService
                 DocumentLanguage.BilingualArHe => "صفحة / עמ׳",
                 _ => "صفحة"
             };
-            var leftFooter = new PdfPCell(new Phrase($"{pageLabel} {writer.PageNumber}", _fonts.SmallMuted))
+            var leftFooter = new PdfPCell(new Phrase($"{pageLabel} {writer.PageNumber} /    ", _fonts.SmallMuted))
             {
                 Border = Rectangle.TOP_BORDER,
                 BorderColorTop = BorderLight,
                 BorderWidthTop = 0.8f,
                 PaddingTop = 7f,
+                PaddingLeft = 18f,
                 HorizontalAlignment = Element.ALIGN_LEFT,
                 VerticalAlignment = Element.ALIGN_MIDDLE,
                 RunDirection = PdfWriter.RUN_DIRECTION_RTL
@@ -705,11 +721,12 @@ public class PdfReportService
             footerTbl.AddCell(rightFooter);
             footerTbl.AddCell(centerFooter);
             footerTbl.AddCell(leftFooter);
-            footerTbl.WriteSelectedRows(0, -1, document.LeftMargin, document.BottomMargin - 8f, cb);
+            var footerTopY = document.BottomMargin - 10f;
+            footerTbl.WriteSelectedRows(0, -1, document.LeftMargin, footerTopY, cb);
 
             if (_totalTpl != null)
             {
-                cb.AddTemplate(_totalTpl, 1f, 0f, 0f, 1f, document.LeftMargin + 2f, document.BottomMargin - 30f);
+                cb.AddTemplate(_totalTpl, 1f, 0f, 0f, 1f, document.LeftMargin + 2f, footerTopY - 19f);
             }
         }
 
@@ -719,7 +736,7 @@ public class PdfReportService
             ColumnText.ShowTextAligned(
                 _totalTpl,
                 Element.ALIGN_LEFT,
-                new Phrase($"({Math.Max(1, _pageCount)})", _fonts.SmallMuted),
+                new Phrase($"{Math.Max(1, _pageCount)}", _fonts.SmallMuted),
                 0f,
                 2f,
                 0f);
@@ -821,16 +838,25 @@ public class PdfReportService
         }
     }
 
-    private static PdfPTable CreateRtlTable(int columns, float[]? widths = null)
+    public static byte[]? GetEmbeddedPlatformLogoBytes() => EmbeddedPlatformLogo.Value;
+    public static byte[]? GetEmbeddedAppLogoBytes() => EmbeddedAppLogo.Value;
+
+    private static PdfPTable CreateRtlTable(int columns, float[]? widths = null, bool keepTogether = false, int headerRows = 0)
     {
         var table = new PdfPTable(columns)
         {
             WidthPercentage = 100f,
-            RunDirection = PdfWriter.RUN_DIRECTION_RTL
+            RunDirection = PdfWriter.RUN_DIRECTION_RTL,
+            SplitRows = false,
+            SplitLate = true,
+            KeepTogether = keepTogether,
+            HeaderRows = headerRows
         };
         if (widths != null && widths.Length == columns)
         {
-            table.SetWidths(widths);
+            // iTextSharp SetWidths maps left-to-right while RUN_DIRECTION_RTL places Cell 0 in the rightmost column.
+            // Reversing aligns widths[i] directly with the i-th added RTL cell (no more inverted skinny columns!).
+            table.SetWidths(widths.Reverse().ToArray());
         }
         return table;
     }
@@ -847,57 +873,63 @@ public class PdfReportService
         var slogan = string.IsNullOrWhiteSpace(agency.AgencySlogan) ? "Brand. Strategy. Digital." : agency.AgencySlogan;
         var programName = string.IsNullOrWhiteSpace(agency.ProgramName) ? "Qutb Enterprise OS" : agency.ProgramName;
 
-        var headTable = CreateRtlTable(2, [60f, 40f]);
+        var headTable = CreateRtlTable(2, [58f, 42f], keepTogether: true);
 
-        // الخلية اليمنى: شعار المنصة المعتمد + بيانات الوكالة
+        // الخلية اليمنى: شعار Vivid Pulse الرسمي بحجم واضح وعالي الدقة + بيانات التواصل الرسمية
         var rightCell = new PdfPCell
         {
             Border = Rectangle.BOTTOM_BORDER,
-            BorderColorBottom = BorderLight,
-            BorderWidthBottom = 1.2f,
+            BorderColorBottom = GoldAccent,
+            BorderWidthBottom = 2f,
             BackgroundColor = BaseColor.WHITE,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL,
-            PaddingTop = 4f,
-            PaddingBottom = 10f,
-            PaddingLeft = 8f,
+            VerticalAlignment = Element.ALIGN_MIDDLE,
+            PaddingTop = 2f,
+            PaddingBottom = 8f,
+            PaddingLeft = 10f,
             PaddingRight = 4f
         };
 
         var platformImg = CreateSafeImage(ResolvePlatformLogoBytes(agency));
         if (platformImg != null)
         {
-            platformImg.ScaleToFit(145f, 46f);
+            platformImg.ScaleToFit(135f, 66f);
+            platformImg.Alignment = Element.ALIGN_RIGHT;
             rightCell.AddElement(platformImg);
-            rightCell.AddElement(new Paragraph(" ", new Font(fonts.SmallMuted.BaseFont, 3f)));
+            rightCell.AddElement(new Paragraph($"{agencyName}  —  {slogan}", fonts.BodyBold) { SpacingBefore = 3f });
+        }
+        else
+        {
+            rightCell.AddElement(new Paragraph($"{agencyName}  —  {slogan}", fonts.Title));
         }
 
-        rightCell.AddElement(new Paragraph($"{agencyName}  —  {slogan}", fonts.Title));
         if (!string.IsNullOrWhiteSpace(agency.AgencyTaxNumber) || !string.IsNullOrWhiteSpace(agency.AgencyPhone))
         {
             var taxLbl = language == DocumentLanguage.Hebrew ? "ח.פ / ע.מ:" : "الرقم الضريبي:";
             var phoneLbl = language == DocumentLanguage.Hebrew ? "טלפון:" : "هاتف:";
             rightCell.AddElement(new Paragraph(
                 $"{taxLbl} {agency.AgencyTaxNumber}  •  {phoneLbl} {agency.AgencyPhone}",
-                fonts.SmallMuted));
+                fonts.SmallMuted) { SpacingBefore = 2f });
         }
         if (!string.IsNullOrWhiteSpace(agency.AgencyAddress))
         {
             rightCell.AddElement(new Paragraph(agency.AgencyAddress, fonts.SmallMuted));
         }
 
-        // الخلية اليسرى: بطاقة التوثيق + شعار البرنامج المعتمد
+        // الخلية اليسرى: بطاقة التوثيق الرسمية مع شعار العلامة الواضح
         var leftCell = new PdfPCell
         {
             Border = Rectangle.BOX,
             BorderColor = BorderLight,
             BorderColorTop = GoldAccent,
-            BorderWidthTop = 2.6f,
+            BorderWidthTop = 2.8f,
             BackgroundColor = SurfaceSoft,
             Padding = 9f,
+            VerticalAlignment = Element.ALIGN_MIDDLE,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
         };
 
-        var badgeHead = CreateRtlTable(2, [20f, 80f]);
+        var badgeHead = CreateRtlTable(2, [18f, 82f]);
         var appImg = CreateSafeImage(ResolveAppLogoBytes(agency));
         if (appImg != null)
         {
@@ -913,10 +945,11 @@ public class PdfReportService
         {
             badgeHead.AddCell(new PdfPCell(new Phrase("VP", fonts.AccentBold)) { Border = Rectangle.NO_BORDER });
         }
-        badgeHead.AddCell(new PdfPCell(new Phrase(programName, fonts.BodyBold))
+        badgeHead.AddCell(new PdfPCell(new Phrase(programName, new Font(fonts.BodyBold.BaseFont, 8.8f, fonts.BodyBold.Style, SlateInk)))
         {
             Border = Rectangle.NO_BORDER,
-            RunDirection = PdfWriter.RUN_DIRECTION_RTL,
+            RunDirection = PdfWriter.RUN_DIRECTION_LTR,
+            HorizontalAlignment = Element.ALIGN_RIGHT,
             VerticalAlignment = Element.ALIGN_MIDDLE
         });
         leftCell.AddElement(badgeHead);
@@ -938,7 +971,7 @@ public class PdfReportService
         headTable.AddCell(rightCell);
         headTable.AddCell(leftCell);
         doc.Add(headTable);
-        AddSpacer(doc, 8f);
+        AddSpacer(doc, 7f);
     }
 
     private static void AddContractHeroBanner(Document doc, Contract contract, DocumentLanguage language, PdfFonts fonts)
@@ -1043,7 +1076,7 @@ public class PdfReportService
 
     private static void AddBilingualClauseRow(Document doc, string arabicText, string hebrewText, PdfFonts fonts)
     {
-        var tbl = CreateRtlTable(2, [50f, 50f]);
+        var tbl = CreateRtlTable(2, [50f, 50f], keepTogether: true);
         tbl.AddCell(new PdfPCell(new Phrase(arabicText, fonts.Body))
         {
             Border = Rectangle.BOX,
@@ -1065,7 +1098,7 @@ public class PdfReportService
 
     private static void AddHighlightedScopeBox(Document doc, string heading, string content, PdfFonts fonts)
     {
-        var tbl = CreateRtlTable(1);
+        var tbl = CreateRtlTable(1, keepTogether: true);
         var cell = new PdfPCell
         {
             BackgroundColor = GoldSoft,
@@ -1082,7 +1115,7 @@ public class PdfReportService
         doc.Add(tbl);
     }
 
-    private static void RenderContractLegalArticles(Document doc, Contract contract, DocumentLanguage language, PdfFonts fonts)
+    private static void RenderContractLegalArticles(Document doc, PdfWriter writer, Contract contract, DocumentLanguage language, PdfFonts fonts)
     {
         var specialTerms = contract.TermsAndConditions?.Trim();
 
@@ -1110,29 +1143,31 @@ public class PdfReportService
         {
             foreach (var (ar, he) in articles)
             {
+                EnsureVerticalSpace(doc, writer, 58f);
                 AddBilingualClauseRow(doc, ar, he, fonts);
             }
             if (!string.IsNullOrWhiteSpace(specialTerms))
             {
-                AddSpacer(doc, 6f);
+                AddSpacer(doc, 5f);
+                EnsureVerticalSpace(doc, writer, 65f);
                 AddHighlightedScopeBox(doc, "5. شروط وأحكام خاصة / תנאים מיוחדים:", specialTerms, fonts);
             }
         }
         else
         {
-            var box = CreateRtlTable(1);
+            var box = CreateRtlTable(1, keepTogether: true);
             var cell = new PdfPCell
             {
                 Border = Rectangle.BOX,
                 BorderColor = BorderLight,
                 BackgroundColor = BaseColor.WHITE,
-                Padding = 10f,
+                Padding = 9f,
                 RunDirection = PdfWriter.RUN_DIRECTION_RTL
             };
             foreach (var (ar, he) in articles)
             {
                 var line = language == DocumentLanguage.Hebrew ? he : ar;
-                cell.AddElement(new Paragraph(line, fonts.Body) { SpacingAfter = 5f });
+                cell.AddElement(new Paragraph(line, fonts.Body) { SpacingAfter = 4f });
             }
             if (!string.IsNullOrWhiteSpace(specialTerms))
             {
@@ -1153,9 +1188,8 @@ public class PdfReportService
         DocumentLanguage language,
         PdfFonts fonts)
     {
-        AddSpacer(doc, 12f);
-        var sigTable = CreateRtlTable(2, [50f, 50f]);
-        sigTable.KeepTogether = true;
+        AddSpacer(doc, 9f);
+        var sigTable = CreateRtlTable(2, [50f, 50f], keepTogether: true);
 
         var clientName = string.IsNullOrWhiteSpace(contract.Client?.FullName)
             ? BiText(language, "العميل المعتمد", "הלקוח המורשה", "العميل / הלקוח")
@@ -1167,7 +1201,7 @@ public class PdfReportService
             Border = Rectangle.BOX,
             BorderColor = BorderLight,
             BorderColorTop = NavyPrimary,
-            BorderWidthTop = 2.4f,
+            BorderWidthTop = 2.6f,
             BackgroundColor = SurfaceSoft,
             Padding = 10f,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
@@ -1177,11 +1211,11 @@ public class PdfReportService
             fonts.AccentBold));
         p1Cell.AddElement(new Paragraph(agencyName, fonts.BodyBold) { SpacingBefore = 4f });
 
-        var sealRow = CreateRtlTable(2, [22f, 78f]);
+        var sealRow = CreateRtlTable(2, [24f, 76f]);
         var appImg = CreateSafeImage(ResolveAppLogoBytes(agency));
         if (appImg != null)
         {
-            appImg.ScaleToFit(24f, 24f);
+            appImg.ScaleToFit(28f, 28f);
             sealRow.AddCell(new PdfPCell(appImg) { Border = Rectangle.NO_BORDER, PaddingTop = 4f });
         }
         else
@@ -1196,30 +1230,43 @@ public class PdfReportService
         });
         p1Cell.AddElement(sealRow);
 
-        // مربع توقيع الطرف الثاني
+        // مربع توقيع الطرف الثاني (يعرض الختم الإلكتروني الموثق تلقائياً إذا وقّع العميل من البوابة)
         var p2Cell = new PdfPCell
         {
             Border = Rectangle.BOX,
-            BorderColor = BorderLight,
-            BorderColorTop = GoldDark,
-            BorderWidthTop = 2.4f,
-            BackgroundColor = SurfaceSoft,
+            BorderColor = contract.IsClientSigned ? EmeraldInk : BorderLight,
+            BorderColorTop = contract.IsClientSigned ? EmeraldInk : GoldDark,
+            BorderWidthTop = 2.6f,
+            BackgroundColor = contract.IsClientSigned ? new BaseColor(236, 253, 245) : SurfaceSoft,
             Padding = 10f,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
         };
         p2Cell.AddElement(new Paragraph(
             BiText(language, "توقيع وختم الطرف الثاني (العميل)", "חתימה וחותמת צד ב׳ (הלקוח)", "توقيع الطرف الثاني  |  חתימת צד ב׳"),
-            new Font(fonts.AccentBold.BaseFont, 11f, fonts.AccentBold.Style, GoldDark)));
+            new Font(fonts.AccentBold.BaseFont, 11f, fonts.AccentBold.Style, contract.IsClientSigned ? EmeraldInk : GoldDark)));
         p2Cell.AddElement(new Paragraph(clientName, fonts.BodyBold) { SpacingBefore = 4f });
-        p2Cell.AddElement(new Paragraph(
-            BiText(language,
-                "الاسم والصفة: ___________________\nرقم الهوية / الشركة: ______________\nالتوقيع والتاريخ: ____ / ____ / 202_",
-                "שם החותם ותפקיד: _______________\nת.ז / ח.פ: ______________________\nחתימה ותאריך: ____ / ____ / 202_",
-                "الاسم / שם: ___________________\nالهوية / ח.פ: __________________\nالتوقيع / חתימה: ____ / ____ / 202_"),
-            fonts.SmallMuted)
+
+        if (contract.IsClientSigned)
         {
-            SpacingBefore = 6f
-        });
+            var signedLocal = contract.ClientSignedAtUtc!.Value.ToLocalTime().ToString("yyyy/MM/dd HH:mm", CultureInfo.InvariantCulture);
+            var sigProof = BiText(language,
+                $"✓ تم التوقيع والاعتماد إلكترونياً عبر بوابة العميل\nالموقّع: {contract.ClientSignedName}\nالتاريخ والوقت: {signedLocal}\nرمز التوثيق: {contract.ClientSignatureCode}",
+                $"✓ נחתם ואושר דיגיטלית בפורטל הלקוח\nהחותם: {contract.ClientSignedName}\nתאריך ושעה: {signedLocal}\nקוד אימות: {contract.ClientSignatureCode}",
+                $"✓ موقّع إلكترونياً / חתום דיגיטלית\nالموقّع / החותם: {contract.ClientSignedName}\nالتاريخ / תאריך: {signedLocal}\nكود التوثيق: {contract.ClientSignatureCode}");
+            p2Cell.AddElement(new Paragraph(sigProof, new Font(fonts.BodyBold.BaseFont, 8.8f, fonts.BodyBold.Style, EmeraldInk)) { SpacingBefore = 5f });
+        }
+        else
+        {
+            p2Cell.AddElement(new Paragraph(
+                BiText(language,
+                    "الاسم والصفة: ___________________\nرقم الهوية / الشركة: ______________\nالتوقيع والتاريخ: ____ / ____ / 202_",
+                    "שם החותם ותפקיד: _______________\nת.ז / ח.פ: ______________________\nחתימה ותאריך: ____ / ____ / 202_",
+                    "الاسم / שם: ___________________\nالهوية / ח.פ: __________________\nالتوقيع / חתימה: ____ / ____ / 202_"),
+                fonts.SmallMuted)
+            {
+                SpacingBefore = 6f
+            });
+        }
 
         sigTable.AddCell(p1Cell);
         sigTable.AddCell(p2Cell);
@@ -1235,30 +1282,30 @@ public class PdfReportService
 
     private static void AddSectionTitle(Document doc, string title, PdfFonts fonts)
     {
-        AddSpacer(doc, 10f);
-        var tbl = CreateRtlTable(1);
+        AddSpacer(doc, 7f);
+        var tbl = CreateRtlTable(1, keepTogether: true);
         var cell = new PdfPCell(new Phrase(title, fonts.AccentBold))
         {
             Border = Rectangle.BOTTOM_BORDER,
             BorderColor = NavyPrimary,
             BorderWidthBottom = 1.6f,
-            PaddingBottom = 5f,
+            PaddingBottom = 4f,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
         };
         tbl.AddCell(cell);
         doc.Add(tbl);
-        AddSpacer(doc, 5f);
+        AddSpacer(doc, 4f);
     }
 
     private static void AddRtlParagraphBlock(Document doc, Paragraph p)
     {
-        var tbl = CreateRtlTable(1);
+        var tbl = CreateRtlTable(1, keepTogether: true);
         var cell = new PdfPCell(p)
         {
             Border = Rectangle.NO_BORDER,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL,
-            PaddingTop = 4f,
-            PaddingBottom = 4f
+            PaddingTop = 3f,
+            PaddingBottom = 3f
         };
         tbl.AddCell(cell);
         doc.Add(tbl);
@@ -1270,7 +1317,7 @@ public class PdfReportService
         {
             BorderColor = BorderLight,
             BackgroundColor = SurfaceSoft,
-            Padding = 7f,
+            Padding = 6.5f,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
         };
         cell.AddElement(new Paragraph(key, fonts.SmallMuted));
@@ -1284,7 +1331,7 @@ public class PdfReportService
         {
             BackgroundColor = bg ?? NavyDark,
             BorderColor = new BaseColor(203, 213, 225),
-            Padding = 7.5f,
+            Padding = 7f,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
         };
         table.AddCell(cell);
@@ -1296,40 +1343,22 @@ public class PdfReportService
         {
             BorderColor = BorderLight,
             BackgroundColor = striped ? SurfaceSoft : BaseColor.WHITE,
-            Padding = 7f,
+            Padding = 6.5f,
             HorizontalAlignment = align,
             RunDirection = PdfWriter.RUN_DIRECTION_RTL
         };
         table.AddCell(cell);
     }
 
-    private static void AddFooterNote(Document doc, AgencyDocumentInfo agency, PdfFonts fonts, DocumentLanguage language)
-    {
-        AddSpacer(doc, 10f);
-        var agencyName = string.IsNullOrWhiteSpace(agency.AgencyName) ? "Vivid Pulse" : agency.AgencyName;
-        var programName = string.IsNullOrWhiteSpace(agency.ProgramName) ? "Qutb Enterprise OS" : agency.ProgramName;
-        var noteText = language switch
-        {
-            DocumentLanguage.Hebrew => $"מסמך זה הופק אלקטרונית במערכת {agencyName} ({programName}) • {agency.AgencyAddress}",
-            DocumentLanguage.BilingualArHe => $"صادر إلكترونياً ومعتمد عبر {agencyName} ({programName})  |  הופק אלקטרונית במערכת {agencyName}",
-            _ => $"مستند رسمي صادر إلكترونياً عن {agencyName} ({programName}) • {agency.AgencyAddress}"
-        };
-
-        var tbl = CreateRtlTable(1);
-        var cell = new PdfPCell(new Phrase(noteText, fonts.SmallMuted))
-        {
-            Border = Rectangle.TOP_BORDER,
-            BorderColor = BorderLight,
-            PaddingTop = 6f,
-            HorizontalAlignment = Element.ALIGN_CENTER,
-            RunDirection = PdfWriter.RUN_DIRECTION_RTL
-        };
-        tbl.AddCell(cell);
-        doc.Add(tbl);
-    }
-
     private static void AddSpacer(Document doc, float height)
     {
-        doc.Add(new Paragraph(" ") { SpacingBefore = height / 2f, SpacingAfter = height / 2f });
+        var spacerTbl = new PdfPTable(1) { WidthPercentage = 100f };
+        spacerTbl.AddCell(new PdfPCell
+        {
+            Border = Rectangle.NO_BORDER,
+            FixedHeight = Math.Max(2f, height),
+            Padding = 0f
+        });
+        doc.Add(spacerTbl);
     }
 }

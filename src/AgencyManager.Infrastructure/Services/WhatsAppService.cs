@@ -105,4 +105,68 @@ public static class WhatsAppService
 نود تذكيركم بالرصيد المتبقي المستحق على حسابكم بقيمة {CurrencyHelper.FormatIls(ComputeClientDebtSafe(client))}.
 يسعدنا التنسيق معكم لإتمام السداد أو تزويدكم بكشف الحساب المحدّث. شاكرين تعاونكم.";
     }
+
+    public static string GenerateContractSummaryWithTrackingMessage(
+        string? agencyName,
+        Client? client,
+        Contract contract,
+        string? trackingUrl = null,
+        decimal? remainingOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(contract);
+        var provider = string.IsNullOrWhiteSpace(agencyName) ? "Vivid Pulse" : agencyName.Trim();
+        var clientName = string.IsNullOrWhiteSpace(client?.FullName) ? "العميل المحترم" : client.FullName.Trim();
+        var remaining = remainingOverride ?? contract.RemainingBalance;
+        var signStatus = contract.IsClientSigned
+            ? $"موقّع إلكترونياً ({contract.ClientSignatureCode})"
+            : "بانتظار الاعتماد/التوقيع من بوابة العميل";
+
+        var lines = new List<string>
+        {
+            $"مرحباً {clientName}",
+            $"تحية طيبة من {provider}",
+            "",
+            $"ملخص عقدكم الرسمي رقم ({contract.ContractNumber}):",
+            $"- المشروع: {contract.Title}",
+            $"- القيمة الإجمالية: {CurrencyHelper.FormatIls(contract.TotalAmount)}",
+            $"- الرصيد المتبقي: {CurrencyHelper.FormatIls(remaining)}",
+            $"- موعد التسليم المتوقع: {contract.DeliveryDeadline:yyyy/MM/dd}",
+            $"- حالة التوقيع: {signStatus}"
+        };
+
+        if (!string.IsNullOrWhiteSpace(trackingUrl) &&
+            Uri.TryCreate(trackingUrl.Trim(), UriKind.Absolute, out var uri) &&
+            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
+        {
+            lines.Add("");
+            lines.Add($"رابط متابعة مراحل التنفيذ لحظياً: {uri.AbsoluteUri}");
+        }
+
+        lines.Add("");
+        lines.Add("نسعد بخدمتكم دائماً.");
+        return string.Join("\n", lines);
+    }
+
+    public static string GenerateQuoteProposalMessage(
+        string? agencyName,
+        string? clientName,
+        string projectTitle,
+        decimal totalAmount,
+        int validityDays = 14)
+    {
+        var provider = string.IsNullOrWhiteSpace(agencyName) ? "Vivid Pulse" : agencyName.Trim();
+        var customer = string.IsNullOrWhiteSpace(clientName) ? "العميل المحترم" : clientName.Trim();
+        var title = string.IsNullOrWhiteSpace(projectTitle) ? "المشروع المقترح" : projectTitle.Trim();
+        var safeDays = Math.Clamp(validityDays, 1, 180);
+
+        return $@"مرحباً {customer}
+تحية طيبة من {provider}
+
+يسرنا مشاركتكم عرض السعر المبدئي لمشروعكم:
+- المشروع: {title}
+- التكلفة التقديرية: {CurrencyHelper.FormatIls(Math.Max(0m, totalAmount))}
+- صلاحية العرض: {safeDays} يوماً من تاريخ اليوم
+
+بإمكاننا تزويدكم بنسخة PDF التفصيلية أو تعديل أي بند حسب أولوياتكم. بانتظار موافقتكم الكريمة للبدء.";
+    }
 }

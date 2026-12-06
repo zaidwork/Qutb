@@ -205,6 +205,60 @@
             </div>
         }
 
+        <!-- بطاقة ربحية المشاريع الفعلية (العدادات × الرواتب) للمدير ومدير المشاريع -->
+        @if ((State.IsAdmin || State.CurrentUser?.Role == RoleType.ProjectManager) && ProjectProfitabilities.Count > 0)
+        {
+            <div class="content-card" style="margin-bottom: 18px;">
+                <div class="card-header-bar" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display:flex; align-items:center; gap:8px;">
+                        <span style="font-size:16px;">💎</span>
+                        <div>
+                            <h3 style="margin:0; font-size:15px;">ربحية المشاريع الفعلية (ساعات العداد × تكلفة الفريق)</h3>
+                            <span style="font-size:11px; color:var(--text-muted);">مقارنة حية بين قيمة العقد وتكلفة الساعات المنفذة فعلياً</span>
+                        </div>
+                    </div>
+                    <a class="section-link" @onclick="@(() => State.SetTab("Contracts"))">إدارة العقود</a>
+                </div>
+                <div class="data-table-container">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>المشروع</th>
+                                <th>قيمة العقد</th>
+                                <th>الساعات الفعلية</th>
+                                <th>تكلفة الفريق</th>
+                                <th>صافي الربح</th>
+                                <th>الهامش</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var pr in ProjectProfitabilities.Take(5))
+                            {
+                                var toneBadge = pr.HealthTone switch
+                                {
+                                    "red" => "badge-red",
+                                    "amber" => "badge-yellow",
+                                    "blue" => "badge-blue",
+                                    _ => "badge-green"
+                                };
+                                <tr style="cursor: pointer;" @onclick="@(() => State.SetTab("Contracts"))">
+                                    <td>
+                                        <strong>@pr.Title</strong>
+                                        <div style="font-size:11px; color:var(--text-muted);">@pr.ClientName @(pr.IsClientSigned ? "• ✓ موقّع" : "")</div>
+                                    </td>
+                                    <td class="font-mono dir-ltr">@CurrencyHelper.FormatIls(pr.AgreedAmount)</td>
+                                    <td class="font-mono dir-ltr">@pr.LoggedHours.ToString("0.##") س</td>
+                                    <td class="font-mono dir-ltr" style="color:var(--text-muted);">@CurrencyHelper.FormatIls(pr.LaborCost)</td>
+                                    <td class="font-mono dir-ltr" style="font-weight:800; color:@(pr.NetProfit >= 0m ? "var(--status-success)" : "var(--status-danger)");">@CurrencyHelper.FormatIls(pr.NetProfit)</td>
+                                    <td><span class="badge @toneBadge font-mono dir-ltr">%@pr.ProfitMarginPercent</span></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        }
+
         <!-- قسم المشاريع الجارية -->
         <div class="apple-projects-section" style="margin-bottom: 20px;">
             <div class="apple-section-header">
@@ -678,6 +732,7 @@
     private List<RecentPaymentModel> RecentPayments = new();
     private List<TeamTaskPreviewModel> TeamTasksPreview = new();
     private List<UnifiedActivityItem> ActivityFeed = new();
+    private List<ProjectProfitabilitySummary> ProjectProfitabilities = new();
     private List<Client> DigestClients = new();
     private bool ActivityTodayOnly = false;
     private string DigestClientIdStr = "";
@@ -920,6 +975,12 @@
             try { recentAdv = await CloudSvc.GetAdvanceRequestsAsync(); } catch { }
         }
         RadarSnapshot = ZaidIntelligenceService.Analyze(Db);
+        var allTeamMembers = await Db.TeamMembers.AsNoTracking().ToListAsync();
+        ProjectProfitabilities = AgencyOperationsHelper.ComputeProjectProfitabilities(
+            filteredContracts,
+            allTasks,
+            allTeamMembers,
+            DateTime.UtcNow);
         ActivityFeed = AgencyOperationsHelper.BuildUnifiedActivityFeed(
             allTasks,
             allPayments,
