@@ -1276,13 +1276,12 @@ else
         StateHasChanged();
         try { await JS.InvokeVoidAsync("zaidMagic.scrollToBottom", "zaid-chat-scroll"); } catch { }
 
-        _turnCts?.Cancel();
-        _turnCts?.Dispose();
-        _turnCts = new CancellationTokenSource();
-        var turnToken = _turnCts.Token;
-
         try
         {
+            SafeCancelAndDispose(ref _turnCts);
+            _turnCts = new CancellationTokenSource();
+            var turnToken = _turnCts.Token;
+
             var result = await ZaidSvc.RunAssistantTurnAsync(
                 text,
                 attachedCopy,
@@ -1356,33 +1355,46 @@ else
         }
         finally
         {
+            SafeCancelAndDispose(ref _turnCts);
             IsThinking = false;
             LiveToolProgress = string.Empty;
             StateHasChanged();
         }
     }
 
+    private static void SafeCancelAndDispose(ref CancellationTokenSource? cts)
+    {
+        var current = System.Threading.Interlocked.Exchange(ref cts, null);
+        if (current == null) return;
+        try { current.Cancel(); } catch (ObjectDisposedException) { }
+        try { current.Dispose(); } catch (ObjectDisposedException) { }
+    }
+
     private void HandleTurnProgress(string statusText)
     {
         if (_disposed) return;
         LiveToolProgress = statusText;
-        _ = InvokeAsync(StateHasChanged);
+        try
+        {
+            _ = InvokeAsync(() =>
+            {
+                if (!_disposed) StateHasChanged();
+            });
+        }
+        catch { }
     }
 
     private void StopGenerationAsync()
     {
         LiveToolProgress = "جاري الإيقاف الفوري...";
-        try { _turnCts?.Cancel(); } catch { }
-        try { _streamCts?.Cancel(); } catch { }
+        try { _turnCts?.Cancel(); } catch (ObjectDisposedException) { }
+        try { _streamCts?.Cancel(); } catch (ObjectDisposedException) { }
         StateHasChanged();
     }
 
     private async Task StreamReplyAsync(Guid messageId, string fullText)
     {
-        _turnCts?.Cancel();
-        _turnCts?.Dispose();
-        _streamCts?.Cancel();
-        _streamCts?.Dispose();
+        SafeCancelAndDispose(ref _streamCts);
         _streamCts = new CancellationTokenSource();
         var ct = _streamCts.Token;
 
@@ -1414,6 +1426,7 @@ else
         catch (OperationCanceledException) { }
         finally
         {
+            SafeCancelAndDispose(ref _streamCts);
             StreamingMessageId = null;
             StreamingReplyText = string.Empty;
             StateHasChanged();
@@ -1622,10 +1635,8 @@ else
         _disposed = true;
         ExtNotifier.OnExtensionsChanged -= HandleDynamicExtensionsChanged;
         CloudSvc.OnSyncCompleted -= HandleCloudSyncCompleted;
-        _turnCts?.Cancel();
-        _turnCts?.Dispose();
-        _streamCts?.Cancel();
-        _streamCts?.Dispose();
+        SafeCancelAndDispose(ref _turnCts);
+        SafeCancelAndDispose(ref _streamCts);
         try { await JS.InvokeVoidAsync("zaidMagic.detachPasteImageHandler"); } catch { }
         _selfRef?.Dispose();
     }

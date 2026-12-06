@@ -141,6 +141,16 @@ public partial class App : Application
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(15), token);
+                try
+                {
+                    GitHubAutoUpdateService.CleanupUpdateArtifactsOnStartup(
+                        _serviceProvider?.GetService<SecurityStorageOptions>()?.PrimaryDirectory);
+                    if (!string.IsNullOrWhiteSpace(_resolvedRootDir))
+                    {
+                        GitHubAutoUpdateService.CleanupUpdateArtifactsOnStartup(_resolvedRootDir);
+                    }
+                }
+                catch { }
                 TryCreateRollingSnapshotIfDue(TimeSpan.FromHours(6));
 
                 using var timer = new PeriodicTimer(TimeSpan.FromHours(2));
@@ -217,8 +227,20 @@ public partial class App : Application
             var logDir = Path.Combine(root, "logs");
             Directory.CreateDirectory(logDir);
             var logPath = Path.Combine(logDir, "crash.log");
-            var entry = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}] {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}\n---\n";
-            File.AppendAllText(logPath, entry);
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{source}] {ex.GetType().Name}: {ex.Message}");
+            sb.AppendLine(ex.StackTrace);
+            var inner = ex.InnerException;
+            int depth = 0;
+            while (inner != null && depth < 4)
+            {
+                sb.AppendLine($"  --> Inner[{depth}] {inner.GetType().Name}: {inner.Message}");
+                sb.AppendLine(inner.StackTrace);
+                inner = inner.InnerException;
+                depth++;
+            }
+            sb.AppendLine("---");
+            File.AppendAllText(logPath, sb.ToString());
         }
         catch { }
     }

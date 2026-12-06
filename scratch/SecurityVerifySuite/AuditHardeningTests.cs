@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.5.0" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.5.1" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.5.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.5.1, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -1071,6 +1071,93 @@ public static class AuditHardeningTests
                     assert(ui18Ok && svc18Ok && proxy18Ok,
                         "D18c Desktop Optimistic UI, Instant Stop CancellationTokenSource, Image Lightbox, Confirm-All Batch Button, 20-Turn/40-Memory Window & Vision-First Proxy Routing verified",
                         $"ui={ui18Ok}, svc={svc18Ok}, proxy={proxy18Ok}");
+                }
+
+                // D19 (v3.5.1 regression): Fix ZaidView ObjectDisposedException on repeated sends + Clean-Swap Updater Protection, WebView2 Cache Hygiene, Post-Update Artifact Cleanup & Inno [InstallDelete]
+                {
+                    var zaidViewSrc19 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Pages", "ZaidView.razor"));
+                    var appXamlSrc19 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Desktop", "App.xaml.cs"));
+                    var issSrc19 = File.ReadAllText(Path.Combine(rootDir, "installer", "VividPulseSetup.iss"));
+
+                    var streamBlockStart = zaidViewSrc19.IndexOf("private async Task StreamReplyAsync", StringComparison.Ordinal);
+                    var streamBlock = streamBlockStart >= 0 ? zaidViewSrc19.Substring(streamBlockStart, Math.Min(450, zaidViewSrc19.Length - streamBlockStart)) : "";
+                    var ctsBugFixed = zaidViewSrc19.Contains("SafeCancelAndDispose(ref _turnCts)") &&
+                                      zaidViewSrc19.Contains("SafeCancelAndDispose(ref _streamCts)") &&
+                                      zaidViewSrc19.Contains("Interlocked.Exchange(ref cts, null)") &&
+                                      !streamBlock.Contains("_turnCts", StringComparison.Ordinal) &&
+                                      appXamlSrc19.Contains("ex.InnerException") &&
+                                      appXamlSrc19.Contains("CleanupUpdateArtifactsOnStartup");
+
+                    assert(ctsBugFixed,
+                        "D19a ZaidView uses atomic SafeCancelAndDispose without disposing _turnCts in StreamReplyAsync, and App.xaml.cs logs InnerException + runs startup cleanup",
+                        $"ctsBugFixed={ctsBugFixed}");
+
+                    var script19 = GitHubAutoUpdateService.BuildAtomicUpdaterScript(
+                        currentPid: 12345,
+                        targetAppDir: Path.Combine(tempDir, "app19"),
+                        backupAppDir: Path.Combine(tempDir, "updates", "_prev_backup_test"),
+                        packageType: "zip",
+                        extractedDir: Path.Combine(tempDir, "updates", "payload"),
+                        installerPath: "",
+                        entryExecutable: "AgencyManager.Desktop.exe",
+                        logPath: Path.Combine(tempDir, "logs", "updater.log"));
+
+                    var scriptProtectionsOk = script19.Contains("'Documents'") &&
+                                              script19.Contains("'unins000.exe'") &&
+                                              script19.Contains("'unins000.dat'") &&
+                                              script19.Contains("*.WebView2") &&
+                                              script19.Contains("Remove-ItemWithRetry") &&
+                                              script19.Contains("Clear-WebView2HttpCache") &&
+                                              !script19.Contains("Local Storage");
+
+                    // Real disk simulation for CleanupUpdateArtifactsOnStartup
+                    var d19Root = Path.Combine(tempDir, "hygiene19");
+                    var d19Updates = Path.Combine(d19Root, "updates");
+                    var d19Logs = Path.Combine(d19Root, "logs");
+                    var d19Docs = Path.Combine(d19Root, "Documents");
+                    Directory.CreateDirectory(Path.Combine(d19Updates, "v3.4.0_20261201"));
+                    Directory.CreateDirectory(Path.Combine(d19Updates, "v3.4.2_20261205"));
+                    Directory.CreateDirectory(Path.Combine(d19Updates, "_prev_backup_20261201"));
+                    Directory.CreateDirectory(Path.Combine(d19Updates, "_prev_backup_20261203"));
+                    Directory.CreateDirectory(Path.Combine(d19Updates, "_prev_backup_20261206"));
+                    Directory.CreateDirectory(d19Logs);
+                    Directory.CreateDirectory(d19Docs);
+
+                    File.WriteAllText(Path.Combine(d19Updates, "v3.4.0_20261201", "pkg.zip"), new string('A', 2048));
+                    File.WriteAllText(Path.Combine(d19Updates, "v3.4.2_20261205", "pkg.zip"), new string('B', 2048));
+                    File.WriteAllText(Path.Combine(d19Updates, "_prev_backup_20261201", "old.dll"), "x");
+                    File.WriteAllText(Path.Combine(d19Updates, "_prev_backup_20261203", "old.dll"), "x");
+                    File.WriteAllText(Path.Combine(d19Updates, "_prev_backup_20261206", "new.dll"), "x");
+                    Directory.SetLastWriteTimeUtc(Path.Combine(d19Updates, "_prev_backup_20261201"), DateTime.UtcNow.AddDays(-5));
+                    Directory.SetLastWriteTimeUtc(Path.Combine(d19Updates, "_prev_backup_20261203"), DateTime.UtcNow.AddDays(-3));
+                    Directory.SetLastWriteTimeUtc(Path.Combine(d19Updates, "_prev_backup_20261206"), DateTime.UtcNow.AddDays(-1));
+                    File.WriteAllText(Path.Combine(d19Updates, "stale.tmp"), "tmp");
+                    File.WriteAllText(Path.Combine(d19Logs, "crash.log"), new string('L', 90_000));
+                    File.WriteAllText(Path.Combine(d19Docs, "contract.pdf"), "SAFE_USER_DOC");
+                    File.WriteAllText(Path.Combine(d19Root, "agency_system.db"), "SAFE_USER_DB");
+
+                    var cleanup = GitHubAutoUpdateService.CleanupUpdateArtifactsOnStartup(
+                        d19Root,
+                        keepPrevBackups: 1,
+                        minStagingAge: TimeSpan.Zero,
+                        maxLogBytes: 70_000);
+
+                    var remainingBackups = Directory.GetDirectories(d19Updates, "_prev_backup_*");
+                    var userDataIntact = File.Exists(Path.Combine(d19Docs, "contract.pdf")) &&
+                                         File.Exists(Path.Combine(d19Root, "agency_system.db")) &&
+                                         remainingBackups.Length == 1 &&
+                                         Path.GetFileName(remainingBackups[0]) == "_prev_backup_20261206";
+                    var issCleanOk = issSrc19.Contains("[InstallDelete]") && issSrc19.Contains("{app}\\*.dll") && issSrc19.Contains("{app}\\wwwroot");
+
+                    assert(scriptProtectionsOk &&
+                           cleanup.RemovedStagingDirs == 2 &&
+                           cleanup.RemovedOldBackups == 2 &&
+                           cleanup.RemovedTempFiles == 1 &&
+                           cleanup.TrimmedLogs == 1 &&
+                           userDataIntact &&
+                           issCleanOk,
+                        "D19b Clean-Swap updater protects Documents/unins000/*.WebView2, cleans transient WebView2 cache, prunes stale update artifacts & oversized logs, and Inno Setup cleans obsolete DLLs/wwwroot",
+                        $"prot={scriptProtectionsOk}, staged={cleanup.RemovedStagingDirs}, oldBk={cleanup.RemovedOldBackups}, tmp={cleanup.RemovedTempFiles}, logs={cleanup.TrimmedLogs}, intact={userDataIntact}, iss={issCleanOk}");
                 }
             }
         }

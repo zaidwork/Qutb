@@ -62,6 +62,13 @@ public sealed record UpdateStageResult(
     string? BackupFilePath = null,
     string? EntryExecutable = null);
 
+public sealed record UpdateCleanupReport(
+    int RemovedStagingDirs,
+    int RemovedOldBackups,
+    int RemovedTempFiles,
+    int TrimmedLogs,
+    long FreedBytes);
+
 /// <summary>
 /// محرك التحديثات الذرّي الكامل المرتبط بـ GitHub Releases (zaidwork/Qutb):
 /// - يدعم التحديثات الصغيرة والضخمة (استبدال كامل حزمة التشغيل 100% عند إعادة التشغيل).
@@ -740,8 +747,55 @@ $rollbackExe = '{PsEsc(safeRollbackExe)}'
 $pkgType = '{safePackageType}'
 $oldPid = {currentPid}
 
-$protectedExtensions = @('.db', '.db-wal', '.db-shm', '.key', '.agb', '.agbp')
-$protectedDirs = @('updates', 'backups', 'logs')
+$protectedExtensions = @('.db', '.db-wal', '.db-shm', '.key', '.agb', '.agbp', '.dat')
+$protectedDirs = @('updates', 'backups', 'logs', 'Documents', 'security')
+$protectedFileNames = @('unins000.exe', 'unins000.dat', 'unins001.exe', 'unins001.dat', 'agency_settings.json')
+
+function Test-IsProtectedItem($item) {{
+    if ($null -eq $item) {{ return $true }}
+    if ($item.FullName -eq $backupDir) {{ return $true }}
+    if ($protectedDirs -contains $item.Name) {{ return $true }}
+    if ($protectedFileNames -contains $item.Name) {{ return $true }}
+    if ($item.PSIsContainer -and ($item.Name -like '*.WebView2')) {{ return $true }}
+    if ((-not $item.PSIsContainer) -and ($protectedExtensions -contains $item.Extension.ToLowerInvariant())) {{ return $true }}
+    return $false
+}}
+
+function Remove-ItemWithRetry([string]$path) {{
+    for ($attempt = 1; $attempt -le 4; $attempt++) {{
+        if (-not (Test-Path -LiteralPath $path)) {{ return $true }}
+        try {{
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+            return $true
+        }}
+        catch {{
+            if ($attempt -eq 4) {{
+                Write-Log ('Warning: could not remove locked item ' + $path + ' -> ' + $_.Exception.Message)
+                return $false
+            }}
+            Start-Sleep -Milliseconds 350
+        }}
+    }}
+    return $false
+}}
+
+function Clear-WebView2HttpCache([string]$rootDir) {{
+    try {{
+        Get-ChildItem -Path $rootDir -Directory -Filter '*.WebView2' -ErrorAction SilentlyContinue | ForEach-Object {{
+            $defaultProfile = Join-Path $_.FullName 'EBWebView\Default'
+            foreach ($cacheSub in @('Cache', 'Code Cache', 'GPUCache', 'DawnCache')) {{
+                $cachePath = Join-Path $defaultProfile $cacheSub
+                if (Test-Path -LiteralPath $cachePath) {{
+                    Remove-Item -LiteralPath $cachePath -Recurse -Force -ErrorAction SilentlyContinue
+                }}
+            }}
+            Write-Log ('Cleared transient WebView2 HTTP/JS cache in ' + $_.Name)
+        }}
+    }}
+    catch {{
+        Write-Log ('WebView2 cache hygiene skipped: ' + $_.Exception.Message)
+    }}
+}}
 
 Write-Log ('Starting Qutb Atomic Update (PID=' + $oldPid + ', Type=' + $pkgType + ', Entry=' + $entryExe + ')')
 
@@ -750,13 +804,14 @@ for ($i = 0; $i -lt 60; $i++) {{
     if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }}
     Start-Sleep -Milliseconds 500
 }}
-Start-Sleep -Milliseconds 700
+Start-Sleep -Milliseconds 850
 
 try {{
     if ({(isInstaller ? "$true" : "$false")}) {{
         Write-Log ""Running silent installer: $installerPath""
         $p = Start-Process -FilePath $installerPath -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS' -Wait -PassThru
         Write-Log ""Installer exited with code $($p.ExitCode)""
+        Clear-WebView2HttpCache $targetDir
         $launchPath = Join-Path $targetDir $entryExe
         if (Test-Path $launchPath) {{
             Start-Process -FilePath $launchPath -WorkingDirectory $targetDir
@@ -766,21 +821,23 @@ try {{
 
     if (-not (Test-Path $targetDir)) {{ New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }}
 
-    # 2. حفظ نسخة احتياطية كاملة من ملفات الإصدار السابق للتراجع التلقائي
+    # 2. حفظ نسخة احتياطية كاملة من ملفات الإصدار السابق للتراجع التلقائي (بدون نسخ البيانات المحمية)
     New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
-    Get-ChildItem -Path $targetDir -Force | Where-Object {{ $_.FullName -ne $backupDir -and ($_.Name -notin $protectedDirs) }} | ForEach-Object {{
+    Get-ChildItem -Path $targetDir -Force | Where-Object {{ -not (Test-IsProtectedItem $_) }} | ForEach-Object {{
         Copy-Item -Path $_.FullName -Destination (Join-Path $backupDir $_.Name) -Recurse -Force
     }}
     Write-Log ""Backed up previous app binaries to $backupDir""
 
-    # 3. مسح الملفات القديمة واستبدالها بالكامل بحزمة الإصدار الجديد (يدعم تغييراً جذرياً 100% مع حماية أي ملفات بيانات محلية)
-    Get-ChildItem -Path $targetDir -Force | Where-Object {{ ($_.Extension -notin $protectedExtensions) -and ($_.Name -notin $protectedDirs) -and ($_.FullName -ne $backupDir) }} | ForEach-Object {{
-        Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    # 3. مسح الملفات القديمة والـ DLLs المهجورة مع Retry ذكي وحماية 100% لبيانات المستخدم وملفات إلغاء التثبيت
+    Get-ChildItem -Path $targetDir -Force | Where-Object {{ -not (Test-IsProtectedItem $_) }} | ForEach-Object {{
+        Remove-ItemWithRetry $_.FullName | Out-Null
     }}
-    Get-ChildItem -Path $extractedDir -Force | ForEach-Object {{
+    Clear-WebView2HttpCache $targetDir
+
+    Get-ChildItem -Path $extractedDir -Force | Where-Object {{ -not (Test-IsProtectedItem $_) }} | ForEach-Object {{
         Copy-Item -Path $_.FullName -Destination (Join-Path $targetDir $_.Name) -Recurse -Force
     }}
-    Write-Log ""Deployed new payload to $targetDir""
+    Write-Log ""Deployed clean new payload to $targetDir""
 
     # 4. تشغيل الإصدار الجديد + فحص صحة الإقلاع مع Auto-Rollback عند الانهيار الفوري
     $launchPath = Join-Path $targetDir $entryExe
@@ -788,7 +845,7 @@ try {{
         throw ""Entry executable missing after swap: $launchPath""
     }}
     $newProc = Start-Process -FilePath $launchPath -WorkingDirectory $targetDir -PassThru
-    Start-Sleep -Seconds 4
+    Start-Sleep -Seconds 5
     if ($newProc.HasExited -and $newProc.ExitCode -ne 0) {{
         throw ""New version crashed immediately with exit code $($newProc.ExitCode)""
     }}
@@ -797,8 +854,8 @@ try {{
 catch {{
     Write-Log ""UPDATE FAILED: $($_.Exception.Message) — Triggering Automatic Rollback!""
     if (Test-Path $backupDir) {{
-        Get-ChildItem -Path $targetDir -Force | Where-Object {{ ($_.Extension -notin $protectedExtensions) -and ($_.Name -notin $protectedDirs) -and ($_.FullName -ne $backupDir) }} | ForEach-Object {{
-            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path $targetDir -Force | Where-Object {{ -not (Test-IsProtectedItem $_) }} | ForEach-Object {{
+            Remove-ItemWithRetry $_.FullName | Out-Null
         }}
         Get-ChildItem -Path $backupDir -Force | ForEach-Object {{
             Copy-Item -Path $_.FullName -Destination (Join-Path $targetDir $_.Name) -Recurse -Force
@@ -811,6 +868,133 @@ catch {{
     }}
 }}
 ";
+    }
+
+    /// <summary>
+    /// تنظيف تلقائي بالخلفية بعد استقرار إقلاع النسخة الجديدة: يزيل مجلدات الـ staging والـ ZIP القديمة،
+    /// يحتفظ بآخر نسخة طوارئ (_prev_backup_*) واحدة فقط، ويحافظ على حجم ملفات السجل ضمن حد آمن.
+    /// </summary>
+    public static UpdateCleanupReport CleanupUpdateArtifactsOnStartup(
+        string? rootDataDirOverride = null,
+        int keepPrevBackups = 1,
+        TimeSpan? minStagingAge = null,
+        long maxLogBytes = 5 * 1024 * 1024)
+    {
+        var rootDataDir = string.IsNullOrWhiteSpace(rootDataDirOverride)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AgencyManager")
+            : Path.GetFullPath(rootDataDirOverride);
+
+        var stagingAge = minStagingAge ?? TimeSpan.FromMinutes(2);
+        var keepBackups = Math.Clamp(keepPrevBackups, 0, 5);
+        int removedStaging = 0;
+        int removedBackups = 0;
+        int removedTemps = 0;
+        int trimmedLogs = 0;
+        long freedBytes = 0;
+
+        static long SafeDirSize(string path)
+        {
+            long sum = 0;
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+                {
+                    try { sum += new FileInfo(f).Length; } catch { }
+                }
+            }
+            catch { }
+            return sum;
+        }
+
+        var updatesDir = Path.Combine(rootDataDir, "updates");
+        if (Directory.Exists(updatesDir))
+        {
+            var nowUtc = DateTime.UtcNow;
+
+            // 1) مسح مجلدات التجهيز المؤقتة (v3.x.x_*) بعد مرور مهلة الأمان
+            foreach (var dir in Directory.GetDirectories(updatesDir))
+            {
+                var name = Path.GetFileName(dir);
+                if (name.StartsWith("_prev_backup_", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    var info = new DirectoryInfo(dir);
+                    if ((nowUtc - info.LastWriteTimeUtc) < stagingAge) continue;
+                    var bytes = SafeDirSize(dir);
+                    Directory.Delete(dir, recursive: true);
+                    removedStaging++;
+                    freedBytes += bytes;
+                }
+                catch { }
+            }
+
+            // 2) الإبقاء على أحدث نسخة _prev_backup_* واحدة فقط للطوارئ وحذف الأقدم
+            var prevBackups = Directory.GetDirectories(updatesDir, "_prev_backup_*")
+                .Select(d => new DirectoryInfo(d))
+                .OrderByDescending(di => di.LastWriteTimeUtc)
+                .ToList();
+            foreach (var oldBk in prevBackups.Skip(keepBackups))
+            {
+                try
+                {
+                    var bytes = SafeDirSize(oldBk.FullName);
+                    Directory.Delete(oldBk.FullName, recursive: true);
+                    removedBackups++;
+                    freedBytes += bytes;
+                }
+                catch { }
+            }
+
+            // 3) تنظيف أي ملفات مؤقتة شاردة داخل مجلد التحديثات فقط
+            foreach (var tmp in Directory.GetFiles(updatesDir, "*.tmp"))
+            {
+                try
+                {
+                    var fi = new FileInfo(tmp);
+                    if ((nowUtc - fi.LastWriteTimeUtc) < stagingAge) continue;
+                    var len = fi.Length;
+                    File.Delete(tmp);
+                    removedTemps++;
+                    freedBytes += len;
+                }
+                catch { }
+            }
+        }
+
+        // 4) تقليم ملفات السجل (crash.log / updater.log) إذا تجاوزت الحد المسموح
+        var logsDir = Path.Combine(rootDataDir, "logs");
+        if (Directory.Exists(logsDir) && maxLogBytes >= 65536)
+        {
+            const int KeepTailBytes = 256 * 1024;
+            foreach (var logName in new[] { "crash.log", "updater.log" })
+            {
+                var lp = Path.Combine(logsDir, logName);
+                if (!File.Exists(lp)) continue;
+                try
+                {
+                    var fi = new FileInfo(lp);
+                    if (fi.Length <= maxLogBytes) continue;
+                    var keepLen = (int)Math.Min(KeepTailBytes, fi.Length);
+                    var tailBuf = new byte[keepLen];
+                    using (var fs = new FileStream(lp, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        fs.Seek(-keepLen, SeekOrigin.End);
+                        var read = fs.Read(tailBuf, 0, keepLen);
+                        var trimmedText = Encoding.UTF8.GetString(tailBuf, 0, read);
+                        var nlIdx = trimmedText.IndexOf('\n');
+                        if (nlIdx > 0 && nlIdx < trimmedText.Length - 1) trimmedText = trimmedText[(nlIdx + 1)..];
+                        var header = $"[Log rotated automatically at {DateTime.Now:yyyy-MM-dd HH:mm:ss} — previous size {fi.Length / 1024:N0} KB]\n";
+                        fs.Close();
+                        File.WriteAllText(lp, header + trimmedText, Encoding.UTF8);
+                        freedBytes += Math.Max(0, fi.Length - new FileInfo(lp).Length);
+                        trimmedLogs++;
+                    }
+                }
+                catch { }
+            }
+        }
+
+        return new UpdateCleanupReport(removedStaging, removedBackups, removedTemps, trimmedLogs, freedBytes);
     }
 
     public static bool CanWriteDirectory(string dirPath)
