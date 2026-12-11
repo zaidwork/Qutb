@@ -18,6 +18,7 @@ public class TeamMember
     public decimal HourlyRate => MonthlyRateOrSalary > 0 ? Math.Round(MonthlyRateOrSalary / 160m, 2, MidpointRounding.AwayFromZero) : 50; // سعر الساعة بالشيكل ₪
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
     public string DisplayRoleTitle => !string.IsNullOrWhiteSpace(CustomRoleTitle) ? CustomRoleTitle : Role.ToArabic();
 

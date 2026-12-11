@@ -1139,7 +1139,12 @@ export function AdminWorkspace({ profile, onNotify }: AdminWorkspaceProps) {
                   cTasks.map((t) => {
                     const m = members.find((x) => x.id === t.assigned_to_user_id);
                     const rate = m && m.monthly_rate_or_salary > 0 ? Math.round((m.monthly_rate_or_salary / 160) * 100) / 100 : 50;
-                    return { actual_hours_spent: t.actual_hours_spent, hourly_rate: rate };
+                    return {
+                      actual_hours_spent: t.actual_hours_spent,
+                      hourly_rate: rate,
+                      is_timer_running: t.is_timer_running,
+                      timer_started_at: t.timer_started_at,
+                    };
                   }),
                   c.status
                 );

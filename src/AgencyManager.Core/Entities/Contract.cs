@@ -27,6 +27,7 @@ public class Contract
     public string TermsAndConditions { get; set; } = "1. يعتبر هذا العقد ملزماً للطرفين.\n2. يتم تسليم العمل وفق المراحل المتفق عليها.\n3. الدفعات تتم حسب التواريخ الموضحة.";
 
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
     // التوقيع الإلكتروني الموثّق للعميل عبر البوابة
     public string ClientSignedName { get; set; } = string.Empty;

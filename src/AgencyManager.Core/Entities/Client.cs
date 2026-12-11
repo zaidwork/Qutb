@@ -16,6 +16,7 @@ public class Client
     public string BrandLinks { get; set; } = string.Empty;
     public DateTime? LastCollectionReminderAtUtc { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
     // العقود والدفعات والشيكات
     public ICollection<Contract> Contracts { get; set; } = new List<Contract>();

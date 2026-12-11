@@ -37,7 +37,7 @@ builder.Services.AddScoped<ContractService>();
 builder.Services.AddScoped<BackupService>();
 builder.Services.AddScoped<PdfReportService>();
 builder.Services.AddScoped<ClientPortalExportService>();
-builder.Services.AddSingleton<SupabaseCloudService>();
+builder.Services.AddScoped<SupabaseCloudService>();
 builder.Services.AddSingleton<DynamicExtensionNotifier>();
 builder.Services.AddScoped<AgencyDynamicExtensionService>();
 builder.Services.AddScoped<ZaidAiService>();

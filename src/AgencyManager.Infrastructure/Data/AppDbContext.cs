@@ -52,6 +52,19 @@ public class AppDbContext : DbContext
             if (!SyncableEntityTableMap.TryGetValue(entry.Entity.GetType(), out var tableName)) continue;
 
             hasSyncable = true;
+            if (entry.State is EntityState.Added or EntityState.Modified)
+            {
+                var nowUtc = DateTime.UtcNow;
+                var updatedUtcProp = entry.Metadata.FindProperty("UpdatedAtUtc");
+                if (updatedUtcProp != null && updatedUtcProp.ClrType == typeof(DateTime))
+                {
+                    entry.Property("UpdatedAtUtc").CurrentValue = nowUtc;
+                }
+                else if (entry.Entity is LeadProposal lead)
+                {
+                    lead.UpdatedAt = nowUtc;
+                }
+            }
             if (entry.State == EntityState.Deleted)
             {
                 var idProp = entry.Metadata.FindProperty("Id");
@@ -127,6 +140,17 @@ public class AppDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
+
+        // ضمان حفظ واسترجاع UpdatedAtUtc بتوقيت UTC الصريح لمنع تضارب المزامنة متعددة الأجهزة
+        var utcConv = new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<DateTime, DateTime>(
+            v => v.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(v, DateTimeKind.Utc) : v.ToUniversalTime(),
+            v => DateTime.SpecifyKind(v, DateTimeKind.Utc));
+        modelBuilder.Entity<Client>().Property(e => e.UpdatedAtUtc).HasConversion(utcConv);
+        modelBuilder.Entity<TeamMember>().Property(e => e.UpdatedAtUtc).HasConversion(utcConv);
+        modelBuilder.Entity<Contract>().Property(e => e.UpdatedAtUtc).HasConversion(utcConv);
+        modelBuilder.Entity<BankCheck>().Property(e => e.UpdatedAtUtc).HasConversion(utcConv);
+        modelBuilder.Entity<PaymentRecord>().Property(e => e.UpdatedAtUtc).HasConversion(utcConv);
+        modelBuilder.Entity<TaskItem>().Property(e => e.UpdatedAtUtc).HasConversion(utcConv);
 
         // ضبط علاقة العقد بالعميل
         modelBuilder.Entity<Contract>()

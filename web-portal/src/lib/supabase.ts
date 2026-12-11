@@ -30,6 +30,7 @@ export async function invokeAdminManageUsers<T = Record<string, unknown>>(
       'Content-Type': 'application/json',
       apikey: supabaseAnonKey,
       Authorization: `Bearer ${token}`,
+      'x-region': 'ap-northeast-1',
     },
     body: JSON.stringify(body),
   });
@@ -58,6 +59,7 @@ export async function invokeZaidAiProxy<T = Record<string, unknown>>(
       'Content-Type': 'application/json',
       apikey: supabaseAnonKey,
       Authorization: `Bearer ${token}`,
+      'x-region': 'ap-northeast-1',
     },
     body: JSON.stringify(body),
     signal,

@@ -8,6 +8,16 @@
 @inject IJSRuntime JS
 @implements IDisposable
 
+@if (!State.IsAdmin)
+{
+    <div class="card" style="padding: 40px; text-align: center; margin: 24px auto; max-width: 560px;">
+        <div style="font-size: 18px; font-weight: 800; color: var(--text-primary); margin-bottom: 8px;">صلاحية غير مصرح بها</div>
+        <div style="font-size: 13.5px; color: var(--text-muted);">مركز إدارة البوابة السحابية والحسابات مخصص لصلاحية المدير العام فقط.</div>
+    </div>
+}
+else
+{
+<div style="display: contents;">
 @if (ActiveSection != "messaging")
 {
 <!-- الشريط العلوي التنفيذي بنظام أبل (Apple Hero Header Card) -->
@@ -947,6 +957,8 @@
         </div>
     </div>
 }
+</div>
+}
 
 @code {
     private sealed class ChatVoiceResult
@@ -1492,6 +1504,7 @@
 
     private async Task RunBootstrapFirstAdmin()
     {
+        if (!State.IsAdmin) return;
         ClearAlerts();
         IsBusy = true;
         try
@@ -1527,6 +1540,7 @@
 
     private async Task SignInCloud()
     {
+        if (!State.IsAdmin) return;
         ClearAlerts();
         IsBusy = true;
         try
@@ -1552,6 +1566,7 @@
 
     private void SignOutCloud()
     {
+        if (!State.IsAdmin) return;
         ConfirmSignOutCloud = false;
         CloudSvc.SignOutCloud();
         CloudProfiles.Clear();
@@ -1575,6 +1590,7 @@
 
     private async Task RunFullSync()
     {
+        if (!State.IsAdmin) return;
         ClearAlerts();
         IsBusy = true;
         try
@@ -1708,6 +1724,7 @@
 
     private async Task ProvisionAccount()
     {
+        if (!State.IsAdmin) return;
         ClearAlerts();
         if (!CloudSvc.IsConnected)
         {
@@ -1799,7 +1816,7 @@
 
     private async Task ConfirmResetPassword()
     {
-        if (ResetTargetProfile == null) return;
+        if (!State.IsAdmin || ResetTargetProfile == null) return;
         var res = await CloudSvc.ResetPortalPasswordAsync(ResetTargetProfile.Id, ResetNewPassword);
         if (res.Success)
         {
@@ -1826,7 +1843,7 @@
 
     private async Task ToggleAccount(CloudProfileDto p)
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         ConfirmToggleAccountId = null;
         if (!CanToggleCloudProfile(p))
         {
@@ -1852,7 +1869,7 @@
 
     private async Task ReviewAdvance(CloudAdvanceRequestDto req, bool approve)
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         IsBusy = true;
         try
         {
@@ -1923,7 +1940,7 @@
 
     private async Task SendQuickReply()
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         if (!Guid.TryParse(SelectedRoomId, out var rid) || string.IsNullOrWhiteSpace(ChatReplyDraft)) return;
         IsBusy = true;
         try
@@ -1966,7 +1983,7 @@
 
     private async Task SaveGroup()
     {
-        if (string.IsNullOrWhiteSpace(NewGroupTitle)) return;
+        if (!State.IsAdmin || string.IsNullOrWhiteSpace(NewGroupTitle)) return;
 
         CloudActionResult res;
         if (EditingRoomId.HasValue)

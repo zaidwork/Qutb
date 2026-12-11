@@ -485,6 +485,7 @@ public class ZaidAiService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{_cloud.Config.SupabaseUrl.TrimEnd('/')}/functions/v1/zaid-ai-proxy");
             req.Headers.Add("apikey", _cloud.Config.PublishableKey);
+            req.Headers.Add("x-region", "ap-northeast-1");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             req.Content = new StringContent(JsonSerializer.Serialize(new { action = "health" }), Encoding.UTF8, "application/json");
 
@@ -557,6 +558,7 @@ public class ZaidAiService : IDisposable
         var url = $"{cloud.Config.SupabaseUrl.TrimEnd('/')}/functions/v1/zaid-ai-proxy";
         using var httpReq = new HttpRequestMessage(HttpMethod.Post, url);
         httpReq.Headers.Add("apikey", cloud.Config.PublishableKey);
+        httpReq.Headers.Add("x-region", "ap-northeast-1");
         httpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         var payloadObj = new Dictionary<string, object?>
@@ -887,7 +889,11 @@ public class ZaidAiService : IDisposable
                         parsedArgs = doc.RootElement.Clone();
                     }
 
-                    var execRes = await executor.ExecuteToolCallAsync(fnName, parsedArgs, callerRole);
+                    var execRes = await executor.ExecuteToolCallAsync(
+                        fnName,
+                        parsedArgs,
+                        callerRole,
+                        fromUntrustedSource: imgValidation.DataUrls.Count > 0);
                     if (execRes.Executed) actionLogs.Add(execRes.Message);
                     if (execRes.RequiresConfirmation && execRes.PendingAction != null) pendingConfirmations.Add(execRes.PendingAction);
                     if (execRes.ExtraPendingActions != null && execRes.ExtraPendingActions.Count > 0) pendingConfirmations.AddRange(execRes.ExtraPendingActions);

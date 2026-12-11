@@ -25,6 +25,7 @@ public sealed class GitHubUpdateManifest
     [JsonPropertyName("entry_executable")] public string EntryExecutable { get; set; } = "AgencyManager.Desktop.exe";
     [JsonPropertyName("mandatory")] public bool Mandatory { get; set; }
     [JsonPropertyName("published_at_utc")] public DateTime? PublishedAtUtc { get; set; }
+    [JsonPropertyName("signature_ecdsa_p256")] public string SignatureEcdsaP256 { get; set; } = string.Empty;
 }
 
 public sealed record UpdateCheckResult(
@@ -45,7 +46,8 @@ public sealed record UpdateCheckResult(
     bool IsMandatory,
     string Message,
     string? ErrorDetail = null,
-    string SourceRepository = "zaidwork/Qutb");
+    string SourceRepository = "zaidwork/Qutb",
+    string ManifestSignature = "");
 
 public sealed record UpdateProgressInfo(
     string StageArabic,
@@ -105,6 +107,76 @@ public sealed class GitHubAutoUpdateService : IDisposable
     {
         $"{AppVersionInfo.DefaultGitHubOwner}/{AppVersionInfo.DefaultGitHubRepo}"
     };
+
+    /// <summary>
+    /// [SEC-08] المفتاح العام الموثّق (ECDSA P-256 SubjectPublicKeyInfo PEM) لتوقيع ملفات update-manifest.json.
+    /// عند تعبئته (وتعيين السر QUTB_UPDATE_SIGNING_KEY_PEM في GitHub Actions)، يصبح التوقيع الرقمي إلزامياً (Fail-Closed).
+    /// </summary>
+    public static string PinnedManifestPublicKeyPem { get; } = string.Empty;
+
+    public static string BuildCanonicalManifestSigningPayload(
+        string version,
+        string tag,
+        string packageFileName,
+        string sha256,
+        string packageType,
+        string entryExecutable)
+    {
+        return string.Join(
+            "\n",
+            "QUTB-MANIFEST-V1",
+            (version ?? string.Empty).Trim(),
+            (tag ?? string.Empty).Trim(),
+            (packageFileName ?? string.Empty).Trim(),
+            (sha256 ?? string.Empty).Trim().ToLowerInvariant(),
+            NormalizePackageType(packageType, packageFileName),
+            (entryExecutable ?? string.Empty).Trim());
+    }
+
+    public static bool VerifyManifestSignature(string canonicalPayload, string? signatureBase64, string? publicKeyPem)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalPayload) ||
+            string.IsNullOrWhiteSpace(signatureBase64) ||
+            string.IsNullOrWhiteSpace(publicKeyPem))
+        {
+            return false;
+        }
+
+        try
+        {
+            var sigBytes = Convert.FromBase64String(signatureBase64.Trim());
+            if (sigBytes.Length < 32 || sigBytes.Length > 256) return false;
+            var payloadBytes = Encoding.UTF8.GetBytes(canonicalPayload);
+
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportFromPem(publicKeyPem.AsSpan());
+            return ecdsa.VerifyData(payloadBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence) ||
+                   ecdsa.VerifyData(payloadBytes, sigBytes, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool VerifyUpdateCheckSignature(UpdateCheckResult check, string? publicKeyPemOverride = null)
+    {
+        ArgumentNullException.ThrowIfNull(check);
+        var pubKey = string.IsNullOrWhiteSpace(publicKeyPemOverride) ? PinnedManifestPublicKeyPem : publicKeyPemOverride.Trim();
+        if (string.IsNullOrWhiteSpace(pubKey))
+        {
+            // No pinned key configured yet — rely on GitHub TLS + pinned repo + constant-time SHA-256
+            return true;
+        }
+        var canonical = BuildCanonicalManifestSigningPayload(
+            check.LatestVersion,
+            check.ReleaseTag,
+            check.PackageFileName,
+            check.ExpectedSha256,
+            check.PackageType,
+            check.EntryExecutable);
+        return VerifyManifestSignature(canonical, check.ManifestSignature, pubKey);
+    }
 
     public static bool IsAllowedRepository(string owner, string repo) =>
         !string.IsNullOrWhiteSpace(owner) &&
@@ -478,7 +550,8 @@ public sealed class GitHubAutoUpdateService : IDisposable
                     : isNewer
                         ? $"تم رصد الإصدار v{latestVersion} وجارٍ تجهيز حزمة التشغيل الآمنة على خادم التحديثات الرسمي."
                         : $"النظام محدّث بالكامل على أحدث إصدار (v{currentVersion}).",
-                SourceRepository: sourceRepoSlug);
+                SourceRepository: sourceRepoSlug,
+                ManifestSignature: manifest?.SignatureEcdsaP256?.Trim() ?? string.Empty);
 
             LastCheckResult = result;
             if (result.UpdateAvailable)
@@ -556,6 +629,12 @@ public sealed class GitHubAutoUpdateService : IDisposable
         if (!Sha256HexRegex.IsMatch((check.ExpectedSha256 ?? string.Empty).Trim()))
         {
             return new UpdateStageResult(false, "تم رفض التحديث أمنياً: حزمة التحديث لا تحتوي على بصمة تحقق SHA-256 صالحة.");
+        }
+
+        if (!VerifyUpdateCheckSignature(check))
+        {
+            _auditSvc?.LogEvent("InvalidUpdateManifestSignature", "AutoUpdater", RoleType.Admin, $"Version={check.LatestVersion};Repo={check.SourceRepository}", "Critical");
+            return new UpdateStageResult(false, "تم حظر التحديث أمنياً: فشل التحقق من التوقيع الرقمي (ECDSA P-256) لملف التحديث.");
         }
 
         var rootDataDir = _storageOptions?.PrimaryDirectory ?? Path.Combine(

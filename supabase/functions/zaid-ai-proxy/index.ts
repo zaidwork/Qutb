@@ -25,15 +25,18 @@ function resolveCorsHeaders(req?: Request): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Vary": "Origin",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-region",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
 }
 
-let activeCorsHeaders: Record<string, string> = resolveCorsHeaders();
-
 function checkRateLimit(userId: string): boolean {
   const now = Date.now();
+  if (userRateMap.size > 1000) {
+    for (const [k, v] of userRateMap.entries()) {
+      if (now >= v.resetAt) userRateMap.delete(k);
+    }
+  }
   const entry = userRateMap.get(userId);
   if (!entry || now >= entry.resetAt) {
     userRateMap.set(userId, { count: 1, resetAt: now + RATE_WINDOW_MS });
@@ -76,13 +79,6 @@ interface ProviderSlot {
   model: string;
   visionSupported: boolean;
   supportsTools: boolean;
-}
-
-function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...activeCorsHeaders, "Content-Type": "application/json; charset=utf-8" },
-  });
 }
 
 function splitSecretKeys(raw: string | undefined): string[] {
@@ -299,9 +295,19 @@ function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
 }
 
 Deno.serve(async (req: Request) => {
-  activeCorsHeaders = resolveCorsHeaders(req);
+  const corsHeaders = resolveCorsHeaders(req);
+  const jsonResponse = (payload: unknown, status = 200): Response =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: activeCorsHeaders });
+    return new Response("ok", { headers: corsHeaders });
   }
 
   if (req.method !== "POST") {

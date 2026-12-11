@@ -35,6 +35,7 @@ import {
   extractLearnableFacts,
   fuzzyFindBestMatch,
   isSensitiveZaidToolInvocation,
+  isUntrustedSourceZaidWriteInvocation,
   nextZaidAckPhrase,
   normalizeArabic,
   parseFlexibleNumber,
@@ -404,7 +405,8 @@ export async function upsertZaidMemoryRow(
 function buildPendingActionCard(
   toolName: string,
   args: Record<string, unknown>,
-  ctx: ZaidToolContext
+  ctx: ZaidToolContext,
+  fromUntrustedSource = false
 ): ZaidPendingAction {
   const fn = toolName.toLowerCase();
   const action = getStr(args, 'action').toLowerCase();
@@ -418,6 +420,11 @@ function buildPendingActionCard(
     const q = getStr(args, 'query', 'check_number', 'contract_title', 'client_name', 'member_name', 'service_name', 'id');
     titleArabic = `تأكيد حذف (${ent})`;
     summaryArabic = `سيتم حذف السجل [${q || 'المحدد'}] نهائياً بعد موافقتك.`;
+  } else if (fn === 'manage_check' && action === 'add' && fromUntrustedSource) {
+    const num = getStr(args, 'check_number') || 'جديد';
+    const amt = parseFlexibleNumber(args.amount, 0);
+    titleArabic = `تأكيد قيد شيك مستخرج من صورة (#${num})`;
+    summaryArabic = `قيد الشيك${amt > 0 ? ` بمبلغ ${formatIls(amt)}` : ''} بعد مراجعتك (درع حماية المرفقات).`;
   } else if (fn === 'manage_check') {
     const chk = resolveCheck(args, ctx);
     const num = chk?.check_number || getStr(args, 'check_number') || 'المحدد';
@@ -466,6 +473,24 @@ function buildPendingActionCard(
     dangerLevel = 'danger';
     titleArabic = 'تأكيد حذف تطوير مخصص';
     summaryArabic = `حذف الإضافة (${getStr(args, 'key', 'extension_id', 'title')}).`;
+  } else if (fromUntrustedSource) {
+    const amt = parseFlexibleNumber(args.amount ?? args.total_amount ?? args.cost ?? args.total_price, 0);
+    const label = getStr(args, 'client_name', 'title', 'service_name', 'key', 'name');
+    const amtStr = amt > 0 ? ` بمبلغ ${formatIls(amt)}` : '';
+    const lblStr = label ? ` (${label})` : '';
+    if (fn === 'manage_payment' || fn === 'add_payment' || fn === 'record_payment') {
+      titleArabic = `تأكيد تسجيل دفعة مستخرجة من صورة${lblStr}`;
+      summaryArabic = `قيد دفعة مالية${amtStr}${lblStr} بعد مراجعتك (درع حماية المرفقات).`;
+    } else if (fn === 'manage_expense' || fn === 'add_expense') {
+      titleArabic = `تأكيد تسجيل مصروف مستخرج من صورة${lblStr}`;
+      summaryArabic = `قيد مصروف${amtStr}${lblStr} بعد موافقتك الصريحة.`;
+    } else if (fn === 'save_memory' || fn === 'manage_memory') {
+      titleArabic = `تأكيد حفظ/تعديل ذاكرة من مرفق${lblStr}`;
+      summaryArabic = `حفظ المعلومة في الذاكرة الدائمة${lblStr} بعد موافقتك فقط.`;
+    } else {
+      titleArabic = `تأكيد إجراء مستخرج من مرفق (${fn})`;
+      summaryArabic = `تنفيذ (${fn}/${action || 'write'})${amtStr}${lblStr} بعد المراجعة الأمنية.`;
+    }
   }
 
   return {
@@ -483,7 +508,8 @@ export async function executeZaidToolCall(
   toolName: string,
   args: Record<string, unknown>,
   ctx: ZaidToolContext,
-  confirmed = false
+  confirmed = false,
+  fromUntrustedSource = false
 ): Promise<ZaidToolResult> {
   // Fail-closed strict Admin authorization guard
   if (!ctx.profile || ctx.profile.role !== 'admin' || !ctx.profile.is_active) {
@@ -498,7 +524,16 @@ export async function executeZaidToolCall(
   const action = getStr(args, 'action').toLowerCase();
 
   if (!confirmed && isSensitiveZaidToolInvocation(fn, args)) {
-    const pendingAction = buildPendingActionCard(fn, args, ctx);
+    const pendingAction = buildPendingActionCard(fn, args, ctx, false);
+    return {
+      executed: false,
+      requiresConfirmation: true,
+      message: `بانتظار تأكيدك: ${pendingAction.titleArabic}`,
+      pendingAction,
+    };
+  }
+  if (!confirmed && fromUntrustedSource && isUntrustedSourceZaidWriteInvocation(fn, args)) {
+    const pendingAction = buildPendingActionCard(fn, args, ctx, true);
     return {
       executed: false,
       requiresConfirmation: true,
@@ -571,7 +606,12 @@ export async function executeZaidToolCall(
             c.total_amount,
             ctx.tasks
               .filter((t) => t.contract_id === c.id)
-              .map((t) => ({ actual_hours_spent: t.actual_hours_spent, hourly_rate: memberRateMap.get(t.assigned_to_user_id) })),
+              .map((t) => ({
+                actual_hours_spent: t.actual_hours_spent,
+                hourly_rate: memberRateMap.get(t.assigned_to_user_id),
+                is_timer_running: t.is_timer_running,
+                timer_started_at: t.timer_started_at,
+              })),
             c.status
           );
           const paidAmt = alloc.get(c.id)?.effectivePaid ?? 0;
@@ -1766,6 +1806,248 @@ export async function executeZaidToolCall(
       return { executed: true, message: `تم تجهيز ملخص كشف حساب العميل (${client.full_name}).`, payload: { client: client.full_name, summary } };
     }
 
+    case 'manage_memory': {
+      const validCats: ZaidMemoryCategory[] = ['preference', 'client_note', 'workflow', 'fact', 'correction'];
+      if (action === 'list') {
+        const q = getStr(args, 'query');
+        const list = q ? rankRelevantMemories(ctx.memories, q, 30) : ctx.memories.slice(0, 30);
+        return {
+          executed: true,
+          message: `يوجد ${list.length} ذكرى محفوظة في الذاكرة الموحدة.`,
+          payload: { memories: list.map((m) => ({ id: m.id, category: m.category, key: m.key, content: m.content, importance: m.importance })) },
+        };
+      }
+      if (action === 'save' || action === 'add') {
+        const catRaw = getStr(args, 'category').toLowerCase();
+        const cat = validCats.includes(catRaw as ZaidMemoryCategory) ? (catRaw as ZaidMemoryCategory) : 'preference';
+        const key = getStr(args, 'key') || `mem_${Date.now().toString(36)}`;
+        const content = getStr(args, 'content');
+        const imp = getInt(args, 3, 'importance');
+        const res = await upsertZaidMemoryRow(cat, key, content, imp, ctx.memories);
+        if (!res.ok) return { executed: false, message: res.error ?? 'تعذر حفظ الذكرى.', error: res.error };
+        await syncAfterMutation(ctx, true);
+        return { executed: true, message: `تم حفظ القاعدة في الذاكرة الموحدة: ${key}`, payload: { memory: res.row } };
+      }
+      const memId = getStr(args, 'memory_id', 'id');
+      const memQuery = getStr(args, 'query', 'key');
+      const target =
+        (memId && ctx.memories.find((m) => m.id === memId)) ||
+        fuzzyFindBestMatch(memQuery, ctx.memories, (m) => m.key, (m) => m.content);
+      if (!target) {
+        return { executed: false, message: 'لم يتم العثور على الذكرى المطلوبة.', error: 'Memory not found' };
+      }
+      if (action === 'delete') {
+        const { error } = await supabase.from('zaid_memories').delete().eq('id', target.id);
+        if (error) return { executed: false, message: error.message, error: error.message };
+        await syncAfterMutation(ctx, true);
+        return { executed: true, message: `تم حذف الذكرى (${target.key}) من الذاكرة الموحدة.` };
+      }
+      if (action === 'update') {
+        const nextContent = getStr(args, 'content') || target.content;
+        const nextKey = getStr(args, 'key') || target.key;
+        const catRaw = getStr(args, 'category').toLowerCase();
+        const nextCat = validCats.includes(catRaw as ZaidMemoryCategory) ? (catRaw as ZaidMemoryCategory) : target.category;
+        const nextImp = args.importance !== undefined ? Math.max(1, Math.min(5, getInt(args, target.importance, 'importance'))) : target.importance;
+        const { error } = await supabase
+          .from('zaid_memories')
+          .update({ key: nextKey, content: nextContent, category: nextCat, importance: nextImp, last_used_at: nowIso })
+          .eq('id', target.id);
+        if (error) return { executed: false, message: error.message, error: error.message };
+        await syncAfterMutation(ctx, true);
+        return { executed: true, message: `تم تحديث الذكرى (${nextKey}) بنجاح.` };
+      }
+      return { executed: false, message: `إجراء غير مدعوم لإدارة الذاكرة: ${action}`, error: 'Unsupported action' };
+    }
+
+    case 'manage_contract_templates': {
+      const builtInTemplates = [
+        { key: 'social_media_retainer', name: 'باقة إدارة سوشيال ميديا شهرية', total_price: 4500, delivery_days: 30, is_retainer: true, description: 'إدارة حسابات، خطة محتوى، تصاميم وريلز شهرية' },
+        { key: 'brand_identity_full', name: 'باقة هوية بصرية كاملة', total_price: 6500, delivery_days: 21, is_retainer: false, description: 'شعار، دليل ألوان وخطوط، قرطاسية وهوية سوشيال ميديا' },
+        { key: 'website_ecommerce_pro', name: 'باقة متجر إلكتروني وموقع احترافي', total_price: 12000, delivery_days: 35, is_retainer: false, description: 'تصميم UI/UX، تطوير كامل، بوابة دفع وتدريب لوحة التحكم' },
+      ];
+      const customExts = ctx.extensions.filter((e) => e.extension_type === 'ContractTemplate' && e.is_enabled);
+      const customTemplates = customExts.map((e) => {
+        try {
+          const parsed = JSON.parse(e.payload_json || '{}') as Record<string, unknown>;
+          return {
+            id: e.id,
+            key: e.key,
+            name: String(parsed.name || e.display_title || e.key),
+            total_price: parseFlexibleNumber(parsed.total_price ?? parsed.TotalPrice, 0),
+            delivery_days: Math.max(1, Math.round(parseFlexibleNumber(parsed.delivery_days ?? parsed.DeliveryDays, 30))),
+            is_retainer: Boolean(parsed.is_retainer ?? parsed.IsRetainer ?? false),
+            description: String(parsed.description ?? parsed.Description ?? ''),
+            is_custom: true,
+          };
+        } catch {
+          return { id: e.id, key: e.key, name: e.display_title, total_price: 0, delivery_days: 30, is_retainer: false, description: '', is_custom: true };
+        }
+      });
+      const allTemplates = [...builtInTemplates.map((t) => ({ ...t, id: '', is_custom: false })), ...customTemplates];
+
+      if (action === 'list') {
+        return { executed: true, message: `يوجد ${allTemplates.length} قالب باقة عقد متاح.`, payload: { templates: allTemplates } };
+      }
+      if (action === 'save') {
+        const name = getStr(args, 'name', 'title');
+        const key = sanitizeExtensionKey(getStr(args, 'key') || name, 'tpl');
+        const price = parsePositiveMoney(String(args.total_price ?? '')) ?? 0;
+        if (!name || price <= 0) {
+          return { executed: false, message: 'لحفظ قالب عقد يلزم الاسم والسعر الإجمالي (أكبر من صفر).', error: 'Missing template fields' };
+        }
+        const existing = customExts.find((e) => e.key.toLowerCase() === key.toLowerCase());
+        const { error } = await supabase.from('agency_custom_extensions').upsert(
+          {
+            id: existing?.id ?? crypto.randomUUID(),
+            extension_type: 'ContractTemplate',
+            key,
+            display_title: name,
+            payload_json: JSON.stringify({
+              name,
+              description: getStr(args, 'description'),
+              total_price: price,
+              delivery_days: Math.max(1, getInt(args, 30, 'delivery_days')),
+              is_retainer: getBool(args, false, 'is_retainer'),
+            }),
+            is_enabled: true,
+            updated_at: nowIso,
+          },
+          { onConflict: 'extension_type,key' }
+        );
+        if (error) return { executed: false, message: error.message, error: error.message };
+        await syncAfterMutation(ctx);
+        return { executed: true, message: `تم حفظ قالب الباقة (${name}) بقيمة ${formatIls(price)}.`, payload: { key, name, total_price: price } };
+      }
+      if (action === 'delete') {
+        const keyQ = getStr(args, 'key', 'name');
+        const ext = customExts.find((e) => e.key.toLowerCase() === keyQ.toLowerCase()) || fuzzyFindBestMatch(keyQ, customExts, (e) => e.display_title, (e) => e.key);
+        if (!ext) return { executed: false, message: 'القالب المخصص غير موجود أو أنه قالب أساسي مدمج.', error: 'Template not found' };
+        const { error } = await supabase.from('agency_custom_extensions').delete().eq('id', ext.id);
+        if (error) return { executed: false, message: error.message, error: error.message };
+        await syncAfterMutation(ctx);
+        return { executed: true, message: `تم حذف قالب العقد (${ext.display_title}).` };
+      }
+      if (action === 'apply') {
+        const keyQ = getStr(args, 'key', 'name');
+        const tpl = allTemplates.find((t) => t.key.toLowerCase() === keyQ.toLowerCase()) || fuzzyFindBestMatch(keyQ, allTemplates, (t) => t.name, (t) => t.key);
+        const client = resolveClient(args, ctx);
+        if (!tpl || !client) {
+          return { executed: false, message: 'يرجى تحديد قالب صالح وعميل موجود لتطبيق الباقة.', error: 'Missing template or client' };
+        }
+        const finalPrice = parsePositiveMoney(String(args.total_price ?? '')) ?? tpl.total_price;
+        const contractTitle = getStr(args, 'title') || tpl.name;
+        return executeZaidToolCall(
+          'manage_contract',
+          {
+            action: 'add',
+            client_id: client.id,
+            title: contractTitle,
+            total_amount: finalPrice,
+            delivery_days: tpl.delivery_days,
+            project_scope: tpl.description,
+            is_retainer: tpl.is_retainer,
+            decompose_to_tasks: true,
+          },
+          ctx,
+          true,
+          false
+        );
+      }
+      return { executed: false, message: `إجراء غير مدعوم لقوالب العقود: ${action}`, error: 'Unsupported action' };
+    }
+
+    case 'get_project_profitability': {
+      const onlyActive = getBool(args, false, 'only_active');
+      const query = getStr(args, 'query');
+      const contractId = getStr(args, 'contract_id');
+      const memberRateMap = new Map(
+        ctx.members.map((m) => [m.id, m.monthly_rate_or_salary > 0 ? Math.round((m.monthly_rate_or_salary / 160) * 100) / 100 : 50])
+      );
+      const clientNameMap = new Map(ctx.clients.map((c) => [c.id, c.full_name]));
+      let list = ctx.contracts.filter((c) => c.status !== 4);
+      if (onlyActive) list = list.filter((c) => c.status === 2);
+      if (contractId) {
+        list = list.filter((c) => c.id === contractId);
+      } else if (query) {
+        const qNorm = normalizeArabic(query);
+        list = list.filter((c) => {
+          const clName = clientNameMap.get(c.client_id) ?? '';
+          return normalizeArabic(`${c.title} ${c.contract_number} ${clName}`).includes(qNorm);
+        });
+      }
+
+      const items = list.slice(0, 25).map((c) => {
+        const cTasks = ctx.tasks.filter((t) => t.contract_id === c.id);
+        const prof = calculateContractProfitability(
+          c.total_amount,
+          cTasks.map((t) => ({
+            actual_hours_spent: t.actual_hours_spent,
+            hourly_rate: memberRateMap.get(t.assigned_to_user_id),
+            is_timer_running: t.is_timer_running,
+            timer_started_at: t.timer_started_at,
+          })),
+          c.status
+        );
+        return {
+          contract_id: c.id,
+          contract_number: c.contract_number,
+          title: c.title,
+          client_name: clientNameMap.get(c.client_id) ?? '—',
+          agreed_amount: c.total_amount,
+          logged_hours: prof.loggedHours,
+          labor_cost: prof.laborCost,
+          net_profit: prof.netProfit,
+          margin_percent: prof.marginPct,
+          has_running_timer: cTasks.some((t) => t.is_timer_running),
+        };
+      });
+      const totalAgreed = roundMoney(items.reduce((s, x) => s + x.agreed_amount, 0));
+      const totalLabor = roundMoney(items.reduce((s, x) => s + x.labor_cost, 0));
+      const totalNet = roundMoney(totalAgreed - totalLabor);
+      return {
+        executed: true,
+        message: `تم تحليل ربحية ${items.length} مشروع (شاملة المؤقتات الشغالة). صافي الربح: ${formatIls(totalNet)}.`,
+        payload: { count: items.length, total_agreed: totalAgreed, total_labor_cost: totalLabor, total_net_profit: totalNet, projects: items },
+      };
+    }
+
+    case 'prepare_whatsapp_message': {
+      const kind = (getStr(args, 'kind') || 'general').toLowerCase();
+      const client = resolveClient(args, ctx);
+      if (!client) {
+        return { executed: false, message: 'لم يتم العثور على العميل لتجهيز رسالة واتساب.', error: 'Client not found' };
+      }
+      const digits = (client.phone || '').replace(/\D/g, '');
+      const summary = calculateClientFinancials(
+        ctx.contracts.filter((c) => c.client_id === client.id),
+        ctx.payments.filter((p) => p.client_id === client.id)
+      );
+      const customNote = getStr(args, 'custom_note');
+      let messageText = `مرحباً أستاذ ${client.full_name}، تحياتنا من فريق Vivid Pulse.`;
+      if (kind === 'debt') {
+        messageText = `مرحباً أستاذ ${client.full_name}، نودّ تذكيركم بلطف بكشف حسابكم الحالي في Vivid Pulse.\nإجمالي التعاقدات: ${formatIls(summary.totalAgreed)}\nالمدفوع: ${formatIls(summary.totalPaid)}\nالرصيد المتبقي: ${formatIls(summary.remainingBalance)}\nيمكنكم المتابعة عبر البوابة: ${CANONICAL_PORTAL_URL}`;
+      } else if (kind === 'contract') {
+        const ctr = resolveContract(args, ctx) ?? ctx.contracts.find((c) => c.client_id === client.id && c.status !== 4);
+        const trackUrl = ctr?.tracking_token ? `${CANONICAL_PORTAL_URL}/?track=${encodeURIComponent(ctr.tracking_token)}` : CANONICAL_PORTAL_URL;
+        messageText = `مرحباً أستاذ ${client.full_name}، هذا ملخص مشروعكم «${ctr?.title ?? 'المشروع النشط'}» في Vivid Pulse.\nقيمة العقد: ${formatIls(ctr?.total_amount ?? 0)}\nرابط التتبع المباشر: ${trackUrl}`;
+      } else if (kind === 'check') {
+        const chkNum = getStr(args, 'check_number');
+        const chk = ctx.checks.find((ch) => ch.client_id === client.id && (!chkNum || ch.check_number === chkNum));
+        messageText = chk
+          ? `مرحباً أستاذ ${client.full_name}، تذكير بخصوص الشيك رقم #${chk.check_number} (${chk.bank_name}) بمبلغ ${formatIls(chk.amount)} المستحق بتاريخ ${safeDateSlice(chk.due_date)}.`
+          : `مرحباً أستاذ ${client.full_name}، نود متابعة تفاصيل الشيكات المستحقة في حسابكم لدى Vivid Pulse.`;
+      }
+      if (customNote) messageText += `\n${customNote}`;
+      const url = digits
+        ? `https://api.whatsapp.com/send?phone=${digits}&text=${encodeURIComponent(messageText)}`
+        : `https://api.whatsapp.com/send?text=${encodeURIComponent(messageText)}`;
+      return {
+        executed: true,
+        message: `تم تجهيز رسالة ورابط واتساب للعميل (${client.full_name}).`,
+        payload: { client_name: client.full_name, phone: client.phone, kind, message_text: messageText, whatsapp_url: url },
+      };
+    }
+
     case 'delete_record':
     case 'delete_client':
     case 'delete_contract':
@@ -1861,7 +2143,7 @@ export async function executeZaidToolCall(
         const subTool = String(step.tool ?? '').trim();
         if (!subTool || subTool === 'execute_batch_actions') continue;
         const resolvedArgs = resolveRefs(step.args && typeof step.args === 'object' ? step.args : {}) as Record<string, unknown>;
-        const subRes = await executeZaidToolCall(subTool, resolvedArgs, ctx, confirmed);
+        const subRes = await executeZaidToolCall(subTool, resolvedArgs, ctx, confirmed, fromUntrustedSource);
         stepPayloads.push(subRes.payload ?? {});
         if (subRes.executed) logs.push(subRes.message);
         if (subRes.requiresConfirmation && subRes.pendingAction) pending.push(subRes.pendingAction);
@@ -2113,7 +2395,7 @@ export async function runZaidConversationTurn(params: {
         parsedArgs = {};
       }
 
-      const execRes = await executeZaidToolCall(inv.name, parsedArgs, liveCtx, false);
+      const execRes = await executeZaidToolCall(inv.name, parsedArgs, liveCtx, false, attachments.length > 0);
       if (execRes.executed) {
         actionLogs.push(execRes.message);
         params.onToolActivity?.(execRes.message);

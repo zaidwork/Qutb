@@ -452,6 +452,7 @@ public class SupabaseCloudService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/functions/v1/admin-manage-users");
             req.Headers.Add("apikey", Config.PublishableKey);
+            req.Headers.Add("x-region", "ap-northeast-1");
             req.Content = new StringContent(JsonSerializer.Serialize(new { action = "desktop_login_roster" }), Encoding.UTF8, "application/json");
 
             using var resp = await _http.SendAsync(req, ct);
@@ -513,6 +514,7 @@ public class SupabaseCloudService : IDisposable
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/functions/v1/admin-manage-users");
             req.Headers.Add("apikey", Config.PublishableKey);
+            req.Headers.Add("x-region", "ap-northeast-1");
             req.Content = new StringContent(
                 JsonSerializer.Serialize(new { action = "desktop_account_signin", account_id = accountId, password }),
                 Encoding.UTF8,
@@ -1200,6 +1202,16 @@ public class SupabaseCloudService : IDisposable
         return res;
     }
 
+    private static readonly DateTime LegacyBaselineUtc = new(2020, 1, 2, 0, 0, 0, DateTimeKind.Utc);
+
+    public static DateTime NormalizeSyncTimestamp(DateTime dt)
+    {
+        var utc = dt.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(dt, DateTimeKind.Utc)
+            : dt.ToUniversalTime();
+        return utc <= LegacyBaselineUtc ? DateTime.UtcNow : utc;
+    }
+
     /// <summary>
     /// بناء حمولة عضو فريق آمنة للمزامنة السحابية دون أي حقول كلمات سر محلية (PasswordHash / AccessPinHash).
     /// </summary>
@@ -1216,22 +1228,7 @@ public class SupabaseCloudService : IDisposable
         monthly_rate_or_salary = m.MonthlyRateOrSalary,
         is_active = m.IsActive,
         created_at = m.CreatedAt.ToUniversalTime(),
-        updated_at = DateTime.UtcNow
-    };
-
-    private static object ToStableCloudTeamMemberKey(TeamMember m) => new
-    {
-        id = m.Id,
-        full_name = m.FullName,
-        username = m.Username,
-        role_type = (int)m.Role,
-        custom_role_key = m.CustomRoleKey ?? string.Empty,
-        custom_role_title = m.CustomRoleTitle ?? string.Empty,
-        phone = m.Phone,
-        email = m.Email,
-        monthly_rate_or_salary = m.MonthlyRateOrSalary,
-        is_active = m.IsActive,
-        created_at = m.CreatedAt.ToUniversalTime()
+        updated_at = NormalizeSyncTimestamp(m.UpdatedAtUtc)
     };
 
     /// <summary>
@@ -1485,6 +1482,44 @@ public class SupabaseCloudService : IDisposable
         idx.ExecuteNonQuery();
     }
 
+    /// <summary>
+    /// [LOG-02] ضمان وجود عمود UpdatedAtUtc في الجداول المحلية القابلة للمزامنة لمنع تعارض وطمس التعديلات متعددة الأجهزة.
+    /// </summary>
+    public static void EnsureLocalSyncTimestampSchema(SqliteConnection conn)
+    {
+        string[] tables = ["Clients", "TeamMembers", "Contracts", "BankChecks", "PaymentRecords", "TaskItems"];
+        foreach (var table in tables)
+        {
+            using (var existsCmd = conn.CreateCommand())
+            {
+                existsCmd.CommandText = $"SELECT 1 FROM sqlite_master WHERE type='table' AND name='{table}';";
+                if (existsCmd.ExecuteScalar() is null) continue;
+            }
+
+            bool hasCol = false;
+            using (var pragma = conn.CreateCommand())
+            {
+                pragma.CommandText = $"PRAGMA table_info({table});";
+                using var reader = pragma.ExecuteReader();
+                while (reader.Read())
+                {
+                    if (string.Equals(reader.GetString(1), "UpdatedAtUtc", StringComparison.OrdinalIgnoreCase))
+                    {
+                        hasCol = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasCol)
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = $"ALTER TABLE {table} ADD COLUMN UpdatedAtUtc TEXT NOT NULL DEFAULT '2020-01-01 00:00:00';";
+                alter.ExecuteNonQuery();
+            }
+        }
+    }
+
     private static ExpenseCategory ClampExpenseCategory(int raw) =>
         Enum.IsDefined(typeof(ExpenseCategory), raw) ? (ExpenseCategory)raw : ExpenseCategory.Other;
 
@@ -1712,6 +1747,42 @@ public class SupabaseCloudService : IDisposable
         return cloudUpdatedUtc > lastSyncUtc.Value;
     }
 
+    /// <summary>
+    /// [LOG-02] حسم التعارض لكل صف (Last-Write-Wins): لا تطمس التعديلات المحلية الأحدث من آخر مزامنة إلا إذا كانت النسخة السحابية أحدث فعلياً.
+    /// </summary>
+    public static bool ShouldApplyCloudUpdate(DateTime? lastSyncUtc, DateTime cloudUpdatedUtc, DateTime localUpdatedUtc)
+    {
+        if (cloudUpdatedUtc <= DateTime.MinValue.AddDays(1))
+            return false;
+        var localNorm = localUpdatedUtc.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(localUpdatedUtc, DateTimeKind.Utc)
+            : localUpdatedUtc.ToUniversalTime();
+        if (lastSyncUtc.HasValue && lastSyncUtc.Value > DateTime.MinValue.AddDays(1) && localNorm > lastSyncUtc.Value)
+        {
+            return cloudUpdatedUtc > localNorm;
+        }
+        return ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdatedUtc);
+    }
+
+    /// <summary>
+    /// [LOG-02] تحديد ما إذا كان الصف المحلي يحتاج فعلياً للرفع للسحابة (جديد غير موجود سحابياً أو معدّل محلياً بعد آخر مزامنة وبعد نسخة السحابة).
+    /// يمنع إعادة ختم updated_at للصفوف غير المعدّلة وطمس تعديلات الأجهزة الأخرى.
+    /// </summary>
+    public static bool ShouldPushLocalRow(DateTime? lastSyncUtc, DateTime localUpdatedUtc, DateTime? cloudUpdatedUtc, bool existsInCloud)
+    {
+        if (!existsInCloud) return true;
+        var localNorm = localUpdatedUtc.Kind == DateTimeKind.Unspecified
+            ? DateTime.SpecifyKind(localUpdatedUtc, DateTimeKind.Utc)
+            : localUpdatedUtc.ToUniversalTime();
+        if (localNorm <= LegacyBaselineUtc)
+            return false;
+        if (cloudUpdatedUtc.HasValue && localNorm <= cloudUpdatedUtc.Value)
+            return false;
+        if (!lastSyncUtc.HasValue || lastSyncUtc.Value <= DateTime.MinValue.AddDays(1))
+            return true;
+        return localNorm > lastSyncUtc.Value;
+    }
+
     public static string NormalizeZaidMemoryCategory(string? raw)
     {
         var clean = (raw ?? string.Empty).Trim().ToLowerInvariant();
@@ -1788,13 +1859,14 @@ public class SupabaseCloudService : IDisposable
                         Email = cloudEmail,
                         Address = cloudAddress,
                         Notes = cloudNotes,
-                        CreatedAt = cc.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var dt) ? dt.ToLocalTime() : DateTime.Now
+                        CreatedAt = cc.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var dt) ? dt.ToLocalTime() : DateTime.Now,
+                        UpdatedAtUtc = cloudClientUpdatedUtc > DateTime.MinValue.AddDays(1) ? cloudClientUpdatedUtc : DateTime.UtcNow
                     };
                     db.Clients.Add(addedClient);
                     localClientsMap[cid] = addedClient;
                     pulled++;
                 }
-                else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudClientUpdatedUtc))
+                else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudClientUpdatedUtc, existingClient.UpdatedAtUtc))
                 {
                     bool changed = false;
                     if (!string.IsNullOrWhiteSpace(cloudFullName) && existingClient.FullName != cloudFullName) { existingClient.FullName = cloudFullName; changed = true; }
@@ -1803,7 +1875,11 @@ public class SupabaseCloudService : IDisposable
                     if (existingClient.Email != cloudEmail) { existingClient.Email = cloudEmail; changed = true; }
                     if (existingClient.Address != cloudAddress) { existingClient.Address = cloudAddress; changed = true; }
                     if (existingClient.Notes != cloudNotes) { existingClient.Notes = cloudNotes; changed = true; }
-                    if (changed) pulled++;
+                    if (changed)
+                    {
+                        existingClient.UpdatedAtUtc = cloudClientUpdatedUtc;
+                        pulled++;
+                    }
                 }
             }
 
@@ -1924,14 +2000,15 @@ public class SupabaseCloudService : IDisposable
                         MonthlyRateOrSalary = cloudSalary,
                         IsActive = cloudActive,
                         CreatedAt = cm.TryGetProperty("created_at", out var caEl) && caEl.ValueKind == JsonValueKind.String && caEl.TryGetDateTime(out var cadt)
-                            ? cadt.ToLocalTime() : DateTime.Now
+                            ? cadt.ToLocalTime() : DateTime.Now,
+                        UpdatedAtUtc = cloudMemberUpdatedUtc > DateTime.MinValue.AddDays(1) ? cloudMemberUpdatedUtc : DateTime.UtcNow
                     };
                     db.TeamMembers.Add(addedMember);
                     localMembersMap[mid] = addedMember;
                     localUsernames.Add(safeUsername);
                     pulled++;
                 }
-                else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudMemberUpdatedUtc))
+                else if (ShouldApplyCloudUpdate(lastSyncUtc, cloudMemberUpdatedUtc, lmem.UpdatedAtUtc))
                 {
                     bool changed = false;
                     bool isPrimaryAdmin = string.Equals(lmem.Username, "admin", StringComparison.OrdinalIgnoreCase);
@@ -1949,7 +2026,11 @@ public class SupabaseCloudService : IDisposable
                         if (lmem.Role != safeRole) { lmem.Role = safeRole; changed = true; }
                         if (lmem.IsActive != cloudActive) { lmem.IsActive = cloudActive; changed = true; }
                     }
-                    if (changed) pulled++;
+                    if (changed)
+                    {
+                        lmem.UpdatedAtUtc = cloudMemberUpdatedUtc;
+                        pulled++;
+                    }
                 }
             }
 
@@ -1989,7 +2070,8 @@ public class SupabaseCloudService : IDisposable
                         ClientSignedAtUtc = cctr.TryGetProperty("client_signed_at", out var csaEl) && csaEl.ValueKind == JsonValueKind.String && csaEl.TryGetDateTime(out var csadt)
                             ? DateTime.SpecifyKind(csadt.ToUniversalTime(), DateTimeKind.Utc) : null,
                         ClientSignatureCode = GetStringSafe(cctr, "client_signature_code"),
-                        CreatedAt = cctr.TryGetProperty("created_at", out var caEl) && caEl.ValueKind == JsonValueKind.String && caEl.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
+                        CreatedAt = cctr.TryGetProperty("created_at", out var caEl) && caEl.ValueKind == JsonValueKind.String && caEl.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now,
+                        UpdatedAtUtc = cctr.TryGetProperty("updated_at", out var cUpAdd) && cUpAdd.ValueKind == JsonValueKind.String && cUpAdd.TryGetDateTime(out var cUpAddDt) ? cUpAddDt.ToUniversalTime() : DateTime.UtcNow
                     };
                     db.Contracts.Add(addedCtr);
                     localContractsMap[ctrId] = addedCtr;
@@ -1999,29 +2081,35 @@ public class SupabaseCloudService : IDisposable
                 {
                     var cloudUpdated = cctr.TryGetProperty("updated_at", out var upEl) && upEl.ValueKind == JsonValueKind.String && upEl.TryGetDateTime(out var upDt)
                         ? upDt.ToUniversalTime() : DateTime.MinValue;
-                    if (ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdated))
+                    if (ShouldApplyCloudUpdate(lastSyncUtc, cloudUpdated, lctr.UpdatedAtUtc))
                     {
+                        bool ctrChanged = false;
                         var cloudCtrTitle = GetStringSafe(cctr, "title");
-                        if (!string.IsNullOrWhiteSpace(cloudCtrTitle) && lctr.Title != cloudCtrTitle) { lctr.Title = cloudCtrTitle; pulled++; }
+                        if (!string.IsNullOrWhiteSpace(cloudCtrTitle) && lctr.Title != cloudCtrTitle) { lctr.Title = cloudCtrTitle; ctrChanged = true; }
                         var cloudScope = GetStringSafe(cctr, "project_scope");
                         if (cctr.TryGetProperty("project_scope", out var scEl) && scEl.ValueKind == JsonValueKind.String && lctr.ProjectScope != cloudScope)
                         {
                             lctr.ProjectScope = cloudScope;
-                            pulled++;
+                            ctrChanged = true;
                         }
                         if (cctr.TryGetProperty("delivery_deadline", out var ddUpEl) && ddUpEl.ValueKind == JsonValueKind.String && ddUpEl.TryGetDateTime(out var ddUpDt))
                         {
                             var localDd = ddUpDt.ToLocalTime();
-                            if (Math.Abs((lctr.DeliveryDeadline - localDd).TotalMinutes) > 1) { lctr.DeliveryDeadline = localDd; pulled++; }
+                            if (Math.Abs((lctr.DeliveryDeadline - localDd).TotalMinutes) > 1) { lctr.DeliveryDeadline = localDd; ctrChanged = true; }
                         }
                         if (cctr.TryGetProperty("status", out var stUpEl) && stUpEl.ValueKind == JsonValueKind.Number && stUpEl.TryGetInt32(out var newStInt) && Enum.IsDefined(typeof(ContractStatus), newStInt))
                         {
                             var newSt = (ContractStatus)newStInt;
-                            if (lctr.Status != newSt) { lctr.Status = newSt; pulled++; }
+                            if (lctr.Status != newSt) { lctr.Status = newSt; ctrChanged = true; }
                         }
                         if (cctr.TryGetProperty("total_amount", out var amUpEl) && amUpEl.ValueKind == JsonValueKind.Number && amUpEl.TryGetDecimal(out var newAmt) && newAmt >= 0m && lctr.TotalAmount != newAmt)
                         {
                             lctr.TotalAmount = newAmt;
+                            ctrChanged = true;
+                        }
+                        if (ctrChanged)
+                        {
+                            lctr.UpdatedAtUtc = cloudUpdated;
                             pulled++;
                         }
                     }
@@ -2096,12 +2184,9 @@ public class SupabaseCloudService : IDisposable
                 }
             }
 
-            using (var taskGet = CreateRestRequest(HttpMethod.Get, "task_items?select=*", _accessToken))
-            using (var taskResp = await _http.SendAsync(taskGet))
+            var cloudTasks = await GetTableAsync<JsonElement>("task_items?select=*");
             {
-                if (taskResp.IsSuccessStatusCode)
                 {
-                    var cloudTasks = JsonSerializer.Deserialize<List<JsonElement>>(await taskResp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
                     var localTasks = await db.TaskItems.ToDictionaryAsync(t => t.Id);
                     foreach (var ct in cloudTasks)
                     {
@@ -2152,7 +2237,8 @@ public class SupabaseCloudService : IDisposable
                                 CompletedAt = cloudStatus == TaskItemStatus.Completed ? (cloudCompletedAt ?? DateTime.Now) : null,
                                 MaxFreeRevisions = Math.Max(0, GetIntSafe(ct, "max_free_revisions", 2)),
                                 CurrentRevisionsCount = cloudRevs,
-                                CreatedAt = ct.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now
+                                CreatedAt = ct.TryGetProperty("created_at", out var ca) && ca.ValueKind == JsonValueKind.String && ca.TryGetDateTime(out var cadt) ? cadt.ToLocalTime() : DateTime.Now,
+                                UpdatedAtUtc = cloudTaskUpdatedUtc > DateTime.MinValue.AddDays(1) ? cloudTaskUpdatedUtc : DateTime.UtcNow
                             };
                             db.TaskItems.Add(addedTask);
                             localTasks[tid] = addedTask;
@@ -2160,7 +2246,7 @@ public class SupabaseCloudService : IDisposable
                             continue;
                         }
 
-                        if (ShouldApplyCloudUpdate(lastSyncUtc, cloudTaskUpdatedUtc))
+                        if (ShouldApplyCloudUpdate(lastSyncUtc, cloudTaskUpdatedUtc, lt.UpdatedAtUtc))
                         {
                             bool changed = false;
                             if (!string.IsNullOrWhiteSpace(cloudTitle) && lt.Title != cloudTitle) { lt.Title = cloudTitle; changed = true; }
@@ -2177,6 +2263,7 @@ public class SupabaseCloudService : IDisposable
                             if (changed)
                             {
                                 lt.CompletedAt = cloudStatus == TaskItemStatus.Completed ? (cloudCompletedAt ?? lt.CompletedAt ?? DateTime.Now) : null;
+                                lt.UpdatedAtUtc = cloudTaskUpdatedUtc;
                                 pulled++;
                             }
                         }
@@ -2218,14 +2305,15 @@ public class SupabaseCloudService : IDisposable
                         ReceivedDate = cch.TryGetProperty("issue_date", out var isd) && isd.ValueKind == JsonValueKind.String && isd.TryGetDateTime(out var isdt) ? isdt.ToLocalTime() : DateTime.Now,
                         DueDate = cch.TryGetProperty("due_date", out var dud) && dud.ValueKind == JsonValueKind.String && dud.TryGetDateTime(out var dudt) ? dudt.ToLocalTime() : DateTime.Now.AddDays(30),
                         Status = cStatus,
-                        Notes = GetStringSafe(cch, "notes")
+                        Notes = GetStringSafe(cch, "notes"),
+                        UpdatedAtUtc = cloudCheckUpdatedUtc > DateTime.MinValue.AddDays(1) ? cloudCheckUpdatedUtc : DateTime.UtcNow
                     };
                     db.BankChecks.Add(lch);
                     localChecksMap[chId] = lch;
                     pulled++;
                 }
                 else if (lch.Status != cStatus &&
-                         ShouldApplyCloudUpdate(lastSyncUtc, cloudCheckUpdatedUtc) &&
+                         ShouldApplyCloudUpdate(lastSyncUtc, cloudCheckUpdatedUtc, lch.UpdatedAtUtc) &&
                          cStatus is CheckStatus.Cleared or CheckStatus.Bounced or CheckStatus.Deposited or CheckStatus.InVault)
                 {
                     if (cStatus == CheckStatus.Bounced)
@@ -2244,6 +2332,7 @@ public class SupabaseCloudService : IDisposable
                     {
                         lch.Status = cStatus;
                     }
+                    lch.UpdatedAtUtc = cloudCheckUpdatedUtc;
                     pulled++;
                 }
             }
@@ -2261,9 +2350,10 @@ public class SupabaseCloudService : IDisposable
                     ? pUpDt.ToUniversalTime() : DateTime.MinValue;
                 if (localPaymentsMap.TryGetValue(pid, out var existingPay))
                 {
-                    if (ShouldApplyCloudUpdate(lastSyncUtc, cloudPayUpdatedUtc) && existingPay.IsConfirmed != cloudConfirmed)
+                    if (ShouldApplyCloudUpdate(lastSyncUtc, cloudPayUpdatedUtc, existingPay.UpdatedAtUtc) && existingPay.IsConfirmed != cloudConfirmed)
                     {
                         existingPay.IsConfirmed = cloudConfirmed;
+                        existingPay.UpdatedAtUtc = cloudPayUpdatedUtc;
                         pulled++;
                     }
                     continue;
@@ -2293,7 +2383,8 @@ public class SupabaseCloudService : IDisposable
                     Method = cp.TryGetProperty("method", out var mEl) ? (PaymentMethod)mEl.GetInt32() : PaymentMethod.Cash,
                     ReferenceNumber = cp.TryGetProperty("reference_number", out var rn) ? rn.GetString() ?? "" : "",
                     Notes = cp.TryGetProperty("notes", out var nt) ? nt.GetString() ?? "" : "",
-                    IsConfirmed = cloudConfirmed
+                    IsConfirmed = cloudConfirmed,
+                    UpdatedAtUtc = cloudPayUpdatedUtc > DateTime.MinValue.AddDays(1) ? cloudPayUpdatedUtc : DateTime.UtcNow
                 };
                 db.PaymentRecords.Add(newPay);
                 localPaymentsMap[pid] = newPay;
@@ -2416,7 +2507,7 @@ public class SupabaseCloudService : IDisposable
 
             try
             {
-                var cloudZaidMsgs = await GetTableAsync<JsonElement>("zaid_chat_messages?select=*&order=created_at.desc&limit=200");
+                var cloudZaidMsgs = await GetTableAsync<JsonElement>("zaid_chat_messages?select=*&order=created_at.desc&limit=500");
                 if (cloudZaidMsgs.Count > 0)
                 {
                     var localZaidMsgs = await db.ZaidChatMessages.ToDictionaryAsync(m => m.Id);
@@ -2606,10 +2697,29 @@ public class SupabaseCloudService : IDisposable
                 return set;
             }
 
-            var cloudClientIds = ExtractCloudIds(cloudClients);
-            var cloudMemberIds = ExtractCloudIds(cloudMembers);
-            var cloudContractIds = ExtractCloudIds(cloudContracts);
-            var cloudCheckIds = ExtractCloudIds(cloudChecks);
+            static Dictionary<Guid, DateTime> ExtractCloudUpdatedMap(List<JsonElement> rows)
+            {
+                var map = new Dictionary<Guid, DateTime>();
+                foreach (var r in rows)
+                {
+                    if (r.TryGetProperty("id", out var idProp) && Guid.TryParse(idProp.GetString(), out var g))
+                    {
+                        var dt = r.TryGetProperty("updated_at", out var upEl) && upEl.ValueKind == JsonValueKind.String && upEl.TryGetDateTime(out var parsed)
+                            ? parsed.ToUniversalTime()
+                            : DateTime.MinValue;
+                        map[g] = dt;
+                    }
+                }
+                return map;
+            }
+
+            var cloudClientUpdated = ExtractCloudUpdatedMap(cloudClients);
+            var cloudMemberUpdated = ExtractCloudUpdatedMap(cloudMembers);
+            var cloudContractUpdated = ExtractCloudUpdatedMap(cloudContracts);
+            var cloudCheckUpdated = ExtractCloudUpdatedMap(cloudChecks);
+            var cloudPaymentUpdated = ExtractCloudUpdatedMap(cloudPayments);
+            var cloudTaskUpdated = ExtractCloudUpdatedMap(cloudTasks);
+            var cloudLeadUpdated = ExtractCloudUpdatedMap(cloudLeads);
             var cloudAdvanceIds = new HashSet<Guid>();
             try
             {
@@ -2618,88 +2728,74 @@ public class SupabaseCloudService : IDisposable
             }
             catch { }
 
-            // 2. دفع السجلات المحلية بترتيب المفاتيح الخارجية الصارم (الأب قبل الابن: clients -> team_members -> contracts -> bank_checks -> payment_records -> task_items -> expenses)
+            // 2. دفع السجلات المحلية المعدّلة أو الجديدة فقط (Delta Push) بترتيب المفاتيح الخارجية الصارم دون إعادة ختم الصفوف غير المعدّلة
             var rawClients = await db.Clients.AsNoTracking().OrderBy(c => c.Id).ToListAsync();
             var validClientIds = rawClients.Select(c => c.Id).ToHashSet();
-            var stableClients = rawClients.Select(c => new
-            {
-                id = c.Id,
-                full_name = c.FullName,
-                company_name = c.CompanyName,
-                phone = c.Phone,
-                email = c.Email,
-                address = c.Address,
-                notes = c.Notes,
-                created_at = c.CreatedAt.ToUniversalTime()
-            }).ToList();
-            var clients = rawClients.Select(c => new
-            {
-                id = c.Id,
-                full_name = c.FullName,
-                company_name = c.CompanyName,
-                phone = c.Phone,
-                email = c.Email,
-                address = c.Address,
-                notes = c.Notes,
-                created_at = c.CreatedAt.ToUniversalTime(),
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("clients", stableClients, clients, forcePush: rawClients.Any(c => !cloudClientIds.Contains(c.Id)));
+            var dirtyClients = rawClients
+                .Where(c => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    c.UpdatedAtUtc,
+                    cloudClientUpdated.TryGetValue(c.Id, out var cUp) ? cUp : null,
+                    cloudClientUpdated.ContainsKey(c.Id)))
+                .Select(c => new
+                {
+                    id = c.Id,
+                    full_name = c.FullName,
+                    company_name = c.CompanyName,
+                    phone = c.Phone,
+                    email = c.Email,
+                    address = c.Address,
+                    notes = c.Notes,
+                    created_at = c.CreatedAt.ToUniversalTime(),
+                    updated_at = NormalizeSyncTimestamp(c.UpdatedAtUtc)
+                }).ToList();
+            pushed += await UpsertTableAsync("clients", dirtyClients);
 
             var rawMembers = await db.TeamMembers.AsNoTracking().OrderBy(m => m.Id).ToListAsync();
             var validMemberIds = rawMembers.Select(m => m.Id).ToHashSet();
-            var stableMembers = rawMembers.Select(ToStableCloudTeamMemberKey).ToList();
-            var members = rawMembers.Select(ToSafeCloudTeamMemberDto).ToList();
-            pushed += await UpsertTableIfChangedAsync("team_members", stableMembers, members, forcePush: rawMembers.Any(m => !cloudMemberIds.Contains(m.Id)));
+            var dirtyMembers = rawMembers
+                .Where(m => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    m.UpdatedAtUtc,
+                    cloudMemberUpdated.TryGetValue(m.Id, out var mUp) ? mUp : null,
+                    cloudMemberUpdated.ContainsKey(m.Id)))
+                .Select(ToSafeCloudTeamMemberDto)
+                .ToList();
+            pushed += await UpsertTableAsync("team_members", dirtyMembers);
 
             var rawContracts = (await db.Contracts.AsNoTracking().OrderBy(c => c.Id).ToListAsync())
                 .Where(c => validClientIds.Contains(c.ClientId))
                 .ToList();
             var validContractIds = rawContracts.Select(c => c.Id).ToHashSet();
-            var stableContracts = rawContracts.Select(c => new
-            {
-                id = c.Id,
-                contract_number = c.ContractNumber,
-                title = c.Title,
-                client_id = c.ClientId,
-                total_amount = c.TotalAmount,
-                start_date = c.StartDate.ToUniversalTime(),
-                delivery_deadline = c.DeliveryDeadline.ToUniversalTime(),
-                status = (int)c.Status,
-                is_retainer = c.IsRetainer,
-                billing_day = c.BillingDay,
-                next_billing_date = c.NextBillingDate.HasValue ? c.NextBillingDate.Value.ToUniversalTime() : (DateTime?)null,
-                project_scope = c.ProjectScope,
-                terms_and_conditions = c.TermsAndConditions,
-                tracking_token = c.TrackingToken,
-                client_signed_name = c.ClientSignedName,
-                client_signed_at = AgencyOperationsHelper.NormalizeUtc(c.ClientSignedAtUtc),
-                client_signature_code = c.ClientSignatureCode,
-                created_at = c.CreatedAt.ToUniversalTime()
-            }).ToList();
-            var contracts = rawContracts.Select(c => new
-            {
-                id = c.Id,
-                contract_number = c.ContractNumber,
-                title = c.Title,
-                client_id = c.ClientId,
-                total_amount = c.TotalAmount,
-                start_date = c.StartDate.ToUniversalTime(),
-                delivery_deadline = c.DeliveryDeadline.ToUniversalTime(),
-                status = (int)c.Status,
-                is_retainer = c.IsRetainer,
-                billing_day = c.BillingDay,
-                next_billing_date = c.NextBillingDate.HasValue ? c.NextBillingDate.Value.ToUniversalTime() : (DateTime?)null,
-                project_scope = c.ProjectScope,
-                terms_and_conditions = c.TermsAndConditions,
-                tracking_token = c.TrackingToken,
-                client_signed_name = c.ClientSignedName,
-                client_signed_at = AgencyOperationsHelper.NormalizeUtc(c.ClientSignedAtUtc),
-                client_signature_code = c.ClientSignatureCode,
-                created_at = c.CreatedAt.ToUniversalTime(),
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("contracts", stableContracts, contracts, forcePush: rawContracts.Any(c => !cloudContractIds.Contains(c.Id)));
+            var dirtyContracts = rawContracts
+                .Where(c => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    c.UpdatedAtUtc,
+                    cloudContractUpdated.TryGetValue(c.Id, out var ctUp) ? ctUp : null,
+                    cloudContractUpdated.ContainsKey(c.Id)))
+                .Select(c => new
+                {
+                    id = c.Id,
+                    contract_number = c.ContractNumber,
+                    title = c.Title,
+                    client_id = c.ClientId,
+                    total_amount = c.TotalAmount,
+                    start_date = c.StartDate.ToUniversalTime(),
+                    delivery_deadline = c.DeliveryDeadline.ToUniversalTime(),
+                    status = (int)c.Status,
+                    is_retainer = c.IsRetainer,
+                    billing_day = c.BillingDay,
+                    next_billing_date = c.NextBillingDate.HasValue ? c.NextBillingDate.Value.ToUniversalTime() : (DateTime?)null,
+                    project_scope = c.ProjectScope,
+                    terms_and_conditions = c.TermsAndConditions,
+                    tracking_token = c.TrackingToken,
+                    client_signed_name = c.ClientSignedName,
+                    client_signed_at = AgencyOperationsHelper.NormalizeUtc(c.ClientSignedAtUtc),
+                    client_signature_code = c.ClientSignatureCode,
+                    created_at = c.CreatedAt.ToUniversalTime(),
+                    updated_at = NormalizeSyncTimestamp(c.UpdatedAtUtc)
+                }).ToList();
+            pushed += await UpsertTableAsync("contracts", dirtyContracts);
 
             var items = (await db.ContractItems.AsNoTracking().OrderBy(ci => ci.Id).ToListAsync())
                 .Where(ci => validContractIds.Contains(ci.ContractId))
@@ -2720,118 +2816,87 @@ public class SupabaseCloudService : IDisposable
                 .Where(ch => validClientIds.Contains(ch.ClientId))
                 .ToList();
             var validCheckIds = rawChecks.Select(ch => ch.Id).ToHashSet();
-            var stableChecks = rawChecks.Select(ch => new
-            {
-                id = ch.Id,
-                check_number = ch.CheckNumber,
-                bank_name = ch.BankName,
-                branch_name = ch.BranchName,
-                drawer_name = ch.DrawerName,
-                amount = ch.Amount,
-                issue_date = ch.ReceivedDate.ToUniversalTime(),
-                due_date = ch.DueDate.ToUniversalTime(),
-                status = (int)ch.Status,
-                client_id = ch.ClientId,
-                contract_id = ch.ContractId.HasValue && validContractIds.Contains(ch.ContractId.Value) ? ch.ContractId : (Guid?)null,
-                notes = ch.Notes
-            }).ToList();
-            var checks = rawChecks.Select(ch => new
-            {
-                id = ch.Id,
-                check_number = ch.CheckNumber,
-                bank_name = ch.BankName,
-                branch_name = ch.BranchName,
-                drawer_name = ch.DrawerName,
-                amount = ch.Amount,
-                issue_date = ch.ReceivedDate.ToUniversalTime(),
-                due_date = ch.DueDate.ToUniversalTime(),
-                status = (int)ch.Status,
-                client_id = ch.ClientId,
-                contract_id = ch.ContractId.HasValue && validContractIds.Contains(ch.ContractId.Value) ? ch.ContractId : (Guid?)null,
-                notes = ch.Notes,
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("bank_checks", stableChecks, checks, forcePush: rawChecks.Any(ch => !cloudCheckIds.Contains(ch.Id)));
+            var dirtyChecks = rawChecks
+                .Where(ch => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    ch.UpdatedAtUtc,
+                    cloudCheckUpdated.TryGetValue(ch.Id, out var chUp) ? chUp : null,
+                    cloudCheckUpdated.ContainsKey(ch.Id)))
+                .Select(ch => new
+                {
+                    id = ch.Id,
+                    check_number = ch.CheckNumber,
+                    bank_name = ch.BankName,
+                    branch_name = ch.BranchName,
+                    drawer_name = ch.DrawerName,
+                    amount = ch.Amount,
+                    issue_date = ch.ReceivedDate.ToUniversalTime(),
+                    due_date = ch.DueDate.ToUniversalTime(),
+                    status = (int)ch.Status,
+                    client_id = ch.ClientId,
+                    contract_id = ch.ContractId.HasValue && validContractIds.Contains(ch.ContractId.Value) ? ch.ContractId : (Guid?)null,
+                    notes = ch.Notes,
+                    updated_at = NormalizeSyncTimestamp(ch.UpdatedAtUtc)
+                }).ToList();
+            pushed += await UpsertTableAsync("bank_checks", dirtyChecks);
 
             var rawPayments = (await db.PaymentRecords.AsNoTracking().OrderBy(p => p.Id).ToListAsync())
                 .Where(p => validClientIds.Contains(p.ClientId))
                 .ToList();
-            var stablePayments = rawPayments.Select(p => new
-            {
-                id = p.Id,
-                client_id = p.ClientId,
-                contract_id = p.ContractId.HasValue && validContractIds.Contains(p.ContractId.Value) ? p.ContractId : (Guid?)null,
-                bank_check_id = p.BankCheckId.HasValue && validCheckIds.Contains(p.BankCheckId.Value) ? p.BankCheckId : (Guid?)null,
-                amount = p.Amount,
-                payment_date = p.PaymentDate.ToUniversalTime(),
-                method = (int)p.Method,
-                reference_number = p.ReferenceNumber,
-                notes = p.Notes,
-                is_confirmed = p.IsConfirmed
-            }).ToList();
-            var payments = rawPayments.Select(p => new
-            {
-                id = p.Id,
-                client_id = p.ClientId,
-                contract_id = p.ContractId.HasValue && validContractIds.Contains(p.ContractId.Value) ? p.ContractId : (Guid?)null,
-                bank_check_id = p.BankCheckId.HasValue && validCheckIds.Contains(p.BankCheckId.Value) ? p.BankCheckId : (Guid?)null,
-                amount = p.Amount,
-                payment_date = p.PaymentDate.ToUniversalTime(),
-                method = (int)p.Method,
-                reference_number = p.ReferenceNumber,
-                notes = p.Notes,
-                is_confirmed = p.IsConfirmed,
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("payment_records", stablePayments, payments);
+            var dirtyPayments = rawPayments
+                .Where(p => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    p.UpdatedAtUtc,
+                    cloudPaymentUpdated.TryGetValue(p.Id, out var pUp) ? pUp : null,
+                    cloudPaymentUpdated.ContainsKey(p.Id)))
+                .Select(p => new
+                {
+                    id = p.Id,
+                    client_id = p.ClientId,
+                    contract_id = p.ContractId.HasValue && validContractIds.Contains(p.ContractId.Value) ? p.ContractId : (Guid?)null,
+                    bank_check_id = p.BankCheckId.HasValue && validCheckIds.Contains(p.BankCheckId.Value) ? p.BankCheckId : (Guid?)null,
+                    amount = p.Amount,
+                    payment_date = p.PaymentDate.ToUniversalTime(),
+                    method = (int)p.Method,
+                    reference_number = p.ReferenceNumber,
+                    notes = p.Notes,
+                    is_confirmed = p.IsConfirmed,
+                    updated_at = NormalizeSyncTimestamp(p.UpdatedAtUtc)
+                }).ToList();
+            pushed += await UpsertTableAsync("payment_records", dirtyPayments);
 
             var rawTasks = (await db.TaskItems.AsNoTracking().OrderBy(t => t.Id).ToListAsync())
                 .Where(t => validMemberIds.Contains(t.AssignedToUserId))
                 .ToList();
-            var stableTasks = rawTasks.Select(t => new
-            {
-                id = t.Id,
-                title = t.Title,
-                description = t.Description,
-                contract_id = t.ContractId.HasValue && validContractIds.Contains(t.ContractId.Value) ? t.ContractId : (Guid?)null,
-                assigned_to_user_id = t.AssignedToUserId,
-                deadline = t.Deadline.ToUniversalTime(),
-                estimated_hours = t.EstimatedHours,
-                actual_hours_spent = t.ActualHoursSpent,
-                progress_percentage = t.ProgressPercentage,
-                status = (int)t.Status,
-                priority = (int)t.Priority,
-                deliverable_link_or_notes = t.DeliverableLinkOrNotes,
-                is_timer_running = t.IsTimerRunning,
-                timer_started_at = AgencyOperationsHelper.NormalizeUtc(t.TimerStartedAt),
-                max_free_revisions = t.MaxFreeRevisions,
-                current_revisions_count = t.CurrentRevisionsCount,
-                created_at = t.CreatedAt.ToUniversalTime(),
-                completed_at = t.CompletedAt.HasValue ? t.CompletedAt.Value.ToUniversalTime() : (DateTime?)null
-            }).ToList();
-            var tasks = rawTasks.Select(t => new
-            {
-                id = t.Id,
-                title = t.Title,
-                description = t.Description,
-                contract_id = t.ContractId.HasValue && validContractIds.Contains(t.ContractId.Value) ? t.ContractId : (Guid?)null,
-                assigned_to_user_id = t.AssignedToUserId,
-                deadline = t.Deadline.ToUniversalTime(),
-                estimated_hours = t.EstimatedHours,
-                actual_hours_spent = t.ActualHoursSpent,
-                progress_percentage = t.ProgressPercentage,
-                status = (int)t.Status,
-                priority = (int)t.Priority,
-                deliverable_link_or_notes = t.DeliverableLinkOrNotes,
-                is_timer_running = t.IsTimerRunning,
-                timer_started_at = AgencyOperationsHelper.NormalizeUtc(t.TimerStartedAt),
-                max_free_revisions = t.MaxFreeRevisions,
-                current_revisions_count = t.CurrentRevisionsCount,
-                created_at = t.CreatedAt.ToUniversalTime(),
-                completed_at = t.CompletedAt.HasValue ? t.CompletedAt.Value.ToUniversalTime() : (DateTime?)null,
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("task_items", stableTasks, tasks);
+            var dirtyTasks = rawTasks
+                .Where(t => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    t.UpdatedAtUtc,
+                    cloudTaskUpdated.TryGetValue(t.Id, out var tUp) ? tUp : null,
+                    cloudTaskUpdated.ContainsKey(t.Id)))
+                .Select(t => new
+                {
+                    id = t.Id,
+                    title = t.Title,
+                    description = t.Description,
+                    contract_id = t.ContractId.HasValue && validContractIds.Contains(t.ContractId.Value) ? t.ContractId : (Guid?)null,
+                    assigned_to_user_id = t.AssignedToUserId,
+                    deadline = t.Deadline.ToUniversalTime(),
+                    estimated_hours = t.EstimatedHours,
+                    actual_hours_spent = t.ActualHoursSpent,
+                    progress_percentage = t.ProgressPercentage,
+                    status = (int)t.Status,
+                    priority = (int)t.Priority,
+                    deliverable_link_or_notes = t.DeliverableLinkOrNotes,
+                    is_timer_running = t.IsTimerRunning,
+                    timer_started_at = AgencyOperationsHelper.NormalizeUtc(t.TimerStartedAt),
+                    max_free_revisions = t.MaxFreeRevisions,
+                    current_revisions_count = t.CurrentRevisionsCount,
+                    created_at = t.CreatedAt.ToUniversalTime(),
+                    completed_at = t.CompletedAt.HasValue ? t.CompletedAt.Value.ToUniversalTime() : (DateTime?)null,
+                    updated_at = NormalizeSyncTimestamp(t.UpdatedAtUtc)
+                }).ToList();
+            pushed += await UpsertTableAsync("task_items", dirtyTasks);
 
             var subsToPushIds = subPlan.IdsToPush.ToHashSet();
             var subs = (await db.SubscriptionItems.AsNoTracking().ToListAsync())
@@ -2877,34 +2942,27 @@ public class SupabaseCloudService : IDisposable
             pushed += await UpsertTableIfChangedAsync("client_brand_kits", stableKits, brandKits, "client_id");
 
             var rawLeads = await db.LeadProposals.AsNoTracking().OrderBy(l => l.Id).ToListAsync();
-            var stableLeads = rawLeads.Select(l => new
-            {
-                id = l.Id,
-                full_name = l.FullName,
-                company_name = l.CompanyName,
-                phone = l.Phone,
-                email = l.Email,
-                project_title = l.ProjectTitle,
-                proposed_amount = l.ProposedAmount,
-                scope = l.Scope,
-                status = l.Status,
-                created_at = l.CreatedAt.ToUniversalTime()
-            }).ToList();
-            var leadsPayload = rawLeads.Select(l => new
-            {
-                id = l.Id,
-                full_name = l.FullName,
-                company_name = l.CompanyName,
-                phone = l.Phone,
-                email = l.Email,
-                project_title = l.ProjectTitle,
-                proposed_amount = l.ProposedAmount,
-                scope = l.Scope,
-                status = l.Status,
-                created_at = l.CreatedAt.ToUniversalTime(),
-                updated_at = DateTime.UtcNow
-            }).ToList();
-            pushed += await UpsertTableIfChangedAsync("lead_proposals", stableLeads, leadsPayload);
+            var dirtyLeads = rawLeads
+                .Where(l => ShouldPushLocalRow(
+                    lastSyncUtc,
+                    l.UpdatedAt,
+                    cloudLeadUpdated.TryGetValue(l.Id, out var lUp) ? lUp : null,
+                    cloudLeadUpdated.ContainsKey(l.Id)))
+                .Select(l => new
+                {
+                    id = l.Id,
+                    full_name = l.FullName,
+                    company_name = l.CompanyName,
+                    phone = l.Phone,
+                    email = l.Email,
+                    project_title = l.ProjectTitle,
+                    proposed_amount = l.ProposedAmount,
+                    scope = l.Scope,
+                    status = l.Status,
+                    created_at = l.CreatedAt.ToUniversalTime(),
+                    updated_at = NormalizeSyncTimestamp(l.UpdatedAt)
+                }).ToList();
+            pushed += await UpsertTableAsync("lead_proposals", dirtyLeads);
 
             // 3. مزامنة اختيارية آمنة لتطويرات زيد الحية (المناصب المخصصة، الحقول المخصصة، وقيمها)
             var rawExts = await db.AgencyCustomExtensions.AsNoTracking().OrderBy(e => e.Id).ToListAsync();
@@ -3188,13 +3246,62 @@ public class SupabaseCloudService : IDisposable
         return JsonSerializer.Deserialize<List<CloudAdvanceRequestDto>>(await resp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
     }
 
-    private async Task<List<T>> GetTableAsync<T>(string relativeQuery)
+    /// <summary>
+    /// [LOG-01] محرك ترحيل الصفحات العام لمنع البتر الصامت عند 1,000 صف في PostgREST.
+    /// </summary>
+    public static async Task<List<T>> FetchAllPagesAsync<T>(
+        Func<int, int, Task<(bool Ok, bool RangeEnd, List<T> Items)>> fetchPage,
+        int pageSize = 1000,
+        int maxPages = 20)
+    {
+        var boundedSize = Math.Clamp(pageSize, 1, 1000);
+        var boundedPages = Math.Clamp(maxPages, 1, 100);
+        var all = new List<T>();
+
+        for (int page = 0; page < boundedPages; page++)
+        {
+            var from = page * boundedSize;
+            var to = from + boundedSize - 1;
+            var (ok, rangeEnd, items) = await fetchPage(from, to);
+            if (rangeEnd) break;
+            if (!ok)
+            {
+                return page == 0 ? [] : all;
+            }
+            if (items.Count == 0) break;
+            all.AddRange(items);
+            if (items.Count < boundedSize) break;
+        }
+
+        return all;
+    }
+
+    private async Task<List<T>> GetTableAsync<T>(string relativeQuery, int pageSize = 1000, int maxPages = 20)
     {
         if (string.IsNullOrWhiteSpace(_accessToken)) return [];
-        using var req = CreateRestRequest(HttpMethod.Get, relativeQuery, _accessToken);
-        using var resp = await _http.SendAsync(req);
-        if (!resp.IsSuccessStatusCode) return [];
-        return JsonSerializer.Deserialize<List<T>>(await resp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
+
+        // إذا كان الاستعلام يحدد limit صريحاً (مثل آخر 500 رسالة محادثة)، نفّذه بطلب واحد محدد
+        if (relativeQuery.Contains("limit=", StringComparison.OrdinalIgnoreCase))
+        {
+            using var req = CreateRestRequest(HttpMethod.Get, relativeQuery, _accessToken);
+            using var resp = await _http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode) return [];
+            return JsonSerializer.Deserialize<List<T>>(await resp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
+        }
+
+        return await FetchAllPagesAsync(async (from, to) =>
+        {
+            using var req = CreateRestRequest(HttpMethod.Get, relativeQuery, _accessToken);
+            req.Headers.Add("Range-Unit", "items");
+            req.Headers.TryAddWithoutValidation("Range", $"{from}-{to}");
+            using var resp = await _http.SendAsync(req);
+            if (resp.StatusCode == System.Net.HttpStatusCode.RequestedRangeNotSatisfiable)
+                return (true, true, new List<T>());
+            if (!resp.IsSuccessStatusCode)
+                return (false, false, new List<T>());
+            var batch = JsonSerializer.Deserialize<List<T>>(await resp.Content.ReadAsStringAsync(), JsonOpts) ?? [];
+            return (true, false, batch);
+        }, pageSize, maxPages);
     }
 
     public async Task<CloudActionResult> ReviewAdvanceRequestAsync(Guid requestId, bool approve, string adminNote, AppDbContext? localDb = null, CloudAdvanceRequestDto? requestMeta = null)
@@ -3828,6 +3935,7 @@ public class SupabaseCloudService : IDisposable
     {
         using var req = new HttpRequestMessage(HttpMethod.Post, $"{Config.SupabaseUrl.TrimEnd('/')}/functions/v1/admin-manage-users");
         req.Headers.Add("apikey", Config.PublishableKey);
+        req.Headers.Add("x-region", "ap-northeast-1");
         if (!string.IsNullOrWhiteSpace(_accessToken))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);

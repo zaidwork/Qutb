@@ -11,6 +11,7 @@ import {
   fuzzyFindBestMatch,
   isSafeZaidRasterDataUrl,
   isSensitiveZaidToolInvocation,
+  isUntrustedSourceZaidWriteInvocation,
   nextZaidAckPhrase,
   normalizeArabic,
   parseStoredImagePreviews,
@@ -19,6 +20,7 @@ import {
   stripToolMarkupForDisplay,
   tryExtractInlineToolCalls,
   validateZaidImageAttachment,
+  ZAID_MOBILE_TOOL_DEFINITIONS,
 } from './zaidEngine.ts';
 import { parsePositiveMoney } from './portalLogic.ts';
 import type { ZaidChatMessageRow, ZaidMemoryRow } from '../types/portal.ts';
@@ -214,7 +216,7 @@ describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
     const toolsSrc = fs.readFileSync(path.join(libDir, 'zaidTools.ts'), 'utf8');
     assert.ok(toolsSrc.includes('export async function refreshToolContextFromSupabase'));
     assert.ok(toolsSrc.includes('await refreshToolContextFromSupabase(liveCtx)'));
-    assert.ok(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, liveCtx, false)'));
+    assert.ok(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, liveCtx, false, attachments.length > 0)'));
     assert.equal(toolsSrc.includes('executeZaidToolCall(inv.name, parsedArgs, { ...ctx, memories:'), false);
     assert.ok(toolsSrc.includes('assigned_to_user_id: nextAssigneeId'));
     assert.ok(toolsSrc.includes("eq('assigned_to_user_id', m.id)"));
@@ -251,5 +253,29 @@ describe('Zaid Mobile AI Engine (Desktop Parity & Security)', () => {
     assert.ok(toolsSrc.includes('buildStoredImagePreviewsJson(attachments)'));
     assert.ok(toolsSrc.includes('history.slice(-20)'));
     assert.ok(toolsSrc.includes('rankRelevantMemories(liveCtx.memories, cleanPrompt, 40)'));
+  });
+
+  it('achieves Desktop v3.5+ tool parity and enforces Prompt Injection Shield on untrusted image writes', () => {
+    const toolNames = ZAID_MOBILE_TOOL_DEFINITIONS.map((t) => t.function.name);
+    assert.ok(toolNames.includes('manage_memory'));
+    assert.ok(toolNames.includes('manage_contract_templates'));
+    assert.ok(toolNames.includes('get_project_profitability'));
+    assert.ok(toolNames.includes('prepare_whatsapp_message'));
+
+    // [SEC-07] Financial & memory writes from untrusted images require confirmation; read-only calls pass
+    assert.equal(isUntrustedSourceZaidWriteInvocation('manage_payment', { action: 'add', amount: 500 }), true);
+    assert.equal(isUntrustedSourceZaidWriteInvocation('manage_expense', { action: 'add', amount: 300 }), true);
+    assert.equal(isUntrustedSourceZaidWriteInvocation('manage_memory', { action: 'save', key: 'k', content: 'v' }), true);
+    assert.equal(isUntrustedSourceZaidWriteInvocation('manage_memory', { action: 'list' }), false);
+    assert.equal(isUntrustedSourceZaidWriteInvocation('get_project_profitability', {}), false);
+
+    const prompt = buildZaidSystemPrompt({
+      adminName: 'كمال',
+      memories: [],
+      liveSnapshot: '',
+      verbosity: 'balanced',
+    });
+    assert.ok(prompt.includes('Prompt Injection Shield'));
+    assert.ok(prompt.includes('بيانات غير موثوقة'));
   });
 });

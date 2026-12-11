@@ -21,21 +21,87 @@ function resolveCorsHeaders(req?: Request): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Vary": "Origin",
-    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bootstrap-secret",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-bootstrap-secret, x-region",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
   };
 }
 
-let activeCorsHeaders: Record<string, string> = resolveCorsHeaders();
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROSTER_RATE_WINDOW_MS = 60_000;
+const ROSTER_MAX_REQ_PER_MIN = 30;
+const LOCAL_FAIL_WINDOW_MS = 15 * 60_000;
+const LOCAL_MAX_ACCT_FAILS = 5;
+const LOCAL_MAX_IP_FAILS = 15;
+const rosterRateMap = new Map<string, { count: number; resetAt: number }>();
+const localFailMap = new Map<string, { count: number; lockedUntil: number; lastAt: number }>();
 
-function jsonResponse(payload: unknown, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { ...activeCorsHeaders, "Content-Type": "application/json; charset=utf-8" },
-  });
+function pruneRateMap<T extends { resetAt?: number; lastAt?: number; lockedUntil?: number }>(
+  map: Map<string, T>,
+  maxEntries = 1000
+): void {
+  if (map.size <= maxEntries) return;
+  const now = Date.now();
+  for (const [k, v] of map.entries()) {
+    const expired =
+      (typeof v.resetAt === "number" && now >= v.resetAt) ||
+      (typeof v.lastAt === "number" && now - v.lastAt > LOCAL_FAIL_WINDOW_MS && (v.lockedUntil ?? 0) <= now);
+    if (expired) map.delete(k);
+  }
 }
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function checkRosterIpRate(ipHash: string): boolean {
+  pruneRateMap(rosterRateMap);
+  const now = Date.now();
+  const entry = rosterRateMap.get(ipHash);
+  if (!entry || now >= entry.resetAt) {
+    rosterRateMap.set(ipHash, { count: 1, resetAt: now + ROSTER_RATE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= ROSTER_MAX_REQ_PER_MIN) return false;
+  entry.count += 1;
+  return true;
+}
+
+function checkLocalThrottle(accountId: string, ipHash: string): { allowed: boolean; retryAfter: number } {
+  const now = Date.now();
+  const acct = localFailMap.get(`acct:${accountId}`);
+  const ip = localFailMap.get(`ip:${ipHash}`);
+  const waitAcct = acct && acct.lockedUntil > now ? Math.ceil((acct.lockedUntil - now) / 1000) : 0;
+  const waitIp = ip && ip.lockedUntil > now ? Math.ceil((ip.lockedUntil - now) / 1000) : 0;
+  const retryAfter = Math.max(waitAcct, waitIp);
+  return { allowed: retryAfter === 0, retryAfter };
+}
+
+function recordLocalFailure(accountId: string, ipHash: string, success: boolean): void {
+  pruneRateMap(localFailMap);
+  const now = Date.now();
+  if (success) {
+    localFailMap.delete(`acct:${accountId}`);
+    return;
+  }
+  const bump = (key: string, maxFails: number) => {
+    const prev = localFailMap.get(key);
+    const stale = !prev || (now - prev.lastAt > LOCAL_FAIL_WINDOW_MS && prev.lockedUntil <= now);
+    const nextCount = stale ? 1 : prev.count + 1;
+    const lockedUntil = nextCount >= maxFails ? Math.max(prev?.lockedUntil ?? 0, now + LOCAL_FAIL_WINDOW_MS) : (prev?.lockedUntil ?? 0);
+    localFailMap.set(key, { count: nextCount, lockedUntil, lastAt: now });
+  };
+  if (UUID_REGEX.test(accountId)) bump(`acct:${accountId}`, LOCAL_MAX_ACCT_FAILS);
+  bump(`ip:${ipHash}`, LOCAL_MAX_IP_FAILS);
+}
+
+async function computeClientIpHash(req: Request, salt: string): Promise<string> {
+  const rawIp =
+    (req.headers.get("cf-connecting-ip") ??
+      req.headers.get("x-real-ip") ??
+      (req.headers.get("x-forwarded-for") ?? "").split(",")[0] ??
+      "unknown").trim() || "unknown";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${salt}|${rawIp}`));
+  return Array.from(new Uint8Array(digest))
+    .slice(0, 16)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
 
 async function constantTimeEquals(a: string, b: string): Promise<boolean> {
   if (!a || !b) return false;
@@ -72,9 +138,19 @@ function normalizeCustomEmail(raw: unknown, role: string): string {
 }
 
 Deno.serve(async (req: Request) => {
-  activeCorsHeaders = resolveCorsHeaders(req);
+  const corsHeaders = resolveCorsHeaders(req);
+  const jsonResponse = (payload: unknown, status = 200): Response =>
+    new Response(JSON.stringify(payload), {
+      status,
+      headers: {
+        ...corsHeaders,
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "no-store",
+      },
+    });
+
   if (req.method === "OPTIONS") {
-    return new Response("ok", { headers: activeCorsHeaders });
+    return new Response("ok", { headers: corsHeaders });
   }
 
   if (req.method !== "POST") {
@@ -113,8 +189,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const hasAdmin = (adminCount ?? 0) > 0;
-    const requireSecret = (Deno.env.get("REQUIRE_BOOTSTRAP_SECRET") ?? "").trim().toLowerCase() === "true";
-    const bootstrapSecretConfigured = !hasAdmin && requireSecret && Boolean((Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim());
+    const expectedSecret = (Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim();
+    const bootstrapSecretConfigured = !hasAdmin && Boolean(expectedSecret);
     return jsonResponse({
       ok: true,
       has_admin: hasAdmin,
@@ -125,6 +201,10 @@ Deno.serve(async (req: Request) => {
 
   // Active Desktop account directory (Admin + Team Members ONLY — zero clients, zero emails, zero secrets)
   if (action === "desktop_login_roster") {
+    const ipHash = await computeClientIpHash(req, supabaseUrl);
+    if (!checkRosterIpRate(ipHash)) {
+      return jsonResponse({ ok: false, message: "تم تجاوز حد طلبات عرض الحسابات؛ يرجى الانتظار دقيقة." }, 429);
+    }
     const [{ data: profs, error: pErr }, { data: members }] = await Promise.all([
       adminClient
         .from("profiles")
@@ -188,14 +268,75 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: true, accounts });
   }
 
-  // Server-resolved password sign-in by account_id (so desktop users select their card & type only their password — zero email exposure)
+  // Server-resolved password sign-in by account_id (with persistent DB + isolate brute-force lockout)
   if (action === "desktop_account_signin") {
     const accountId = String(body.account_id ?? "").trim();
     const password = String(body.password ?? "");
     if (!UUID_REGEX.test(accountId)) {
       return jsonResponse({ ok: false, message: "يرجى اختيار حساب صالح أولاً." }, 400);
     }
+
+    const ipHash = await computeClientIpHash(req, supabaseUrl);
+    const localCheck = checkLocalThrottle(accountId, ipHash);
+    if (!localCheck.allowed) {
+      const waitMins = Math.max(1, Math.ceil(localCheck.retryAfter / 60));
+      return jsonResponse(
+        {
+          ok: false,
+          locked: true,
+          retry_after_seconds: localCheck.retryAfter,
+          message: `تم قفل محاولات الدخول مؤقتاً بسبب تكرار كلمات المرور الخاطئة. يرجى الانتظار ${waitMins} دقيقة.`,
+        },
+        429
+      );
+    }
+
+    // Persistent Postgres throttle check across isolates and cold starts
+    const { data: throttleRes, error: throttleErr } = await adminClient.rpc("check_desktop_signin_throttle", {
+      p_account_id: accountId,
+      p_client_ip: ipHash,
+    });
+    if (!throttleErr && throttleRes && throttleRes.allowed === false) {
+      const retrySec = Number(throttleRes.retry_after_seconds ?? 900);
+      const waitMins = Math.max(1, Math.ceil(retrySec / 60));
+      return jsonResponse(
+        {
+          ok: false,
+          locked: true,
+          retry_after_seconds: retrySec,
+          message: `تم قفل محاولات الدخول مؤقتاً بسبب تكرار كلمات المرور الخاطئة. يرجى الانتظار ${waitMins} دقيقة.`,
+        },
+        429
+      );
+    }
+
+    const recordFailure = async (): Promise<{ locked: boolean; retryAfter: number }> => {
+      recordLocalFailure(accountId, ipHash, false);
+      const { data: rec } = await adminClient.rpc("record_desktop_signin_attempt", {
+        p_account_id: accountId,
+        p_client_ip: ipHash,
+        p_success: false,
+      });
+      return {
+        locked: Boolean(rec?.locked),
+        retryAfter: Number(rec?.retry_after_seconds ?? 0),
+      };
+    };
+
     if (!password || password.length < 6 || password.length > 128) {
+      const failState = await recordFailure();
+      if (failState.locked && failState.retryAfter > 0) {
+        const waitMins = Math.max(1, Math.ceil(failState.retryAfter / 60));
+        return jsonResponse(
+          {
+            ok: false,
+            locked: true,
+            retry_after_seconds: failState.retryAfter,
+            message: `تم قفل الحساب مؤقتاً لحمايته بعد عدة محاولات خاطئة. حاول مجدداً بعد ${waitMins} دقيقة.`,
+          },
+          429
+        );
+      }
       return jsonResponse({ ok: false, message: "كلمة المرور غير صحيحة." }, 401);
     }
 
@@ -206,6 +347,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (tErr || !targetProf || !targetProf.is_active) {
+      await recordFailure();
       return jsonResponse({ ok: false, message: "الحساب غير متاح أو معطّل من قِبل الإدارة." }, 401);
     }
     if (targetProf.role === "client") {
@@ -236,8 +378,28 @@ Deno.serve(async (req: Request) => {
     });
 
     if (!authResp.ok) {
+      const failState = await recordFailure();
+      if (failState.locked && failState.retryAfter > 0) {
+        const waitMins = Math.max(1, Math.ceil(failState.retryAfter / 60));
+        return jsonResponse(
+          {
+            ok: false,
+            locked: true,
+            retry_after_seconds: failState.retryAfter,
+            message: `تم قفل الحساب مؤقتاً لحمايته بعد 5 محاولات خاطئة. يرجى المحاولة بعد ${waitMins} دقيقة.`,
+          },
+          429
+        );
+      }
       return jsonResponse({ ok: false, message: "كلمة المرور غير صحيحة." }, 401);
     }
+
+    recordLocalFailure(accountId, ipHash, true);
+    await adminClient.rpc("record_desktop_signin_attempt", {
+      p_account_id: accountId,
+      p_client_ip: ipHash,
+      p_success: true,
+    });
 
     const authData = (await authResp.json()) as {
       access_token?: string;
@@ -261,30 +423,25 @@ Deno.serve(async (req: Request) => {
     });
   }
 
-  // One-time bootstrap ONLY when zero admins exist (first-ever primary owner installation)
+  // One-time bootstrap ONLY when zero admins exist (Fail-Closed by default unless explicit dev override)
   if (action === "bootstrap_first_admin") {
-    const requireSecret = (Deno.env.get("REQUIRE_BOOTSTRAP_SECRET") ?? "").trim().toLowerCase() === "true";
     const expectedSecret = (Deno.env.get("AGENCY_BOOTSTRAP_SECRET") ?? "").trim();
+    const allowUnprotected = (Deno.env.get("ALLOW_UNPROTECTED_BOOTSTRAP") ?? "").trim().toLowerCase() === "true";
     const providedSecret = (req.headers.get("x-bootstrap-secret") ?? "").trim();
 
-    if (requireSecret) {
-      if (!expectedSecret) {
-        return jsonResponse(
-          {
-            ok: false,
-            needs_secret_config: true,
-            message: "رمز التأسيس AGENCY_BOOTSTRAP_SECRET غير معيّن بعد في Supabase Secrets.",
-          },
-          403
-        );
-      }
+    if (expectedSecret) {
       if (!(await constantTimeEquals(providedSecret, expectedSecret))) {
         return jsonResponse({ ok: false, message: "رمز التأسيس السري غير مطابق." }, 403);
       }
-    } else if (providedSecret && expectedSecret) {
-      if (!(await constantTimeEquals(providedSecret, expectedSecret))) {
-        return jsonResponse({ ok: false, message: "رمز التأسيس السري غير مطابق." }, 403);
-      }
+    } else if (!allowUnprotected) {
+      return jsonResponse(
+        {
+          ok: false,
+          needs_secret_config: true,
+          message: "رمز التأسيس AGENCY_BOOTSTRAP_SECRET غير معيّن بعد في Supabase Secrets.",
+        },
+        403
+      );
     }
 
     const { count, error: countErr } = await adminClient

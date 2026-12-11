@@ -88,6 +88,31 @@ public static class ZaidToolCatalog
         return false;
     }
 
+    /// <summary>
+    /// [SEC-07] عند قدوم الطلب من مصدر غير موثوق (مثل صورة فاتورة/شيك أو لقطة شاشة من عميل)،
+    /// تُوجَّه عمليات الكتابة المالية وتعديل الذاكرة/النظام إلزامياً عبر بطاقة تأكيد لمنع Indirect Prompt Injection.
+    /// </summary>
+    public static bool IsUntrustedSourceWriteInvocation(string toolName, JsonElement args)
+    {
+        var fn = (toolName ?? string.Empty).Trim().ToLowerInvariant();
+        var action = ZaidJsonHelper.GetStr(args, "action").Trim().ToLowerInvariant();
+        if (action is "list" or "get" or "search" or "read" or "overview" or "list_evolutions")
+        {
+            return false;
+        }
+
+        return fn is
+            "manage_payment" or "add_payment" or "record_payment" or
+            "manage_expense" or "add_expense" or
+            "manage_check" or "add_check" or
+            "manage_subscription" or "add_subscription" or
+            "manage_contract" or "add_contract" or "create_contract" or
+            "manage_contract_templates" or
+            "save_memory" or "manage_memory" or
+            "evolve_system" or "manage_automation_rule" or
+            "manage_team_member" or "manage_cloud_portal" or "manage_system_settings";
+    }
+
     public static List<object> GetToolDefinitions() =>
     [
         Fn("get_agency_overview", "ملخص شامل وفوري لأرقام الوكالة والعملاء والعقود والمهام والشيكات والمالية والاشتراكات وضغط العمل للفريق.", new { }, []),
@@ -599,7 +624,11 @@ public class ZaidToolExecutor
         _engine = new ZaidAutomationAndAnalyticsEngine(db, extensionNotifier, auditSvc);
     }
 
-    public async Task<ZaidToolExecutionResult> ExecuteToolCallAsync(string toolName, JsonElement args, RoleType callerRole)
+    public async Task<ZaidToolExecutionResult> ExecuteToolCallAsync(
+        string toolName,
+        JsonElement args,
+        RoleType callerRole,
+        bool fromUntrustedSource = false)
     {
         if (callerRole != RoleType.Admin)
             return Fail("غير مصرح بتنفيذ أوامر المساعد الإداري زيد إلا للمدير العام (Admin) فقط.");
@@ -612,9 +641,12 @@ public class ZaidToolExecutor
         }
 
         if (ZaidToolCatalog.IsSensitiveInvocation(toolName, args))
-            return await BuildConfirmationResultAsync(toolName, args);
+            return await BuildConfirmationResultAsync(toolName, args, fromUntrustedSource: false);
 
-        return await DispatchToolCoreAsync(toolName, args, confirmed: false, callerRole);
+        if (fromUntrustedSource && ZaidToolCatalog.IsUntrustedSourceWriteInvocation(toolName, args))
+            return await BuildConfirmationResultAsync(toolName, args, fromUntrustedSource: true);
+
+        return await DispatchToolCoreAsync(toolName, args, confirmed: false, callerRole, fromUntrustedSource);
     }
 
     public async Task<ZaidToolExecutionResult> ConfirmPendingActionAsync(ZaidPendingAction action, RoleType callerRole)
@@ -624,12 +656,17 @@ public class ZaidToolExecutor
 
         ArgumentNullException.ThrowIfNull(action);
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(action.ArgumentsJson) ? "{}" : action.ArgumentsJson);
-        var result = await DispatchToolCoreAsync(action.ToolName, doc.RootElement, confirmed: true, callerRole);
+        var result = await DispatchToolCoreAsync(action.ToolName, doc.RootElement, confirmed: true, callerRole, fromUntrustedSource: false);
         if (result.Executed) action.Status = "executed";
         return result;
     }
 
-    private async Task<ZaidToolExecutionResult> DispatchToolCoreAsync(string toolName, JsonElement args, bool confirmed, RoleType callerRole)
+    private async Task<ZaidToolExecutionResult> DispatchToolCoreAsync(
+        string toolName,
+        JsonElement args,
+        bool confirmed,
+        RoleType callerRole,
+        bool fromUntrustedSource = false)
     {
         var fn = toolName.ToLowerInvariant();
         return fn switch
@@ -642,7 +679,7 @@ public class ZaidToolExecutor
             "run_dynamic_analytics" => await RunDynamicAnalyticsAsync(args),
             "get_business_intelligence" => await GetBusinessIntelligenceAsync(args),
             "get_client_dossier" => await GetClientDossierAsync(args),
-            "execute_batch_actions" => await ExecuteBatchActionsAsync(args, callerRole),
+            "execute_batch_actions" => await ExecuteBatchActionsAsync(args, callerRole, fromUntrustedSource),
             "manage_theme_and_appearance" => await ManageThemeAndAppearanceAsync(args),
             "manage_custom_capability" => await ManageCustomCapabilityAsync(args, confirmed),
             "search_records" => await SearchRecordsAsync(args),
@@ -692,7 +729,7 @@ public class ZaidToolExecutor
         };
     }
 
-    private async Task<ZaidToolExecutionResult> BuildConfirmationResultAsync(string toolName, JsonElement args)
+    private async Task<ZaidToolExecutionResult> BuildConfirmationResultAsync(string toolName, JsonElement args, bool fromUntrustedSource = false)
     {
         var fn = toolName.ToLowerInvariant();
         var action = ZaidJsonHelper.GetStr(args, "action").ToLowerInvariant();
@@ -853,6 +890,38 @@ public class ZaidToolExecutor
             title = $"حذف قالب باقة العقد ({tplQuery})";
             summary = "سيتم إزالة القالب المخصص من مكتبة قوالب العقود (القوالب المدمجة محمية).";
             danger = "warning";
+        }
+        else if (fromUntrustedSource && action != "delete")
+        {
+            var amountVal = ZaidJsonHelper.GetDecimal(args, "amount", "total_amount", "cost", "total_price");
+            var amtText = amountVal > 0 ? $" بمبلغ {CurrencyHelper.FormatIls(amountVal)}" : "";
+            var labelText = ZaidJsonHelper.GetStr(args, "client_name", "title", "service_name", "check_number", "key", "name");
+            var suffix = string.IsNullOrWhiteSpace(labelText) ? "" : $" ({labelText})";
+            danger = "warning";
+            (title, summary) = fn switch
+            {
+                "manage_payment" or "add_payment" or "record_payment" => (
+                    $"تأكيد قيد دفعة مستخرجة من صورة{suffix}",
+                    $"سيتم تسجيل دفعة مالية{amtText}{suffix} بعد مراجعتك (حماية ضد حقن الأوامر من المرفقات)."),
+                "manage_expense" or "add_expense" => (
+                    $"تأكيد قيد مصروف مستخرج من صورة{suffix}",
+                    $"سيتم تسجيل مصروف{amtText}{suffix} في السجل المالي بعد موافقتك."),
+                "manage_check" or "add_check" => (
+                    $"تأكيد قيد/تعديل شيك مستخرج من صورة{suffix}",
+                    $"سيتم حفظ بيانات الشيك{amtText}{suffix} في حافظة الشيكات بعد موافقتك."),
+                "manage_subscription" or "add_subscription" => (
+                    $"تأكيد قيد اشتراك مستخرج من صورة{suffix}",
+                    $"سيتم حفظ الاشتراك{amtText}{suffix} بعد موافقتك."),
+                "manage_contract" or "add_contract" or "create_contract" or "manage_contract_templates" => (
+                    $"تأكيد إنشاء/تعديل عقد من مرفق{suffix}",
+                    $"سيتم حفظ/تطبيق بيانات العقد{amtText}{suffix} بعد مراجعتك الصريحة."),
+                "save_memory" or "manage_memory" => (
+                    $"تأكيد حفظ/تعديل ذاكرة من مرفق{suffix}",
+                    $"سيتم حفظ المعلومة في الذاكرة الدائمة{suffix} فقط بعد موافقتك الصريحة."),
+                _ => (
+                    $"تأكيد إجراء مستخرج من مرفق ({fn})",
+                    $"تأكيد تنفيذ ({fn}/{action}){amtText}{suffix} بعد المراجعة الأمنية للمرفق.")
+            };
         }
         else
         {
@@ -3465,7 +3534,7 @@ public class ZaidToolExecutor
                ?? ZaidPersonaHelper.FuzzyFindBestMatch(key, list, e => e.DisplayTitle, e => e.Key);
     }
 
-    private async Task<ZaidToolExecutionResult> ExecuteBatchActionsAsync(JsonElement args, RoleType callerRole)
+    private async Task<ZaidToolExecutionResult> ExecuteBatchActionsAsync(JsonElement args, RoleType callerRole, bool fromUntrustedSource = false)
     {
         if (callerRole != RoleType.Admin)
         {
@@ -3505,7 +3574,7 @@ public class ZaidToolExecutor
                 : JsonDocument.Parse("{}").RootElement;
             var resolvedArgs = SubstituteBatchReferences(rawArgs, stepOutputs);
 
-            var res = await ExecuteToolCallAsync(toolName, resolvedArgs, callerRole);
+            var res = await ExecuteToolCallAsync(toolName, resolvedArgs, callerRole, fromUntrustedSource);
             var outMap = ExtractStringPropsFromPayload(res.Payload);
             stepOutputs.Add(outMap);
 

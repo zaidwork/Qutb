@@ -3,6 +3,15 @@
 @inject AppState State
 @implements IDisposable
 
+@if (!State.IsAdmin)
+{
+    <div class="card" style="padding: 40px; text-align: center; margin: 24px auto; max-width: 560px;">
+        <div style="font-size: 18px; font-weight: 800; color: var(--text-primary); margin-bottom: 8px;">صلاحية غير مصرح بها</div>
+        <div style="font-size: 13.5px; color: var(--text-muted);">صفحة الإدارة المالية والاشتراكات والمصاريف مخصصة لصلاحية المدير العام فقط.</div>
+    </div>
+}
+else
+{
 <!-- 1. شبكة بطاقات المؤشرات المالية التفاعلية بنظام أبل (Apple KPI Grid) -->
 <div class="kpi-grid">
     <div class="kpi-card" style="cursor: pointer;" @onclick="@(() => ActiveTab = "subscriptions")">
@@ -700,6 +709,7 @@
         flex-shrink: 0;
     }
 </style>
+}
 
 @code {
     private List<SubscriptionItem> Subscriptions = new();
@@ -870,7 +880,7 @@
 
     private async Task SaveSub()
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         if (string.IsNullOrWhiteSpace(NewSub.ServiceName) || NewSub.Cost <= 0)
         {
             State.ShowNotification("يرجى إدخال اسم الخدمة والتكلفة بشكل صحيح", "warning");
@@ -915,7 +925,7 @@
 
     private async Task ToggleAutoRenew(SubscriptionItem sub)
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         IsBusy = true;
         try
         {
@@ -928,7 +938,7 @@
 
     private async Task RenewSubscriptionCycle(SubscriptionItem sub)
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         IsBusy = true;
         try
         {
@@ -955,7 +965,7 @@
 
     private async Task DeleteSub(SubscriptionItem sub)
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         IsBusy = true;
         ConfirmDeleteSubId = null;
         try
@@ -970,7 +980,7 @@
 
     private async Task SaveExpense()
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         if (NewExpense.Amount <= 0)
         {
             State.ShowNotification("يرجى إدخال مبلغ صحيح أكبر من صفر", "warning");
@@ -1021,7 +1031,7 @@
 
     private async Task DeleteExpense(CompanyExpense exp)
     {
-        if (IsBusy) return;
+        if (!State.IsAdmin || IsBusy) return;
         IsBusy = true;
         ConfirmDeleteExpenseId = null;
         try

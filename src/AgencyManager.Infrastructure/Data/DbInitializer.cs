@@ -42,6 +42,7 @@ public static class DbInitializer
                 SqliteDurabilityHelper.ConfigureConnection(openConn, enableWal: true);
                 Services.TeamAuthService.EnsureColumnExists(openConn);
                 Services.SupabaseCloudService.EnsureLocalExpenseSchema(openConn);
+                Services.SupabaseCloudService.EnsureLocalSyncTimestampSchema(openConn);
                 Services.AgencyOperationsHelper.EnsureLocalOperationsSchema(openConn);
                 Services.ZaidAiService.EnsureLocalZaidSchema(openConn);
                 Services.AgencyDynamicExtensionService.EnsureDynamicSchema(openConn);

@@ -599,4 +599,46 @@ describe('Agency OS Web Portal Logic', () => {
     assert.equal(clientWs.includes('sign_client_contract_atomic') && clientWs.includes('review_client_deliverable_atomic'), true);
     assert.equal(publicTrack.includes('/brand/vivid-pulse-full.png') && publicTrack.includes('no-print'), true);
   });
+
+  it('aligns contract profitability with desktop live running timers & zero-revenue -100% margin, and keeps PWA sw.js & App.tsx synced with package.json', () => {
+    // [LOG-03] Active running stopwatch hours included identically to Desktop AgencyOperationsHelper
+    const profLive = calculateContractProfitability(
+      5000,
+      [
+        { actual_hours_spent: 10, hourly_rate: 50, is_timer_running: false },
+        {
+          actual_hours_spent: 2,
+          hourly_rate: 50,
+          is_timer_running: true,
+          timer_started_at: '2026-12-11T10:00:00Z',
+        },
+      ],
+      2,
+      '2026-12-11T12:00:00Z'
+    );
+    assert.equal(profLive.loggedHours, 14);
+    assert.equal(profLive.laborCost, 700);
+    assert.equal(profLive.netProfit, 4300);
+    assert.equal(profLive.marginPct, 86);
+
+    // Zero agreed amount with positive labor cost => -100% margin (matches Desktop)
+    const zeroRevLoss = calculateContractProfitability(
+      0,
+      [{ actual_hours_spent: 3, hourly_rate: 50 }],
+      2,
+      '2026-12-11T12:00:00Z'
+    );
+    assert.equal(zeroRevLoss.laborCost, 150);
+    assert.equal(zeroRevLoss.netProfit, -150);
+    assert.equal(zeroRevLoss.marginPct, -100);
+
+    // [LOG-04] PWA service worker cache name must match package.json version & App.tsx must use dynamic __APP_VERSION__
+    const portalRoot = path.resolve(import.meta.dirname, '..', '..');
+    const pkg = JSON.parse(fs.readFileSync(path.join(portalRoot, 'package.json'), 'utf-8')) as { version: string };
+    const swSrc = fs.readFileSync(path.join(portalRoot, 'public', 'sw.js'), 'utf-8');
+    const appSrc = fs.readFileSync(path.join(portalRoot, 'src', 'App.tsx'), 'utf-8');
+    assert.equal(swSrc.includes(`vivid-pulse-pwa-v${pkg.version}`), true);
+    assert.equal(appSrc.includes('__APP_VERSION__'), true);
+    assert.equal(appSrc.includes('v3.4.2'), false);
+  });
 });

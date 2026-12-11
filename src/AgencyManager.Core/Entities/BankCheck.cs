@@ -23,6 +23,7 @@ public class BankCheck
     public CheckStatus Status { get; set; } = CheckStatus.InVault;
     public string Notes { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 
     // خصائص مساعدة لحساب المتبقي لصرف الشيك والتنبيه
     public int DaysUntilDue => (int)Math.Ceiling((DueDate.Date - DateTime.Now.Date).TotalDays);

@@ -803,20 +803,43 @@ export function createCoalescedRefresher(
 
 export function calculateContractProfitability(
   totalAmount: number,
-  tasksWithRates: Array<{ actual_hours_spent: number; hourly_rate?: number }>,
-  status?: number
+  tasksWithRates: Array<{
+    actual_hours_spent: number;
+    hourly_rate?: number;
+    is_timer_running?: boolean;
+    timer_started_at?: string | null;
+  }>,
+  status?: number,
+  nowIso?: string
 ) {
   const safeTotal = status === 4 ? 0 : roundMoney(Math.max(0, Number(totalAmount || 0)));
+  const effectiveNow = nowIso ?? new Date().toISOString();
+  let totalHours = 0;
   const laborCost = roundMoney(
     tasksWithRates.reduce((sum, t) => {
       const rate = Number(t.hourly_rate);
       const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 50;
-      return sum + Math.max(0, Number(t.actual_hours_spent || 0)) * safeRate;
+      const baseHours = Math.max(0, Number(t.actual_hours_spent || 0));
+      const liveHours =
+        t.is_timer_running && t.timer_started_at
+          ? computeElapsedHoursDelta(t.timer_started_at, effectiveNow)
+          : 0;
+      const taskHours = baseHours + liveHours;
+      totalHours += taskHours;
+      return sum + taskHours * safeRate;
     }, 0)
   );
+  const loggedHours = Math.round(totalHours * 100) / 100;
   const netProfit = roundMoney(safeTotal - laborCost);
-  const marginPct = safeTotal > 0 ? Math.round((netProfit / safeTotal) * 1000) / 10 : 0;
-  return { laborCost, netProfit, marginPct };
+  const marginPct =
+    status === 4
+      ? 0
+      : safeTotal > 0
+        ? Math.round((netProfit / safeTotal) * 1000) / 10
+        : laborCost > 0
+          ? -100
+          : 0;
+  return { laborCost, netProfit, marginPct, loggedHours };
 }
 
 export function computeTeamWorkload<

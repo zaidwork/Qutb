@@ -19,4 +19,5 @@ public class PaymentRecord
     public bool IsConfirmed { get; set; } = true;
     public Guid? BankCheckId { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
 }

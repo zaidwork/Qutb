@@ -111,6 +111,7 @@ jobs:
           PKG_ENTRY: ${{ steps.meta.outputs.entry }}
           PKG_MANDATORY: ${{ steps.meta.outputs.mandatory }}
           PKG_NOTES: ${{ steps.meta.outputs.notes }}
+          SIGNING_KEY_PEM: ${{ secrets.QUTB_UPDATE_SIGNING_KEY_PEM }}
         run: |
           $ver = $env:PKG_VER
           $tag = $env:PKG_TAG
@@ -126,16 +127,27 @@ jobs:
           $sha256 = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
           "$sha256  $zipName" | Set-Content -Path "dist/release/$zipName.sha256" -Encoding UTF8
 
+          $sigB64 = ""
+          if (-not [string]::IsNullOrWhiteSpace($env:SIGNING_KEY_PEM)) {
+            $canonical = @("QUTB-MANIFEST-V1", $ver, $tag, $zipName, $sha256, "zip", $entry) -join "`n"
+            $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+            $ecdsa.ImportFromPem($env:SIGNING_KEY_PEM.AsSpan())
+            $sigBytes = $ecdsa.SignData([System.Text.Encoding]::UTF8.GetBytes($canonical), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.DSASignatureFormat]::Rfc3279DerSequence)
+            $sigB64 = [Convert]::ToBase64String($sigBytes)
+            $ecdsa.Dispose()
+          }
+
           $manifest = [ordered]@{
-            version          = $ver
-            tag              = $tag
-            release_notes    = $notes
-            package_file     = $zipName
-            sha256           = $sha256
-            package_type     = "zip"
-            entry_executable = $entry
-            mandatory        = $mandatory
-            published_at_utc = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            version              = $ver
+            tag                  = $tag
+            release_notes        = $notes
+            package_file         = $zipName
+            sha256               = $sha256
+            package_type         = "zip"
+            entry_executable     = $entry
+            mandatory            = $mandatory
+            published_at_utc     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            signature_ecdsa_p256 = $sigB64
           }
           $manifest | ConvertTo-Json -Depth 4 | Set-Content -Path "dist/release/update-manifest.json" -Encoding UTF8
           Get-ChildItem dist/release
