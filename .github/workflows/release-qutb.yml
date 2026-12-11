@@ -111,7 +111,8 @@ jobs:
           PKG_ENTRY: ${{ steps.meta.outputs.entry }}
           PKG_MANDATORY: ${{ steps.meta.outputs.mandatory }}
           PKG_NOTES: ${{ steps.meta.outputs.notes }}
-          SIGNING_KEY_PEM: ${{ secrets.QUTB_UPDATE_SIGNING_KEY_PEM }}
+          # Optional ECDSA P-256 signing: once QUTB_UPDATE_SIGNING_KEY_PEM is added in GitHub Repo Secrets, uncomment the line below:
+          # SIGNING_KEY_PEM: ${{ secrets.QUTB_UPDATE_SIGNING_KEY_PEM }}
         run: |
           $ver = $env:PKG_VER
           $tag = $env:PKG_TAG

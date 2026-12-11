@@ -206,7 +206,7 @@ function stripImagesForTextFallback(messages: unknown[]): unknown[] {
 
 function buildProviderSlots(hasImages: boolean, startSlotHint: number): {
   slots: ProviderSlot[];
-  summary: Array<{ provider: string; key_count: number; configured: boolean; model: string }>;
+  summary: Array<{ provider: string; key_count: number; configured: boolean; model: string; vision: boolean }>;
 } {
   const cerebrasKeys = splitSecretKeys(Deno.env.get("CEREBRAS_API_KEYS") ?? Deno.env.get("CEREBRAS_API_KEY"));
   const groqKeys = splitSecretKeys(Deno.env.get("GROQ_API_KEYS") ?? Deno.env.get("GROQ_API_KEY"));
