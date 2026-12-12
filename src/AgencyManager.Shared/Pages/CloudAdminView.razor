@@ -1061,12 +1061,8 @@ else
             ? State.Preferences.AdminEmail
             : CloudSvc.Config.AdminEmail;
 
-        BootstrapFullName = string.IsNullOrWhiteSpace(State.Preferences.AdminGreetingName)
-            ? "المدير العام"
-            : State.Preferences.AdminGreetingName;
-        BootstrapEmail = string.IsNullOrWhiteSpace(CloudSvc.Config.AdminEmail)
-            ? State.Preferences.AdminEmail
-            : CloudSvc.Config.AdminEmail;
+        BootstrapFullName = string.Empty;
+        BootstrapEmail = string.Empty;
 
         GeneratePassword();
         GenerateBootstrapPassword();

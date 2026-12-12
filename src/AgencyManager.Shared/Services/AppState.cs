@@ -7,14 +7,14 @@ namespace AgencyManager.Shared.Services;
 
 public class AgencyPreferences
 {
-    public string AdminGreetingName { get; set; } = "كمال";
+    public string AdminGreetingName { get; set; } = "المدير العام";
     public string AdminRoleTitle { get; set; } = "المدير العام التنفيذي";
-    public string AdminEmail { get; set; } = "admin@vividpulse.local";
+    public string AdminEmail { get; set; } = string.Empty;
     public string AgencyName { get; set; } = "Vivid Pulse";
     public string AgencySlogan { get; set; } = "Brand. Strategy. Digital.";
-    public string AgencyPhone { get; set; } = "+970 599 000 000";
-    public string AgencyTaxNumber { get; set; } = "700192834";
-    public string AgencyAddress { get; set; } = "فلسطين - رام الله - مجمع ريحان الطبي والتجاري";
+    public string AgencyPhone { get; set; } = string.Empty;
+    public string AgencyTaxNumber { get; set; } = string.Empty;
+    public string AgencyAddress { get; set; } = string.Empty;
 
     // الأمان
     public int AutoLockMinutes { get; set; } = 15;

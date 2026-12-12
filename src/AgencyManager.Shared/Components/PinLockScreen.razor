@@ -143,8 +143,8 @@
                         <div class="apple-auth-shake-alert" style="margin: 8px 0 12px 0;"><span>@ErrorMessage</span></div>
                     }
 
-                    <input type="text" class="apple-setup-input" placeholder="الاسم الكامل للمدير الأساسي (مثلاً: كمال)" @bind="BootstrapFullName" disabled="@IsValidating" />
-                    <input type="email" class="apple-setup-input font-mono dir-ltr" placeholder="البريد الإلكتروني الموحّد (مثلاً: admin@vivid.com)" @bind="BootstrapEmail" disabled="@IsValidating" />
+                    <input type="text" class="apple-setup-input" placeholder="الاسم الكامل للمدير الأساسي" @bind="BootstrapFullName" disabled="@IsValidating" />
+                    <input type="email" class="apple-setup-input font-mono dir-ltr" placeholder="البريد الإلكتروني الموحّد للمدير" @bind="BootstrapEmail" disabled="@IsValidating" />
                     <input type="password" class="apple-setup-input font-mono dir-ltr" placeholder="كلمة مرور الحساب السحابي (8+ أحرف)" @bind="BootstrapPassword" disabled="@IsValidating" />
                     @if (CloudStatus.BootstrapSecretConfigured)
                     {
@@ -1236,9 +1236,15 @@
         PinService.NeedsInitialSetup ||
         (!UseManualEmailLogin && SelectedCloudAccount is { IsAdmin: false });
 
-    private string DisplayLockName => SelectedMember?.FullName ?? State.AdminGreetingName;
-    private string DisplayLockSubtitle => SelectedMember != null ? SelectedMember.DisplayRoleTitle : State.Preferences.AdminRoleTitle;
-    private string DisplayLockInitial => string.IsNullOrWhiteSpace(DisplayLockName) ? "ك" : DisplayLockName.Substring(0, 1);
+    private string DisplayLockName => NeedsUnifiedOnboarding
+        ? "مرحباً بك في Vivid Pulse"
+        : (SelectedMember?.FullName ?? State.AdminGreetingName);
+    private string DisplayLockSubtitle => NeedsUnifiedOnboarding
+        ? "التثبيت والتفعيل الأول للمنظومة"
+        : (SelectedMember != null ? SelectedMember.DisplayRoleTitle : State.Preferences.AdminRoleTitle);
+    private string DisplayLockInitial => NeedsUnifiedOnboarding
+        ? "V"
+        : (string.IsNullOrWhiteSpace(DisplayLockName) ? "م" : DisplayLockName.Substring(0, 1));
 
     private bool IsStandardPinPadActive =>
         string.IsNullOrEmpty(PendingRecoveryKey) &&

@@ -517,10 +517,10 @@ public static class AuditHardeningTests
                 var failClosedAdmin = appStateSrc.Contains("public bool IsAdmin => IsAuthenticated && CurrentUser!.Role == RoleType.Admin;") &&
                                       appStateSrc.Contains("event Action? OnToastChanged;");
                 assert(
-                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.6.0" &&
+                    AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion == "3.6.1" &&
                     AgencyManager.Core.Common.AppVersionInfo.DefaultWebPortalBaseUrl == "https://vivid-pulsee.netlify.app" &&
                     failClosedAdmin,
-                    "D07/D08 Version bumped to 3.6.0, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
+                    "D07/D08 Version bumped to 3.6.1, official portal URL fixed to vivid-pulsee.netlify.app, and AppState is Fail-Closed with decoupled OnToastChanged",
                     $"ver={AgencyManager.Core.Common.AppVersionInfo.CurrentFallbackVersion}, failClosed={failClosedAdmin}");
 
                 // D09: SupabaseCloudService bidirectional Zaid sync & TryDeleteCloudRowAsync allowlist enforcement
@@ -1340,6 +1340,23 @@ public static class AuditHardeningTests
                     assert(lwwLocalWins && lwwCloudWins && pushNewRow && skipLegacyUntouched && skipEchoPulled && pushLocalDirty && autoStamped,
                         "D21f Per-row UpdatedAtUtc auto-stamping and Last-Write-Wins delta sync prevent offline edit clobbering, sync echo loops, and untouched-row timestamp poisoning",
                         $"lwwLocal={lwwLocalWins}, lwwCloud={lwwCloudWins}, new={pushNewRow}, skipLegacy={skipLegacyUntouched}, skipEcho={skipEchoPulled}, pushDirty={pushLocalDirty}, autoStamp={autoStamped}");
+
+                    // D21g (v3.6.1 Clean First-Time Onboarding): Zero personal/sample credentials or defaults baked into AppState, PinLockScreen, or Installer notes
+                    var pinLockSrc21 = File.ReadAllText(Path.Combine(rootDir, "src", "AgencyManager.Shared", "Components", "PinLockScreen.razor"));
+                    var installReadme21 = File.ReadAllText(Path.Combine(rootDir, "installer", "README_INSTALL.txt"));
+                    var cleanAppDefaults = !appStateSrc.Contains("\"كمال\"", StringComparison.Ordinal) &&
+                                           !appStateSrc.Contains("admin@vividpulse.local", StringComparison.OrdinalIgnoreCase) &&
+                                           !appStateSrc.Contains("700192834", StringComparison.Ordinal) &&
+                                           !appStateSrc.Contains("+970 599 000 000", StringComparison.Ordinal);
+                    var neutralOnboardingUi = pinLockSrc21.Contains("مرحباً بك في Vivid Pulse", StringComparison.Ordinal) &&
+                                              !pinLockSrc21.Contains("مثلاً: كمال", StringComparison.Ordinal);
+                    var cleanInstallerNotes = installReadme21.Contains("v3.6.1", StringComparison.Ordinal) &&
+                                              !installReadme21.Contains("zaidwork/Qutb", StringComparison.OrdinalIgnoreCase) &&
+                                              !installReadme21.Contains("GitHub", StringComparison.OrdinalIgnoreCase);
+
+                    assert(cleanAppDefaults && neutralOnboardingUi && cleanInstallerNotes,
+                        "D21g v3.6.1 first-time installer is 100% clean from zero (zero hardcoded personal names/emails/phones/tax defaults, neutral onboarding lock screen, and zero GitHub leaks in installer wizard)",
+                        $"defaults={cleanAppDefaults}, onboarding={neutralOnboardingUi}, notes={cleanInstallerNotes}");
                 }
             }
         }
